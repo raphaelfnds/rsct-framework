@@ -1332,6 +1332,18 @@ A command that changes a package file and runs scripts in one go is refused. A
 command over 64 KiB, or one command over 2048 words, is refused with a pointer to
 the Write tool, and judging stops at 5 s with a refusal.
 
+Since 2.27.1 (ADR-050) the text `cmd` runs is also read with cmd's own rules:
+the text after `/c`, `/k` or `/r` (also glued, as in `/cdir`), the words of
+`cmd` without a switch and the lines it reads from stdin, `cmd` reached through
+`ComSpec`, package scripts and the remote text of `ssh`. A backslash is literal,
+`^` escapes, `&`, `|` and parentheses separate commands, `%VAR%` and `!VAR!` are
+values the guard cannot read, `call`, `start`, `if` and `for … do` run the
+command after them, and `cd /d` changes the folder. An `if` condition it cannot
+read and a `for /f` that runs a command are refused. Package scripts and `ssh`
+text are also read as PowerShell, and a `Start-Process` argument string is also
+split by Windows rules. The bash reading above still runs first; a command is
+refused if any reading refuses it.
+
 It fails **closed**: a payload it cannot read, a terminal call with no command
 text and a fault inside it exit 2. A `Monitor` call that watches a WebSocket
 (`ws`) runs no command and passes. It enforces whenever its hook runs, whether

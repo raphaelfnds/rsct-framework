@@ -1512,7 +1512,8 @@ program name. Since 2.22.0 (ADR-036) the guard also reads code piped into a prog
 it, git written inside another program's argument text and the package scripts a manager runs
 (`npm run …` and its siblings); ADR-038 adds the database rules to the same guard. Since 2.23.0
 (ADR-041) the settings write guard refuses every agent add, change or removal of an `env` entry,
-which replaces the fixed list of env keys described below.
+which replaces the fixed list of env keys described below. Since 2.27.1 (ADR-050) the text `cmd`
+runs is also read with cmd's own rules, after the bash reading described below.
 **Tags**: gates, hooks, terminal, cross-os
 
 **Context**: every commit, push, merge and rebase gate lives inside an RSCT tool; the agent's
@@ -2589,7 +2590,9 @@ not carried to a branch with commits, orphan branch, declined dialog, the git an
 one).
 
 ### ADR-038 — The terminal guard refuses commands that change a database; a Laravel test run needs a disposable test database; the developer switches these rules in `.rsct.json` (#84, 2.22.0)
-**Status**: active. Extends ADR-028 (the terminal guard) and ADR-035 (§G "Which database?").
+**Status**: active. Extends ADR-028 (the terminal guard) and ADR-035 (§G "Which database?"). Since
+2.27.1 (ADR-050) the text `cmd` runs, package scripts and the remote text of `ssh` are also read
+with cmd's own rules.
 **Tags**: gates, hooks, terminal, database, cross-os
 
 **Context**:
@@ -3428,6 +3431,101 @@ across systems.
 **Consequences**: the server change reaches a machine through the installer; the impact README
 template reaches a project through `/rsct-setup`, for a file the project did not edit. The hook
 bundles do not contain the walk.
+
+### ADR-050 — The terminal guard also reads the text `cmd` runs with cmd's own rules (2.27.1)
+**Status**: active. Extends ADR-028 (the git gates) and ADR-038 (the database rules); the readings
+they describe are unchanged and still run first.
+**Tags**: gates, hooks, terminal, database, cross-os
+
+**Context**:
+- Since 2.15.0 the guard re-read the text after `cmd /c` or `/k`, and since 2.22.0 package scripts
+  and the remote text of `ssh`, in bash's dialect only. cmd parses differently: a backslash is a
+  literal; `^` escapes outside quotes; `&`, `&&`, `||`, `|` and parentheses separate commands;
+  `%name%` and `!name!` are replaced before the line is split; `call`, `start`, `if` and `for … do`
+  run the command after them; `cd` takes `/d`; a switch may be glued to the command (`/cdir`); `/c`
+  and `/k` keep the quotes of the line only when exactly two quotes surround whitespace and no
+  special character, and otherwise remove the first and the last; lines cmd reads from stdin are
+  read as typed. Where the dialects differ, the guard judged a command other than the one cmd runs.
+  These rules are REPORTED from cmd's documentation (`cmd /?`, `help if`, `help for`, `help start`,
+  `help cd`), not measured on Windows.
+- The launcher builds cmd's command line, and the guard cannot know which one did: PowerShell and
+  Git Bash wrap an argument that holds whitespace or `"` in quotes, Start-Process passes its
+  argument list as one string, and npm and composer run package scripts through cmd.exe on Windows
+  (npm's `script-shell` may name another shell). REPORTED from the documentation.
+- MEASURED 2026-12-06 on Linux, the compiled guard fed `PreToolUse` payloads of the Bash and
+  PowerShell tools (the guard only decides; nothing runs): the cmd forms that
+  `tests/unit/terminal-guard-cmd.test.ts` refuses were allowed by 2.27.0, and the forms it pins as
+  still refused were refused by 2.27.0.
+
+**Decision**:
+1. A cmd reading runs after the existing readings, and a command is refused if any reading refuses.
+   The bash reading, the caret variant of package scripts and every existing message are
+   unchanged. The reader (`mcp-server/src/lib/cmd-reading.ts`) translates cmd text into bash text —
+   one line per cmd command, a literal word single-quoted, a `%…%` or `!…!` value the unquoted
+   `$RSCT_CMD_VALUE` — and the existing judge reads that text, so every rule applies unchanged.
+2. Where it applies: the text after `/c`, `/k` or `/r` in any switch word (`/cgit`, `/q/c`, `//c`);
+   the words of `cmd` without a switch, and the lines cmd reads from stdin without a switch or with
+   `/k`, both only when that `cmd` word runs as a command (an argument of `echo` named `cmd` is not
+   read); `cmd` reached through `$COMSPEC`, `${COMSPEC}` or `$env:ComSpec`; package scripts, also
+   read as PowerShell; the remote text of `ssh`, also read as PowerShell; and Start-Process, whose
+   argument string is also split by Windows command-line rules (a backslash is literal unless it
+   comes before `"`).
+3. Every candidate text is judged, one choice on each ambiguity:
+   - the line: the words joined by a space, or wrapped as PowerShell and Git Bash wrap them;
+   - quotes: text after a switch follows cmd's `/c` rule; lines from stdin get no rule; package
+     scripts, `ssh` text and the words of `cmd` without a switch are read both ways, since how they
+     were wrapped is not known;
+   - operators: cmd's own quote state, and a reading that ignores quotes for every operator and for
+     `^` (where a `^` before whitespace splits the words); this reading also splits at U+00A0;
+   - variables: each `%…%` or `!…!` span, found before the line is split, as a value the guard
+     cannot read, and as literal text.
+4. Builtins: `call` and `do` run what follows; `start` skips its switches (`/d`, `/node` and
+   `/affinity` take a value), reads a first quoted word both as the title and as the program, and
+   scopes `/d <folder>` to the command it starts; `if` skips `/i`, `not` and a condition (`exist`,
+   `defined`, `errorlevel`, `cmdextversion`, `A==B` in one to three words, `A equ|neq|lss|leq|gtr|geq
+   B`), and **a condition of any other shape is refused**; `for` reads the command after `do`, and
+   **a `for /f` whose set holds a command is refused**. At the program position, a leading `@`, `,`,
+   `;` or `=` is skipped and the word is cut at `,`, `;` and `=`.
+5. Folders: `cd|chdir [/d] X` and `pushd X` change the folder. The folder becomes unknown, so a later
+   Laravel test run is refused as in ADR-038, after a drive change (`D:`), `cd X` without `/d` to a
+   path on a drive, a drive-relative target, a network path, a target held in a variable, a target
+   written as several words, or a glued form (`cd..`, `cd"C:\x"`).
+6. Redirections keep ADR-036's write tracking (a `> package.json` before a script run is refused),
+   and the `disableAllHooks` and switch-key mention checks run on every reading.
+
+**Direction**: stricter. No command refused by 2.27.0 passes; a pass changes only from unchecked to
+checked (a Laravel test run through `cmd /c` on a disposable database now has its configuration
+read). New refusals besides the reading itself: an `if` condition the guard cannot read; `for /f`
+with a command set; a command whose program starts with a `%…%` value (`%TOOLS%\x.exe`), like a
+command run from a variable in bash; the text after `rem` or `::`, which is read.
+
+**Alternatives considered**:
+- A third dialect `cmd` inside the lexer and the judge — it touches every dialect branch and risks
+  changing bash and PowerShell verdicts.
+- Refusing every `cmd /c|/k|/r` — package scripts and `ssh` need a cmd reader anyway, and it refuses
+  `cmd /c build.bat`, `'x' | cmd /c sort` and a checked `cmd /c vendor\bin\phpunit`.
+- Fixing only the backslash in the bash reading — carets, glued switches, builtins, variables and
+  `cd /d` stay misread.
+- Applying the `/c` quote rule to every text — lines read from stdin get no such rule; the rule now
+  depends on where the text came from (decision 3).
+- Keeping the quotes in every case — it refused a checked test run, `cmd /c "cd /d <a disposable
+  project> && vendor/bin/phpunit"`; cmd keeps them only under its documented conditions.
+
+**What is given up, by name**: a batch file's content (a script file the agent writes and runs,
+ADR-028); a value set by `set` and read later is read as a value the guard cannot read, not
+followed; delayed expansion and `setlocal` beyond reading `!…!` both ways; Windows programs that run
+a command string (`runas`, `forfiles /c`, `schtasks /tr`, `wmic … create`, `conhost`, `wt`) — for
+the database rules ADR-038's "a command handed to a tool as one string", for git the argument-text
+scan, not measured; a quoted program path after `/c` with more than two quotes on the line
+(`cmd /c "C:\Program Files\…\x.exe" -c "…"`) is read the way cmd reads it, with the first and last
+quote removed, which leaves cmd running `C:\Program`; no cmd behaviour was measured on Windows —
+the tests simulate the tools' payloads and run in the CI matrix.
+
+**Consequences**: `tests/unit/cmd-reading.test.ts` (the reader) and
+`tests/unit/terminal-guard-cmd.test.ts` (each refused form names the mutation that turns it red;
+pins for the refusals of 2.27.0; reads and checked test runs that pass; package scripts, Start-Process,
+`ssh`, ComSpec; one hook-level PowerShell call). The guard is a hook script, so a project gets it
+when `/rsct-setup` refreshes `.rsct/scripts/`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

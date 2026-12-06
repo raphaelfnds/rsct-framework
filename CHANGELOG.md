@@ -12,6 +12,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The terminal guard also reads `cmd` text with cmd's own rules** (ADR-050). The text after
+  `cmd /c`, `/k` or `/r`, the lines `cmd` reads from stdin, package scripts and the remote text of
+  `ssh` are read the way cmd reads them (backslashes, `^`, `&`, `%VAR%`, `call`, `start`, `if`,
+  `for … do`, `cd /d`), in addition to the bash reading; a command is refused if any reading refuses
+  it. Package scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument
+  string is also split by Windows rules. Two new refusals: an `if` condition the guard cannot read,
+  and a `for /f` that runs a command. Nothing refused before passes now. A project gets the new
+  guard when `/rsct-setup` refreshes `.rsct/scripts/`.
+
 ## [2.27.0] - 2026-11-16
 
 ### Added
