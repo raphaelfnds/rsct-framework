@@ -568,6 +568,379 @@ function readDatabaseSwitches(start, reader = defaultPackageReader) {
   if (!parsed.ok) return ON;
   return { database: parsed.json.database_guard !== false, test: parsed.json.database_test_guard !== false };
 }
+
+// src/lib/cmd-reading.ts
+var SWITCH = /^\/\/?(?:[^/]*\/\/?)*?([ckr])(.*)$/is;
+var UNREADABLE = "\uE000";
+var VALUE = "$RSCT_CMD_VALUE";
+var PERCENT_SPAN = /%[^%\r\n]+%/g;
+var BANG_SPAN = /![^!\r\n]+!/g;
+var IF_KEYWORDS = /* @__PURE__ */ new Set(["exist", "defined", "errorlevel", "cmdextversion"]);
+var IF_OPERATORS = /* @__PURE__ */ new Set(["equ", "neq", "lss", "leq", "gtr", "geq"]);
+var START_VALUE_SWITCHES = /* @__PURE__ */ new Set(["/node", "/affinity"]);
+var FOLDER_UNKNOWN = `cd -- ${VALUE}`;
+var DENY_CMD_IF = "cmd's `if` condition could not be read, so the command it runs could not be judged and was refused \u2014 write the command plainly, without `if`";
+var DENY_CMD_FOR_F = "`for /f` runs the command in its parentheses and reads its output; the guard does not read that command, so it was refused \u2014 run the command plainly";
+function cmdCommandText(args) {
+  let switchAt = -1;
+  let letter = "";
+  let rest = "";
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (!a.startsWith("/")) continue;
+    const m = SWITCH.exec(a);
+    if (m) {
+      switchAt = k;
+      letter = m[1].toLowerCase();
+      rest = m[2];
+      break;
+    }
+  }
+  const afterSwitch = switchAt === -1 ? null : [...rest.length > 0 ? [rest] : [], ...args.slice(switchAt + 1)];
+  const firstPlain = args.findIndex((a) => !a.startsWith("/"));
+  const plain = firstPlain !== -1 && (switchAt === -1 || firstPlain < switchAt) ? args.slice(firstPlain) : null;
+  return { afterSwitch, plain, bodiesAreCommands: switchAt === -1 || letter === "k" };
+}
+function cmdLines(words) {
+  const plain = words.join(" ");
+  const quoted = words.map((w) => w.length === 0 || /[\s"]/.test(w) ? `"${w}"` : w).join(" ");
+  return plain === quoted ? [plain] : [plain, quoted];
+}
+function cmdReadings(text, quote2) {
+  const trimmed = text.replace(/^[ \t]+/, "");
+  const quoteVariants = [trimmed];
+  if (quote2 !== "none" && trimmed.startsWith('"')) {
+    const last = trimmed.lastIndexOf('"');
+    const stripped = last > 0 ? trimmed.slice(1, last) + trimmed.slice(last + 1) : trimmed.slice(1);
+    const inner = last > 0 ? trimmed.slice(1, last) : "";
+    const keeps = quote2 === "both" || last > 0 && !inner.includes('"') && !/[&<>()@^|]/.test(inner) && /\s/.test(inner);
+    quoteVariants.splice(0, 1, ...keeps ? [trimmed, stripped] : [stripped]);
+  }
+  const variants = /* @__PURE__ */ new Set();
+  for (const q of quoteVariants) {
+    variants.add(q);
+    variants.add(q.replace(PERCENT_SPAN, UNREADABLE).replace(BANG_SPAN, UNREADABLE));
+  }
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const v of variants) {
+    for (const loose of [false, true]) {
+      const r = translate(commandsOf(tokenize(v, loose)), loose);
+      const key = "deny" in r ? `deny:${r.deny}` : r.lines.join("\n");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if ("deny" in r) out.push({ deny: r.deny });
+      else if (r.lines.length > 0) out.push({ bash: r.lines.join("\n") });
+    }
+  }
+  return out;
+}
+function isSpace(c, loose) {
+  return c === " " || c === "	" || c === "\r" || c === "\v" || c === "\f" || loose && c === "\xA0";
+}
+function tokenize(text, loose) {
+  const toks = [];
+  let cur = null;
+  let inQuote = false;
+  const flush = () => {
+    if (cur !== null) toks.push({ t: "w", ...cur });
+    cur = null;
+  };
+  const add = (ch) => {
+    cur ??= { v: "", dyn: false, q: false };
+    if (ch === UNREADABLE) cur.dyn = true;
+    cur.v += ch;
+  };
+  const operator = (v) => {
+    flush();
+    toks.push({ t: "op", v });
+    if (loose) inQuote = false;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const active = loose || !inQuote;
+    if (c === '"') {
+      cur ??= { v: "", dyn: false, q: false };
+      cur.q = true;
+      inQuote = !inQuote;
+      i++;
+      continue;
+    }
+    if (c === "^" && active) {
+      const next = text[i + 1];
+      if (next === void 0) i++;
+      else if (loose && isSpace(next, loose)) i++;
+      else if (next === "\n") i += 2;
+      else if (next === "\r" && text[i + 2] === "\n") i += 3;
+      else {
+        add(next);
+        i += 2;
+      }
+      continue;
+    }
+    if (active && (c === "&" || c === "|")) {
+      if (text[i + 1] === c) {
+        operator(c + c);
+        i += 2;
+      } else {
+        operator(c);
+        i++;
+      }
+      continue;
+    }
+    if (active && (c === "(" || c === ")" || c === "\n")) {
+      operator(c);
+      i++;
+      continue;
+    }
+    if (active && (c === "<" || c === ">")) {
+      const fd = cur;
+      if (fd !== null && !fd.q && !fd.dyn && /^\d$/.test(fd.v) && text[i - 1] === fd.v) cur = null;
+      else flush();
+      let op = c;
+      i++;
+      if (c === ">" && text[i] === ">") {
+        op = ">>";
+        i++;
+      }
+      if (text[i] === "&") {
+        i++;
+        while (i < text.length && /\d/.test(text[i])) i++;
+        toks.push({ t: "redir", v: op + "&", target: false });
+        continue;
+      }
+      toks.push({ t: "redir", v: op, target: true });
+      continue;
+    }
+    if (!inQuote && isSpace(c, loose)) {
+      flush();
+      i++;
+      continue;
+    }
+    add(c);
+    i++;
+  }
+  flush();
+  return toks;
+}
+function commandsOf(toks) {
+  const commands = [];
+  let current = { words: [], redirs: [], piped: false, openedBy: null };
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.t === "w") {
+      current.words.push({ v: t.v, dyn: t.dyn, q: t.q });
+      continue;
+    }
+    if (t.t === "redir") {
+      const next = toks[k + 1];
+      if (t.target && next !== void 0 && next.t === "w") {
+        current.redirs.push({ op: t.v, target: { v: next.v, dyn: next.dyn, q: next.q } });
+        k++;
+      } else if (!t.target) current.redirs.push({ op: t.v, target: null });
+      continue;
+    }
+    commands.push(current);
+    current = { words: [], redirs: [], piped: t.v === "|", openedBy: t.v };
+  }
+  commands.push(current);
+  return commands;
+}
+function quote(w) {
+  return w.dyn ? VALUE : "'" + w.v.replace(/'/g, "'\\''") + "'";
+}
+function normalizeHead(words) {
+  const out = [...words];
+  while (out.length > 0) {
+    const head = out[0];
+    if (head.dyn || head.q) return out;
+    const stripped = head.v.replace(/^[@,;=]+/, "");
+    if (stripped.length === 0) {
+      out.shift();
+      continue;
+    }
+    const cut = stripped.search(/[,;=]/);
+    if (cut === -1) out[0] = { ...head, v: stripped };
+    else {
+      const rest = stripped.slice(cut).replace(/^[,;=]+/, "");
+      out.splice(0, 1, { ...head, v: stripped.slice(0, cut) }, ...rest.length > 0 ? [{ v: rest, dyn: false, q: false }] : []);
+    }
+    return out;
+  }
+  return out;
+}
+function lower(w) {
+  return w === void 0 || w.dyn ? null : w.v.toLowerCase();
+}
+function ifCommandStart(words) {
+  let i = 1;
+  if (lower(words[i]) === "/i") i++;
+  if (lower(words[i]) === "not") i++;
+  const first = words[i];
+  if (first === void 0) return null;
+  const kw = lower(first);
+  if (kw !== null && IF_KEYWORDS.has(kw)) return words[i + 1] === void 0 ? null : i + 2;
+  if (first.v.includes("==")) {
+    if (first.v.endsWith("==") && first.v.indexOf("==") === first.v.length - 2) return words[i + 1] === void 0 ? null : i + 2;
+    return i + 1;
+  }
+  const second = words[i + 1];
+  if (second === void 0) return null;
+  if (second.v.startsWith("==")) {
+    if (second.v === "==") return words[i + 2] === void 0 ? null : i + 3;
+    return i + 2;
+  }
+  const op = lower(second);
+  if (op !== null && IF_OPERATORS.has(op)) return words[i + 2] === void 0 ? null : i + 3;
+  return null;
+}
+function redirText(redirs) {
+  return redirs.filter((r) => r.target !== null).map((r) => ` ${r.op} ${quote(r.target)}`).join("");
+}
+function folderLine(name, words) {
+  if (name === "popd") return ["popd"];
+  const args = words.slice(1);
+  if (name === "pushd") {
+    if (args.length === 0) return [];
+    if (args.length > 1 || args[0].dyn) return [FOLDER_UNKNOWN];
+    const t2 = args[0].v;
+    if (/^[a-z]:(?![\\/])/i.test(t2)) return [FOLDER_UNKNOWN];
+    return [`pushd -- ${quote(args[0])}`];
+  }
+  const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v));
+  const withD = targets.length !== args.length;
+  if (targets.length === 0) return [];
+  if (targets.length > 1 || targets[0].dyn) return [FOLDER_UNKNOWN];
+  const t = targets[0].v;
+  if (/^(\\\\|\/\/)/.test(t)) return [FOLDER_UNKNOWN];
+  if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
+  return [`cd -- ${quote(targets[0])}`];
+}
+function startLines(words, redirs, loose, depth) {
+  const starts = words[1]?.q === true ? [2, 1] : [1];
+  const lines = [];
+  for (const from of starts) {
+    let k = from;
+    let folder = null;
+    while (k < words.length) {
+      const sw = lower(words[k]);
+      if (sw === null || words[k].q || !sw.startsWith("/")) break;
+      if (sw === "/d") {
+        folder = words[k + 1] ?? null;
+        k += 2;
+      } else if (sw.startsWith("/d") && sw.length > 2) {
+        folder = { v: words[k].v.slice(2), dyn: false, q: false };
+        k++;
+      } else if (START_VALUE_SWITCHES.has(sw)) k += 2;
+      else k++;
+    }
+    const inner = commandLines(normalizeHead(words.slice(k)), redirs, loose, depth + 1);
+    if ("deny" in inner) return inner;
+    for (const line of inner.lines) {
+      if (folder === null) lines.push(line);
+      else lines.push(`( ${folder.dyn ? FOLDER_UNKNOWN : `cd -- ${quote(folder)}`} && ${line} )`);
+    }
+  }
+  return { lines };
+}
+function commandLines(words, redirs, loose, depth = 0) {
+  let w = normalizeHead(words);
+  for (; ; ) {
+    if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redirText(redirs)}`] : [] };
+    const name = lower(w[0]);
+    if (name === "call" || name === "do") {
+      w = normalizeHead(w.slice(1));
+      continue;
+    }
+    if (name === "if") {
+      const at = ifCommandStart(w);
+      if (at === null) return loose ? { lines: [] } : { deny: DENY_CMD_IF };
+      w = normalizeHead(w.slice(at));
+      continue;
+    }
+    if (name === "for") return { lines: [] };
+    if (name === "start" && depth < 8) return startLines(w, redirs, loose, depth);
+    if (name === "cd" || name === "chdir" || name === "pushd" || name === "popd") return { lines: folderLine(name, w) };
+    if (name !== null && /^(cd|chdir|pushd)./.test(name) && (w[0].q || /^(cd|chdir|pushd)[^a-z0-9]/.test(name))) return { lines: [FOLDER_UNKNOWN] };
+    if (name !== null && /^[a-z]:$/.test(name)) return { lines: [FOLDER_UNKNOWN] };
+    return { lines: [w.map(quote).join(" ") + redirText(redirs)] };
+  }
+}
+function forReadsCommand(commands, k) {
+  const c = commands[k];
+  const head = normalizeHead(c.words);
+  if (lower(head[0]) !== "for") return false;
+  if (!head.some((w) => lower(w) === "/f")) return false;
+  const set = commands[k + 1];
+  if (set === void 0 || set.openedBy !== "(") return false;
+  const first = set.words[0];
+  return first !== void 0 && !first.dyn && /^['`]/.test(first.v);
+}
+function translate(commands, loose) {
+  const lines = [];
+  for (let k = 0; k < commands.length; k++) {
+    const c = commands[k];
+    if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F };
+    const r = commandLines(c.words, c.redirs, loose);
+    if ("deny" in r) return r;
+    if (r.lines.length === 0) continue;
+    if (c.piped) {
+      const [first, ...more] = r.lines;
+      if (lines.length > 0) lines[lines.length - 1] += ` | ${first}`;
+      else lines.push(`':' | ${first}`);
+      lines.push(...more);
+    } else lines.push(...r.lines);
+  }
+  return { lines };
+}
+function splitWindowsCommandLine(text) {
+  const out = [];
+  let cur = "";
+  let inWord = false;
+  let inQuote = false;
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\\") {
+      let n = 0;
+      while (text[i] === "\\") {
+        n++;
+        i++;
+      }
+      if (text[i] === '"') {
+        cur += "\\".repeat(Math.floor(n / 2));
+        inWord = true;
+        if (n % 2 === 1) {
+          cur += '"';
+          i++;
+        }
+      } else {
+        cur += "\\".repeat(n);
+        inWord = true;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inQuote = !inQuote;
+      inWord = true;
+      i++;
+      continue;
+    }
+    if (!inQuote && (c === " " || c === "	" || c === "\n" || c === "\r")) {
+      if (inWord) out.push(cur);
+      cur = "";
+      inWord = false;
+      i++;
+      continue;
+    }
+    cur += c;
+    inWord = true;
+    i++;
+  }
+  if (inWord) out.push(cur);
+  return out;
+}
 var GIT_CHILD_CONFIG = ["-c", "core.fsmonitor="];
 function gitChildArgs(args) {
   return [...GIT_CHILD_CONFIG, ...args];
@@ -2539,8 +2912,8 @@ function gitGlobalEnd(args) {
   return j;
 }
 function mayNameGatedVerb(next) {
-  const lower = next.toLowerCase();
-  return next.startsWith("-") || BLOCKED_GIT_VERBS.has(lower) || lower === "pr";
+  const lower2 = next.toLowerCase();
+  return next.startsWith("-") || BLOCKED_GIT_VERBS.has(lower2) || lower2 === "pr";
 }
 function judgeDynamicProgram(after) {
   const args = after.map((w) => w.value);
@@ -2591,8 +2964,11 @@ function judgeStartProcess(after, ctx) {
     else program = w;
   }
   if (program === null) return ALLOW;
-  const line = [program, ...splitJoined(args)].map((x) => ({ kind: "word", value: x.value, expansion: x.expansion, ...x.spliced ? { spliced: true } : {} }));
-  return judgeCommandWords(line, "powershell", ctx);
+  const toToken = (x) => ({ kind: "word", value: x.value, expansion: x.expansion, ...x.spliced ? { spliced: true } : {} });
+  const v = judgeCommandWords([program, ...splitJoined(args)].map(toToken), "powershell", ctx);
+  if (isDeny(v)) return v;
+  const windows = args.flatMap((w) => !w.expansion && /\s/.test(w.value) ? splitWindowsCommandLine(w.value).map((value) => ({ value, expansion: false })) : [w]);
+  return judgeCommandWords([program, ...windows].map(toToken), "powershell", ctx);
 }
 function bodiesOf(command) {
   return command.filter((t) => t.kind === "body").map((t) => t.text);
@@ -2698,7 +3074,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx);
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
-    else if (name === "cmd") v = judgeCmdRunner(rest(), ctx);
+    else if (name === "cmd" || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true);
     else if (name === "wsl") v = judgeWslRunner(rest(), ctx);
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
     else if (name === "ssh") v = judgeSshRunner(rest(), ctx);
@@ -2909,6 +3285,10 @@ function judgeScriptTexts(texts, dir, ctx) {
       const v = judgeText(variant, "bash", scriptCtx);
       if (isDeny(v)) return v;
     }
+    const cmd = judgeCmdTexts([{ text, quote: "both" }], scriptCtx);
+    if (isDeny(cmd)) return cmd;
+    const ps = judgeText(text, "powershell", scriptCtx);
+    if (isDeny(ps)) return ps;
   }
   return ALLOW;
 }
@@ -3419,10 +3799,34 @@ function judgePowerShellRunner(args, dynamic, bodies, ctx, bareIsCommand) {
   }
   return ALLOW;
 }
-function judgeCmdRunner(args, ctx) {
+function judgeCmdRunner(args, bodies, ctx, runs) {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a));
-  if (at === -1) return ALLOW;
-  return judgeText(args.slice(at + 1).join(" "), "bash", ctx);
+  if (at !== -1) {
+    const v = judgeText(args.slice(at + 1).join(" "), "bash", ctx);
+    if (isDeny(v)) return v;
+  }
+  const found = cmdCommandText(args);
+  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, quote: "switch" }));
+  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text) => ({ text, quote: "both" })));
+  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, quote: "none" })));
+  return judgeCmdTexts(texts, ctx);
+}
+function judgeCmdTexts(texts, ctx) {
+  if (ctx.depth > MAX_DEPTH) return deny("the command nests shells or substitutions too deeply to be read; write it out plainly");
+  const seen = /* @__PURE__ */ new Set();
+  for (const { text, quote: quote2 } of texts) {
+    for (const r of cmdReadings(text, quote2)) {
+      if ("deny" in r) return deny(r.deny);
+      if (seen.has(r.bash)) continue;
+      seen.add(r.bash);
+      const v = judgeText(r.bash, "bash", ctx);
+      if (isDeny(v)) return v;
+    }
+  }
+  return ALLOW;
+}
+function isComSpecWord(w) {
+  return w.expansion && /^(?:\$\{?comspec\}?|\$env:comspec)$/i.test(w.value);
 }
 function remoteCtx(ctx) {
   return { ...ctx, folder: { start: void 0, current: void 0, stack: [] } };
@@ -3460,7 +3864,13 @@ function judgeSshRunner(args, ctx) {
       j++;
       continue;
     }
-    return judgeText(args.slice(j + 1).join(" "), "bash", remoteCtx(ctx));
+    const text = args.slice(j + 1).join(" ");
+    const remote = remoteCtx(ctx);
+    const v = judgeText(text, "bash", remote);
+    if (isDeny(v)) return v;
+    const cmd = judgeCmdTexts([{ text, quote: "both" }], remote);
+    if (isDeny(cmd)) return cmd;
+    return judgeText(text, "powershell", remote);
   }
   return ALLOW;
 }
