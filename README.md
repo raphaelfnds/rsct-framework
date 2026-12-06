@@ -813,6 +813,11 @@ quiet for good.
 - **GitHub Copilot support** — auto-generate `.github/copilot-instructions.md`
   with the same content
 - **OpenAI Codex / other tools** — as their native config conventions stabilize
+- **Any AI in any role** — today RSCT governs Claude Code as the agent. The
+  direction is provider-neutral: RSCT driving another model as the main agent
+  (ChatGPT, for example) with Claude as the auxiliary, or the reverse, and a
+  local model in either role. The auxiliary AI (#166) is the first piece built
+  that way: no role is tied to a provider
 
 ### Done (shipped in v1.1.0)
 
