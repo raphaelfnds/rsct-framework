@@ -1,3 +1,4 @@
+import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, type CmdQuote } from './cmd-reading.js'
 import { spawnGitSync } from './git-launch.js'
 import { helperUrl } from './git-url.js'
 import { homedir } from 'node:os'
@@ -1563,8 +1564,11 @@ function judgeStartProcess(after: Word[], ctx: Ctx): TerminalVerdict {
     else program = w
   }
   if (program === null) return ALLOW
-  const line = [program, ...splitJoined(args)].map((x): Token => ({ kind: 'word', value: x.value, expansion: x.expansion, ...(x.spliced ? { spliced: true as const } : {}) }))
-  return judgeCommandWords(line, 'powershell', ctx)
+  const toToken = (x: Word): Token => ({ kind: 'word', value: x.value, expansion: x.expansion, ...(x.spliced ? { spliced: true as const } : {}) })
+  const v = judgeCommandWords([program, ...splitJoined(args)].map(toToken), 'powershell', ctx)
+  if (isDeny(v)) return v
+  const windows = args.flatMap((w): Word[] => (!w.expansion && /\s/.test(w.value) ? splitWindowsCommandLine(w.value).map((value) => ({ value, expansion: false })) : [w]))
+  return judgeCommandWords([program, ...windows].map(toToken), 'powershell', ctx)
 }
 
 function bodiesOf(command: Token[]): string[] {
@@ -1679,7 +1683,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx)
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
-    else if (name === 'cmd') v = judgeCmdRunner(rest(), ctx)
+    else if (name === 'cmd' || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true)
     else if (name === 'wsl') v = judgeWslRunner(rest(), ctx)
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', ctx)
     else if (name === 'ssh') v = judgeSshRunner(rest(), ctx)
@@ -1909,6 +1913,10 @@ function judgeScriptTexts(texts: string[], dir: string, ctx: Ctx): TerminalVerdi
       const v = judgeText(variant, 'bash', scriptCtx)
       if (isDeny(v)) return v
     }
+    const cmd = judgeCmdTexts([{ text, quote: 'both' }], scriptCtx)
+    if (isDeny(cmd)) return cmd
+    const ps = judgeText(text, 'powershell', scriptCtx)
+    if (isDeny(ps)) return ps
   }
   return ALLOW
 }
@@ -2412,10 +2420,38 @@ function judgePowerShellRunner(args: string[], dynamic: boolean[], bodies: strin
   return ALLOW
 }
 
-function judgeCmdRunner(args: string[], ctx: Ctx): TerminalVerdict {
+function judgeCmdRunner(args: string[], bodies: string[], ctx: Ctx, runs: boolean): TerminalVerdict {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a))
-  if (at === -1) return ALLOW
-  return judgeText(args.slice(at + 1).join(' '), 'bash', ctx)
+  if (at !== -1) {
+    const v = judgeText(args.slice(at + 1).join(' '), 'bash', ctx)
+    if (isDeny(v)) return v
+  }
+  const found = cmdCommandText(args)
+  const texts: CmdText[] = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, quote: 'switch' }))
+  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text): CmdText => ({ text, quote: 'both' })))
+  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text): CmdText => ({ text, quote: 'none' })))
+  return judgeCmdTexts(texts, ctx)
+}
+
+type CmdText = { text: string; quote: CmdQuote }
+
+function judgeCmdTexts(texts: CmdText[], ctx: Ctx): TerminalVerdict {
+  if (ctx.depth > MAX_DEPTH) return deny('the command nests shells or substitutions too deeply to be read; write it out plainly')
+  const seen = new Set<string>()
+  for (const { text, quote } of texts) {
+    for (const r of cmdReadings(text, quote)) {
+      if ('deny' in r) return deny(r.deny)
+      if (seen.has(r.bash)) continue
+      seen.add(r.bash)
+      const v = judgeText(r.bash, 'bash', ctx)
+      if (isDeny(v)) return v
+    }
+  }
+  return ALLOW
+}
+
+function isComSpecWord(w: Word): boolean {
+  return w.expansion && /^(?:\$\{?comspec\}?|\$env:comspec)$/i.test(w.value)
 }
 
 function remoteCtx(ctx: Ctx): Ctx {
@@ -2456,7 +2492,13 @@ function judgeSshRunner(args: string[], ctx: Ctx): TerminalVerdict {
       j++
       continue
     }
-    return judgeText(args.slice(j + 1).join(' '), 'bash', remoteCtx(ctx))
+    const text = args.slice(j + 1).join(' ')
+    const remote = remoteCtx(ctx)
+    const v = judgeText(text, 'bash', remote)
+    if (isDeny(v)) return v
+    const cmd = judgeCmdTexts([{ text, quote: 'both' }], remote)
+    if (isDeny(cmd)) return cmd
+    return judgeText(text, 'powershell', remote)
   }
   return ALLOW
 }

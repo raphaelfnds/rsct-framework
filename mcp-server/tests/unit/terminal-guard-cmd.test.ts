@@ -1,0 +1,273 @@
+import { describe, it, expect, afterAll } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { judgeCommand, type AliasResolver, type ShellDialect, type TerminalVerdict } from '../../src/lib/terminal-guard.js'
+import { decideTerminal } from '../../src/lib/terminal-guard-hook.js'
+import type { PackageLister, PackageReader } from '../../src/lib/package-scripts.js'
+import { DENY_CMD_FOR_F } from '../../src/lib/cmd-reading.js'
+
+const NO_ALIASES: AliasResolver = () => ({ found: false })
+const r = String.raw
+const roots: string[] = []
+
+function dir(files: Record<string, string> = {}): string {
+  const d = mkdtempSync(join(tmpdir(), 'rsct-cmd-'))
+  roots.push(d)
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(d, rel)
+    mkdirSync(join(full, '..'), { recursive: true })
+    writeFileSync(full, content)
+  }
+  return d
+}
+
+afterAll(() => {
+  for (const d of roots) rmSync(d, { recursive: true, force: true })
+})
+
+const LARAVEL_COMPOSER = JSON.stringify({ require: { 'laravel/framework': '^11.0' } })
+const PHPUNIT = (env: string): string => `<?xml version="1.0"?>\n<phpunit>\n  <php>\n${env}\n  </php>\n</phpunit>\n`
+const laravel = (env: string): string => dir({ 'composer.json': LARAVEL_COMPOSER, artisan: '#!/usr/bin/env php\n', 'phpunit.xml': PHPUNIT(env), 'vendor/bin/phpunit': '' })
+const REAL_DB = laravel('    <env name="DB_CONNECTION" value="mysql"/>')
+const THROWAWAY = laravel('    <env name="DB_CONNECTION" value="sqlite" force="true"/>\n    <env name="DB_DATABASE" value=":memory:" force="true"/>')
+const PLAIN = dir()
+
+const judge = (command: string, dialect: ShellDialect, cwd = PLAIN): TerminalVerdict =>
+  judgeCommand(command, { dialect, cwd, resolveAlias: NO_ALIASES, database: true })
+
+const PS: ShellDialect = 'powershell'
+const BASH: ShellDialect = 'bash'
+
+const REFUSED_DATABASE: Array<[ShellDialect, string, string]> = [
+  [PS, r`cmd /c C:\pgsql\bin\psql.exe -c "DELETE FROM users"`, 'the cmd reading is dropped'],
+  [PS, r`cmd.exe /c C:\pgsql\bin\psql.exe -c "DELETE FROM users"`, 'the cmd reading is dropped'],
+  [PS, r`C:\Windows\System32\cmd.exe /c C:\pgsql\bin\psql.exe -c "DELETE FROM users"`, 'the cmd reading is dropped'],
+  [PS, r`cmd /c C:\mysql\bin\mysql.exe -e "DROP TABLE users"`, 'the cmd reading is dropped'],
+  [PS, r`cmd /c C:\php\php.exe artisan migrate:fresh`, 'the cmd reading is dropped'],
+  [PS, r`cmd /cpsql -c "DELETE FROM users"`, 'the switch regex goes back to an exact /c'],
+  [PS, r`cmd /c p^s^q^l -c "DELETE FROM users"`, 'caret handling is dropped'],
+  [PS, r`cmd /c php ar^tisan migrate:fresh`, 'caret handling is dropped'],
+  [PS, r`cmd /c sql^cmd -Q "DROP TABLE users"`, 'caret handling is dropped'],
+  [PS, r`cmd /c call psql -c "DELETE FROM users"`, 'call is no longer unwrapped'],
+  [PS, r`cmd /c start /b psql -c "DELETE FROM users"`, 'start is no longer unwrapped'],
+  [PS, r`cmd /c start "" psql -c "DELETE FROM users"`, 'start is no longer unwrapped'],
+  [PS, r`cmd /c if 1==1 psql -c "DELETE FROM users"`, 'the if condition parser is dropped'],
+  [PS, r`cmd /c if exist x psql -c "DELETE FROM users"`, 'the if condition parser is dropped'],
+  [PS, r`cmd /c @psql -c "DELETE FROM users"`, '@ is no longer stripped'],
+  [PS, r`cmd /c 'psql;-c "DELETE FROM users"'`, 'the program word is no longer cut at ; (V12)'],
+  [PS, r`cmd /c "set P=psql&& call %P% -c "DELETE FROM users""`, 'the variable reading is dropped'],
+  [PS, r`cmd /v:on /c "set P=psql&& !P! -c "DELETE FROM users""`, 'the variable reading is dropped'],
+  [PS, r`cmd /c "%A B% -c "DELETE FROM users""`, 'variables are matched per word instead of before tokenizing (V4)'],
+  [PS, r`cmd psql -c "DELETE FROM users"`, 'the reading without a switch is dropped (V1)'],
+  [PS, r`Start-Process cmd -ArgumentList '/c C:\pgsql\bin\psql.exe -c "DELETE FROM users"'`, 'the cmd reading is dropped'],
+  [PS, r`Start-Process php -ArgumentList 'C:\app\artisan migrate:fresh'`, 'Start-Process strings are split only as bash'],
+  [PS, r`Start-Process powershell -ArgumentList '-Command C:\pgsql\bin\psql.exe -c "DELETE FROM users"'`, 'Start-Process strings are split only as bash'],
+  [BASH, r`cmd //c 'C:\pgsql\bin\psql.exe -c "DELETE FROM users"'`, 'the cmd reading is dropped'],
+  [BASH, r`cmd <<< 'psql -c "DELETE FROM users"'`, 'stdin bodies are no longer read as cmd commands'],
+  [BASH, r`cmd <<< '"C:\Program Files\PostgreSQL\16\bin\psql.exe" -c "DELETE FROM users"'`, 'stdin lines get the /c quote rule'],
+  [BASH, r`"$COMSPEC" //c 'p^sql -c "DELETE FROM users"'`, 'the ComSpec rule is dropped (V7)'],
+  [BASH, r`ssh winhost 'C:\pgsql\bin\psql.exe -c "DELETE FROM users"'`, 'ssh text is read only as bash'],
+]
+
+const REFUSED_GIT: Array<[ShellDialect, string, string]> = [
+  [PS, r`cmd /cgit commit -m x`, 'the switch regex goes back to an exact /c'],
+  [PS, r`cmd /c g^it commit -m x`, 'caret handling is dropped'],
+  [PS, r`cmd /c git c^ommit -m x`, 'caret handling is dropped'],
+  [PS, r`cmd /c git^ commit -m x`, 'the S2 caret-before-space split is dropped'],
+  [PS, r`cmd /c "g^it commit -m x"`, 'caret handling is dropped'],
+  [PS, r`cmd /c g^h pr merge 1`, 'caret handling is dropped'],
+  [PS, r`cmd --% /c g^it commit -m x`, 'caret handling is dropped'],
+  [PS, r`cmd /c start /d C:\x /b g^it push`, 'caret handling is dropped'],
+  [PS, r`Start-Process cmd -ArgumentList '/c g^it commit -m x'`, 'the cmd reading is dropped'],
+  [PS, r`Start-Process powershell -ArgumentList '-Command C:\Git\cmd\git.exe commit -m x'`, 'Start-Process strings are split only as bash'],
+  [PS, r`& $env:ComSpec /c g^it commit -m x`, 'the ComSpec rule is dropped (V7)'],
+  [BASH, r`cmd //cgit commit -m x`, 'the switch regex goes back to an exact /c'],
+  [BASH, r`cmd //c 'g^it commit -m x'`, 'caret handling is dropped'],
+  [BASH, r`cmd <<< 'git commit -m x'`, 'stdin bodies are no longer read as cmd commands'],
+  [BASH, "cmd <<'EOF'\ngit commit -m x\nEOF", 'stdin bodies are no longer read as cmd commands'],
+  [BASH, r`"$COMSPEC" //c 'g^it commit -m x'`, 'the ComSpec rule is dropped (V7)'],
+  [BASH, r`ssh winhost 'g^it push'`, 'ssh text is no longer read as cmd'],
+]
+
+const STILL_REFUSED: Array<[ShellDialect, string]> = [
+  [PS, r`cmd /c psql -c "DELETE FROM users"`],
+  [PS, r`cmd /s /c "psql -c "DELETE FROM users""`],
+  [PS, r`cmd /d /c psql -c "DELETE FROM users"`],
+  [PS, r`cmd /k psql -c "DELETE FROM users"`],
+  [PS, r`cmd /c (psql -c "DELETE FROM users")`],
+  [PS, r`cmd /c mysql -e "DROP TABLE users"`],
+  [PS, r`cmd /c sqlcmd -Q "DROP TABLE users"`],
+  [PS, r`cmd /c php artisan migrate:fresh`],
+  [PS, r`cmd /c "psql -c ""DELETE FROM users"" & echo"`],
+  [PS, r`'psql -c "DELETE FROM users"' | cmd`],
+  [BASH, r`cmd //c 'echo x & psql -c "DELETE FROM users"'`],
+  [BASH, r`echo 'psql -c "DELETE FROM users"' | cmd`],
+  [PS, r`cmd /c C:\Git\cmd\git.exe commit -m x`],
+  [PS, r`cmd /c git commit -m x`],
+  [PS, r`cmd /c call git commit -m x`],
+  [PS, r`cmd /c start git push`],
+  [PS, r`cmd /c "C:\Program Files\Git\cmd\git.exe" push`],
+  [PS, r`cmd /c gi""t commit -m x`],
+  [PS, r`cmd /c git.exe commit -m x`],
+  [PS, r`cmd /r git commit -m x`],
+  [PS, r`cmd /q/c git commit -m x`],
+  [PS, r`cmd --% /c git commit -m x`],
+  [PS, r`cmd /c gh pr merge 1`],
+]
+
+const ALLOWED: Array<[ShellDialect, string]> = [
+  [PS, r`cmd /c C:\pgsql\bin\psql.exe -c "SELECT 1"`],
+  [PS, r`cmd /c psql -c "SELECT 1"`],
+  [PS, r`cmd /c dir`],
+  [PS, r`cmd /c echo hello`],
+  [PS, r`cmd /c type README.md`],
+  [PS, r`cmd /c echo 100%`],
+  [PS, r`cmd /c if %ERRORLEVEL%==0 echo ok`],
+  [PS, r`cmd /c for %i in (a b) do echo %i`],
+  [PS, r`cmd /c build.bat`],
+  [PS, r`cmd /c start notepad`],
+  [PS, r`cmd /c git status`],
+  [PS, r`cmd /c set X=1`],
+  [PS, r`'x' | cmd /c sort`],
+  [BASH, r`cmd //c dir`],
+  [BASH, r`echo cmd <<< 'g^it commit -m x'`],
+  [BASH, r`echo ${'cmd '.repeat(64)}`],
+  [BASH, r`ssh host ls`],
+  [BASH, r`ssh winhost 'dir C:\x'`],
+]
+
+describe('terminal guard — cmd text read with cmd rules', () => {
+  it.each(REFUSED_DATABASE)('[%s] refuses a database write through cmd syntax: %s (reddens if %s)', (dialect, command) => {
+    expect(judge(command, dialect).verdict).toBe('deny')
+  })
+
+  it.each(REFUSED_GIT)('[%s] refuses a gated git or gh verb through cmd syntax: %s (reddens if %s)', (dialect, command) => {
+    const v = judge(command, dialect)
+    expect(v.verdict).toBe('deny')
+    expect(v.verdict === 'deny' && v.reason).toMatch(/git commit|git push|gh pr merge/)
+  })
+
+  it.each(STILL_REFUSED)('[%s] keeps refusing what 2.27.0 refused: %s', (dialect, command) => {
+    expect(judge(command, dialect).verdict).toBe('deny')
+  })
+
+  it.each(ALLOWED)('[%s] allows: %s', (dialect, command) => {
+    expect(judge(command, dialect).verdict).toBe('allow')
+  })
+
+  it('refuses for /f with a command set, with its own reason (reddens if the for /f rule is dropped)', () => {
+    const v = judge(r`cmd /c "for /f %i in ('psql -c "DELETE FROM users"') do echo %i"`, PS)
+    expect(v).toEqual({ verdict: 'deny', reason: DENY_CMD_FOR_F })
+  })
+
+  it('refuses a mention of disableAllHooks hidden by a caret (reddens if the switch-key check stops running on cmd readings)', () => {
+    const v = judge(r`cmd /c echo disable^AllHooks`, PS)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/disableAllHooks/)
+  })
+})
+
+describe('terminal guard — Laravel test runs through cmd', () => {
+  it.each([
+    [PS, r`cmd /c "vendor\bin\phpunit"`],
+    [PS, r`cmd /c vendor\bin\phpunit`],
+    [PS, r`cmd /c php vendor\bin\phpunit`],
+    [PS, r`cmd /c call vendor\bin\phpunit`],
+    [PS, r`cmd /c vendor\bin\phpunit.bat`],
+    [BASH, r`cmd //c 'vendor\bin\phpunit'`],
+  ] as Array<[ShellDialect, string]>)('[%s] refuses a test run against a real database: %s (reddens if the cmd reading is dropped)', (dialect, command) => {
+    const v = judge(command, dialect, REAL_DB)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/throwaway test database/)
+  })
+
+  it.each([
+    [PS, r`cmd /c "vendor\bin\phpunit"`],
+    [PS, r`cmd /c vendor\bin\phpunit`],
+    [PS, r`cmd /c php artisan test`],
+  ] as Array<[ShellDialect, string]>)('[%s] allows a checked test run on a throwaway database: %s', (dialect, command) => {
+    expect(judge(command, dialect, THROWAWAY).verdict).toBe('allow')
+  })
+
+  it('follows cd /d into the project it names (reddens if /d is no longer skipped)', () => {
+    expect(judge(`cmd /c "cd /d ${REAL_DB} && vendor/bin/phpunit"`, PS, THROWAWAY).verdict).toBe('deny')
+    expect(judge(`cmd /c "cd /d ${THROWAWAY} && vendor/bin/phpunit"`, PS, REAL_DB).verdict).toBe('allow')
+  })
+
+  it('runs a command started with start /d in that folder (reddens if start /d is no longer scoped)', () => {
+    expect(judge(`cmd /c "start /d ${REAL_DB} /b vendor/bin/phpunit"`, PS, THROWAWAY).verdict).toBe('deny')
+  })
+
+  it.each([
+    r`cmd /c "cd /d \\server\share & vendor/bin/phpunit"`,
+    `cmd /c "cd /d ${THROWAWAY} extra & vendor/bin/phpunit"`,
+    'cmd /c "D: & vendor/bin/phpunit"',
+  ])('loses the folder when cmd may not change it as written, and refuses the test run: %s (reddens if the folder rules are dropped)', (command) => {
+    const v = judge(command, PS, THROWAWAY)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/lost track of the folder/)
+  })
+
+  it.each([
+    'cmd /c "cd D:foo & vendor/bin/phpunit"',
+    'cmd /c "cd /d %W% & vendor/bin/phpunit"',
+  ])('refuses a test run after a folder change it cannot follow: %s', (command) => {
+    expect(judge(command, PS, THROWAWAY).verdict).toBe('deny')
+  })
+})
+
+describe('terminal guard — package scripts read as cmd and PowerShell', () => {
+  const ROOT = resolve('/virtual/winshop')
+  const scripts: Record<string, string> = {
+    winpath: r`C:\pgsql\bin\psql.exe -c "DELETE FROM users"`,
+    call: 'call psql -c "DELETE FROM users"',
+    variable: 'set P=psql&& call %P% -c "DELETE FROM users"',
+    glued: 'cmd /cgit commit -m x',
+    release: 'git push --follow-tags',
+    powershell: `iex "psql -c 'DELETE FROM users'"`,
+    build: 'tsc -p .',
+  }
+  const files = new Map<string, string | null>([
+    [resolve(ROOT, '.git'), null],
+    [resolve(ROOT, 'package.json'), JSON.stringify({ name: 'winshop', scripts }, null, 2)],
+  ])
+  const readPackage: PackageReader = (p) => {
+    const key = resolve(p)
+    if (!files.has(key)) return { kind: 'missing' }
+    const text = files.get(key)
+    return text === null || text === undefined ? { kind: 'unreadable', reason: `${key} is not a regular file` } : { kind: 'text', text }
+  }
+  const listPackages: PackageLister = (root, file) => ({ files: [...files.keys()].filter((k) => basename(k) === file && files.get(k) !== null && k.startsWith(resolve(root))), complete: true })
+  const run = (name: string): TerminalVerdict => judgeCommand(`npm run ${name}`, { dialect: PS, cwd: ROOT, resolveAlias: NO_ALIASES, database: true, readPackage, listPackages })
+
+  it.each([
+    ['winpath', 'package scripts are read only as bash'],
+    ['call', 'package scripts are no longer read as cmd'],
+    ['variable', 'package scripts are no longer read as cmd'],
+    ['glued', 'the switch regex goes back to an exact /c'],
+    ['powershell', 'package scripts are no longer read as PowerShell'],
+  ])('refuses the script %s (reddens if %s)', (name) => {
+    expect(run(name).verdict).toBe('deny')
+  })
+
+  it('allows an ordinary script', () => {
+    expect(run('build').verdict).toBe('allow')
+  })
+
+  it('refuses a package file written and a script run in one cmd line (reddens if redirections are dropped from the translation)', () => {
+    const v = judgeCommand('cmd /c "type x > package.js^on & n^pm run build"', { dialect: PS, cwd: ROOT, resolveAlias: NO_ALIASES, database: true, readPackage, listPackages })
+    expect(v.verdict).toBe('deny')
+  })
+
+  it('keeps refusing a script that pushes when cmd runs it', () => {
+    const v = judgeCommand('cmd /c npm run release', { dialect: PS, cwd: ROOT, resolveAlias: NO_ALIASES, database: true, readPackage, listPackages })
+    expect(v.verdict).toBe('deny')
+  })
+})
+
+describe('terminal guard hook — the PowerShell tool reaches the cmd reading', () => {
+  it('blocks cmd caret syntax sent by the PowerShell tool', () => {
+    const call = JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: r`cmd /c g^it commit -m x` }, cwd: PLAIN })
+    const d = decideTerminal(call, {}, PLAIN, { resolveAlias: NO_ALIASES })
+    expect(d.exitCode).toBe(2)
+    expect(d.message).toMatch(/git commit/)
+  })
+})
