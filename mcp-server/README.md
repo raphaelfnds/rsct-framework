@@ -1334,14 +1334,16 @@ the Write tool, and judging stops at 5 s with a refusal.
 
 Since 2.27.1 (ADR-050) the text `cmd` runs is also read with cmd's own rules.
 Text cmd certainly reads — after `/c`, `/k` or `/r` (also glued, as in `/cdir`),
-the lines it reads from stdin, `cmd` reached through `ComSpec`, package scripts
+here-document and here-string lines fed to it, `cmd` reached through `ComSpec`, package scripts
 and `npx -c` / `npm exec -c` code — is read strictly: a backslash is literal,
 `&`, `|` and parentheses separate commands, `call`, `start` and `if` run the
 command after them, `cd /d` changes the folder, and a construct the guard does
 not model is refused (`^`, two or more `%` or `!`, `\"`, an unpaired quote,
 `""` inside a word, a builtin glued to a symbol, `for`). Text whose shell is not
-known — the remote text of `ssh`, the words of `cmd` without a switch — is read
-imitating cmd: `^` escapes, `%VAR%` and `!VAR!` are values the guard cannot
+known — the remote text of `ssh`, the words of `cmd` without a switch, a
+`cmd /c …` that is only an argument (`echo cmd /c …`), and a switch after a
+program the guard cannot read (`$X /c …`, next to that program's own reading) —
+is read imitating cmd: `^` escapes, `%VAR%` and `!VAR!` are values the guard cannot
 read, `for … do` runs its command, and a `for /f` that runs a command is
 refused. Package scripts and `ssh` text are also read as PowerShell, and a
 `Start-Process` argument string is also split by Windows rules. The bash reading

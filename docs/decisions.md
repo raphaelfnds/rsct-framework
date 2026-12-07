@@ -3448,53 +3448,65 @@ they describe are unchanged and still run first.
   from stdin are read as typed. Where the dialects differ, the guard judged a command other than the
   one cmd runs. These rules are REPORTED from cmd's documentation (`cmd /?`, `help if`, `help for`,
   `help start`, `help cd`), not measured on Windows.
-- Some text is certainly read by cmd: the text after a switch, the lines cmd reads from stdin, and
-  package scripts, which npm, pnpm, yarn classic and composer run through cmd.exe on Windows (npm's
-  `script-shell` may name another shell; yarn berry and bun use their own). For other text the shell
-  is not known: the remote text of `ssh` (the server may run any shell) and the words of `cmd`
-  without a switch. REPORTED from the documentation.
+- Some text is certainly read by cmd: the text after a switch of a `cmd` that runs, the lines of a
+  here-document or here-string fed to it (its stdin), and package scripts, which npm, pnpm, yarn
+  classic and composer run through cmd.exe on Windows (npm's `script-shell` may name another shell;
+  yarn berry and bun use their own). For other text the shell is not known: the remote text of `ssh`
+  (the server may run any shell), the words of `cmd` without a switch, the text after a switch of a
+  `cmd` word that does not run as a command (`echo cmd /c …`), and the text after a switch that
+  follows a program word the guard cannot read (`$X /c …`, which may or may not be cmd). REPORTED
+  from the documentation.
 - An independent review of a first version, which imitated cmd for every text, found constructs it
   read differently from cmd (a caret before a quote, `for` variables, `%` pairing, nested pipes,
   glued builtins). For text that is certainly cmd, refusing what the reader does not model closes
   that class; for text whose shell is not known it would refuse ordinary bash.
 - MEASURED 2026-12-07 on Linux, the compiled guard fed the rows of
-  `tests/unit/terminal-guard-cmd-rows.test.ts` (the guard only decides; nothing runs): of 770 rows,
+  `tests/unit/terminal-guard-cmd-rows.test.ts` (the guard only decides; nothing runs): of 787 rows,
   every row 2.27.0 refused is still refused, and 32 of the 287 everyday rows (20 `cmd` one-liners,
   12 package scripts) that 2.27.0 allowed are refused.
 
 **Decision**:
 1. A cmd reading runs after the existing readings, and a command is refused if any reading refuses.
-   The bash reading, the caret variant of package scripts and every existing message are
-   unchanged. The readers translate cmd text into bash text — one line per cmd command, a literal
-   word single-quoted, a value the guard cannot read the unquoted `$RSCT_CMD_VALUE` — and the
-   existing judge reads that text, so every rule applies unchanged. A refusal names that value "a
-   cmd variable (`%…%` or `!…!`)".
+   The bash reading, the caret variant of package scripts and the text of every existing message are
+   unchanged; since a new reading may refuse first, a command can now show another of them. The
+   readers translate cmd text into bash text — one line per cmd command, a literal word
+   single-quoted, a value the guard cannot read the unquoted `$RSCT_CMD_VALUE` — and the existing
+   judge reads that text, so every rule applies unchanged. A refusal names that value "a cmd
+   variable (`%…%` or `!…!`)".
 2. Where it applies: the text after `/c`, `/k` or `/r` in any switch word (`/cgit`, `/q/c`, `//c`),
    and after a `/c`, `/k` or `/r` inside a word that comes before the switch word (`x/c psql …`);
-   the words of `cmd` without a switch, and the lines cmd reads from stdin without a switch or with
-   `/k`, both only when that `cmd` word runs as a command; `cmd` reached through `$COMSPEC`,
+   the text after a switch also when that `cmd` word does not run as a command; the words of `cmd`
+   without a switch, and the lines of a here-document or here-string fed to `cmd` without a switch
+   or with `/k`, both only when that `cmd` word runs; `cmd` reached through `$COMSPEC`,
    `${COMSPEC}`, `$env:ComSpec` or `${env:ComSpec}`, or through a program word the guard cannot read
    followed by a cmd switch; package scripts and the code of `npx -c`, `npm exec -c`,
-   `pnpm exec --shell-mode` and `--call`; the remote text of `ssh`; and Start-Process, whose
-   argument string is also split by Windows command-line rules (a backslash is literal unless it
-   comes before `"`). Package scripts and `ssh` text are also read as PowerShell.
+   `pnpm exec --shell-mode` and `--call`; the remote text of `ssh`; and Start-Process, whose argument
+   string is also split by Windows command-line rules (a backslash is literal unless it comes before
+   `"`). Package scripts and `ssh` text are also read as PowerShell.
 3. Text that is certainly cmd gets the strict reading (`mcp-server/src/lib/cmd-strict.ts`): text
-   after a switch with cmd's `/c` quote rule, stdin lines as written, package scripts and `npx -c`
-   code both ways (how the manager wrapped them is not known), on every OS, since the reading does
-   not depend on where the guard runs. It reads only what it models and **refuses**: an invisible or
-   control character; a caret; two or more `%`; two or more `!`; a backslash before a quote; an
-   unpaired quote; two quotes inside a word; a builtin glued to a symbol (`start/b`, `call:x`,
-   `start(x`); `for`; an `if`, `else`, `call`, `start` or `do` line longer than 64 words.
-4. Text whose shell is not known gets the imitation (`mcp-server/src/lib/cmd-reading.ts`), which
-   refuses none of those constructs and reads each ambiguity every way: carets removed, with one more
-   pass per pipe and one more when the text holds `!`, a caret inside quotes read both ways, `^"` a
-   literal quote; `%…%` and `!…!` spans as a value the guard cannot read and as literal text, the `%`
-   signs paired from the first and from the second one; a `for` variable (`%i`, `%%i`, `%~$PATH:i`)
-   as a value and as each item of its set; the program runtime's own split of a command that holds
-   quotes; both quote readings. A cmd variable starts a command only where cmd starts one: after
-   `call`, `do` or `else`, after an `if` condition, at `start`'s program, after `for … do`. It
-   **refuses** a `for /f` whose set holds a command, also after another builtin; a line longer than
-   64 words after `if`, `else`, `call`, `start`, `do` or `for`; and text with more than 128 readings.
+   after a switch of a `cmd` word that runs, with cmd's `/c` quote rule; here-document and
+   here-string lines fed to it, as written; package scripts and `npx -c` code both ways (how the
+   manager wrapped them is not known), on every OS, since the reading does not depend on where the
+   guard runs. It reads only what it models and **refuses**: an invisible or control character; a
+   caret; two or more `%`; two or more `!`; a backslash before a quote; an unpaired quote; two
+   quotes inside a word; a builtin glued to a symbol (`start/b`, `call:x`, `start(x`); `for`; an
+   `if`, `else`, `call`, `start` or `do` line longer than 64 words.
+4. Text whose shell is not known gets the imitation (`mcp-server/src/lib/cmd-reading.ts`): the
+   remote text of `ssh`, the words of `cmd` without a switch, the text after a switch of a `cmd`
+   word that does not run, and the text after a switch that follows a program word the guard cannot
+   read — there the program word's own reading still runs and refuses as before, and the imitation
+   runs beside it. The imitation refuses none of the constructs of decision 3 and reads each
+   ambiguity every way: carets removed, with one more pass per pipe and one more when the text holds
+   `!`, a caret inside quotes read both ways, `^"` a literal quote; `%…%` and `!…!` spans as a value
+   the guard cannot read and as literal text, the `%` signs paired from the first and from the
+   second one; a `for` variable (`%i`, `%%i`, `%~$PATH:i`) as a value and as each item of its set;
+   the program runtime's own split of a command that holds quotes; both quote readings. A cmd
+   variable starts a command only where cmd starts one: after `call`, `do` or `else`, after an `if`
+   condition, at `start`'s program, after `for … do`. It **refuses** a `for /f` whose set holds a
+   command, also after another builtin and with options glued to the switch (`/f"delims="`); a line
+   longer than 64 words after `if`, `else`, `call`, `start`, `do` or `for`; and text with more than
+   128 variants once its quote, `for`, caret, `%` and `!` readings are combined (each variant is
+   then split in up to three ways, decision 5).
 5. Both readers: operators by cmd's quote state, plus a reading where quotes do not protect them and
    one that splits at every parenthesis (in the strict reading, a construct only those two readings
    show does not refuse); every word after `if`, `else`, `call`, `start` or `do` may start the
@@ -3519,7 +3531,7 @@ read). New refusals: in text that is certainly cmd, every construct of decision 
 scripts `echo %npm_package_version%`, `mocha --grep "^unit"`, `date +%Y%m%d` and
 `echo 'Done!' && echo 'Ready!'`, on every OS; in other text, a `for /f` that runs a command,
 `for %s in (lint test) do npm run %s` (bash's equivalent was already refused), a long builtin line
-and text with too many readings; a command whose program starts with a cmd variable
+and text with too many variants; a command whose program starts with a cmd variable
 (`%TOOLS%\x.exe`), like a command run from a variable in bash.
 
 **Alternatives considered**:
@@ -3548,8 +3560,9 @@ run in the CI matrix.
 
 **Consequences**: `tests/unit/cmd-strict.test.ts` and `tests/unit/cmd-reading.test.ts` (the two
 readers), `tests/unit/terminal-guard-cmd.test.ts` (forms through each launcher, folders, package
-scripts, one hook-level PowerShell call) and `tests/unit/terminal-guard-cmd-rows.test.ts` (770 rows:
-each names the code change that turns it red, or is pinned; refusal reasons compared in full), plus
+scripts, one hook-level PowerShell call) and `tests/unit/terminal-guard-cmd-rows.test.ts` (787 rows:
+each names the code change that turns it red, or is pinned; refusal reasons compared in full, except
+one row whose reason depends on the OS the tests run on, where only the refusal is compared), plus
 rows in `tests/unit/terminal-guard-limits.test.ts` that keep nested cmd text under the time bound.
 The guard is a hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
 
