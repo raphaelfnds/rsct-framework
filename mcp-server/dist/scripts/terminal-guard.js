@@ -569,18 +569,309 @@ function readDatabaseSwitches(start, reader = defaultPackageReader) {
   return { database: parsed.json.database_guard !== false, test: parsed.json.database_test_guard !== false };
 }
 
+// src/lib/cmd-strict.ts
+var VALUE = "$RSCT_CMD_VALUE";
+var FOLDER_UNKNOWN = `cd -- ${VALUE}`;
+var MAX_BUILTIN_WORDS = 64;
+var STRICT_PREFIX = "cmd would read this text by rules the guard does not model";
+var INVISIBLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff\ue000]/;
+var RUNNERS = /* @__PURE__ */ new Set(["if", "else", "call", "start", "do"]);
+var GLUED = /^(for|if|else|call|start|do)[/+[\]().:\\"]/i;
+var FOLDER_NAMES = /^(cd|chdir|pushd|popd)$/i;
+var FOLDER_GLUED = /^(cd|chdir|pushd|popd)[^a-z0-9]/i;
+function deny(what) {
+  return { deny: `${STRICT_PREFIX} (${what}), so the command was refused \u2014 write the command plainly, without it` };
+}
+function strictConstruct(text) {
+  if (INVISIBLE.test(text)) return "an invisible or control character";
+  if (text.includes("^")) return "a caret `^`";
+  if ((text.match(/%/g) ?? []).length >= 2) return "two or more `%`: a cmd variable, which cmd replaces before it splits the line";
+  if ((text.match(/!/g) ?? []).length >= 2) return "two or more `!`: a variable that delayed expansion replaces";
+  if (text.includes('\\"')) return "a backslash before a quote";
+  return null;
+}
+function quoteConstruct(text) {
+  if ((text.match(/"/g) ?? []).length % 2 === 1) return "an unpaired quote";
+  const blanked = text.replace(/(^|[\s&|<>()])""(?=[\s&|<>()]|$)/g, "$1  ");
+  if (blanked.includes('""')) return "two quotes inside a word";
+  return null;
+}
+function tokenize(text, loose, split) {
+  const toks = [];
+  let cur = null;
+  let inQuote = false;
+  let depth = 0;
+  let atCommand = true;
+  const flush = () => {
+    if (cur !== null) toks.push({ t: "w", w: cur });
+    cur = null;
+  };
+  const add = (ch) => {
+    cur ??= { raw: "", v: "", q: false };
+    cur.raw += ch;
+    cur.v += ch;
+    atCommand = false;
+  };
+  const op = (v) => {
+    flush();
+    toks.push({ t: "op", v });
+    if (loose) inQuote = false;
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const active = loose || !inQuote;
+    if (c === '"') {
+      cur ??= { raw: "", v: "", q: false };
+      if (!loose) {
+        cur.q = true;
+        cur.raw += '"';
+      }
+      inQuote = !inQuote;
+      atCommand = false;
+      i++;
+      continue;
+    }
+    if (active && (c === "&" || c === "|")) {
+      if (text[i + 1] === c) {
+        op(c + c);
+        i += 2;
+      } else {
+        op(c);
+        i++;
+      }
+      atCommand = true;
+      continue;
+    }
+    if (active && c === "\n") {
+      op("\n");
+      atCommand = true;
+      i++;
+      continue;
+    }
+    if (active && c === "(" && !loose && (split || atCommand && cur === null)) {
+      op("(");
+      depth++;
+      atCommand = true;
+      i++;
+      continue;
+    }
+    if (active && c === ")" && !loose && (split || depth > 0)) {
+      op(")");
+      depth = Math.max(0, depth - 1);
+      atCommand = false;
+      i++;
+      continue;
+    }
+    if (active && (c === "<" || c === ">")) {
+      const fd = cur;
+      if (fd !== null && !fd.q && /^\d$/.test(fd.v) && text[i - 1] === fd.v) cur = null;
+      else flush();
+      let o = c;
+      i++;
+      if (c === ">" && text[i] === ">") {
+        o = ">>";
+        i++;
+      }
+      if (text[i] === "&") {
+        i++;
+        while (i < text.length && /\d/.test(text[i])) i++;
+        toks.push({ t: "redir", v: o + "&", target: false });
+        continue;
+      }
+      toks.push({ t: "redir", v: o, target: true });
+      continue;
+    }
+    if (active && (c === " " || c === "	" || c === "\r")) {
+      flush();
+      i++;
+      continue;
+    }
+    add(c);
+    i++;
+  }
+  flush();
+  return toks;
+}
+function commandsOf(toks) {
+  const out = [];
+  let cur = { words: [], redirs: [], piped: false };
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.t === "w") {
+      cur.words.push(t.w);
+      continue;
+    }
+    if (t.t === "redir") {
+      const next = toks[k + 1];
+      if (t.target && next !== void 0 && next.t === "w") {
+        cur.redirs.push({ op: t.v, target: next.w });
+        k++;
+      } else if (!t.target) cur.redirs.push({ op: t.v, target: null });
+      continue;
+    }
+    out.push(cur);
+    cur = { words: [], redirs: [], piped: t.v === "|" };
+  }
+  out.push(cur);
+  return out;
+}
+function q(s) {
+  return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+function splitDelims(w) {
+  const parts = [];
+  let raw = "";
+  let inQ = false;
+  const push = () => {
+    if (raw.length > 0) parts.push({ raw, v: raw.replace(/"/g, ""), q: raw.includes('"') });
+    raw = "";
+  };
+  for (const ch of w.raw) {
+    if (ch === '"') inQ = !inQ;
+    if (!inQ && (ch === "," || ch === ";" || ch === "=")) {
+      push();
+      continue;
+    }
+    raw += ch;
+  }
+  push();
+  return parts;
+}
+function normalizeHead(words) {
+  let k = 0;
+  while (k < words.length) {
+    const stripped = words[k].raw.replace(/^[@,;=]+/, "");
+    if (stripped.length > 0) return [...splitDelims({ ...words[k], raw: stripped }), ...words.slice(k + 1)];
+    k++;
+  }
+  return [];
+}
+function redirText(c) {
+  return c.redirs.filter((r) => r.target !== null).map((r) => ` ${r.op} ${q(r.target.v)}`).join("");
+}
+function folderLine(name, args) {
+  if (name === "popd") return ["popd"];
+  if (name === "pushd") {
+    if (args.length === 0) return [];
+    if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0].v) || /^(\\\\|\/\/)/.test(args[0].v)) return [FOLDER_UNKNOWN];
+    return [`pushd -- ${q(args[0].v)}`];
+  }
+  const targets = args.filter((w) => !/^\/d$/i.test(w.v));
+  const withD = targets.length !== args.length;
+  if (targets.length === 0) return [];
+  if (targets.length > 1) return [FOLDER_UNKNOWN];
+  const t = targets[0].v;
+  if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN];
+  if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
+  return [`cd -- ${q(t)}`];
+}
+function slashCut(program, rest, redir) {
+  const slash = program.indexOf("/");
+  if (slash <= 0) return [];
+  const before = program.slice(0, slash);
+  if (/[\\:]/.test(before) || /^\.\.?$/.test(before)) return [];
+  return [[q(before), ...rest].join(" ") + redir, [q(before), q(program.slice(slash)), ...rest].join(" ") + redir];
+}
+function plainLines(words, redir, folderKnown) {
+  if (words.length === 0) return [];
+  const head = words[0];
+  if (FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1));
+  if (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v)) return [FOLDER_UNKNOWN];
+  const rest = words.slice(1).map((w) => q(w.v));
+  return [[q(head.v), ...rest].join(" ") + redir, ...head.q ? [] : slashCut(head.v, rest, redir)];
+}
+function commandLines(c) {
+  const words = normalizeHead(c.words);
+  const redir = redirText(c);
+  if (words.length === 0) return c.redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [];
+  const head = words[0];
+  if (GLUED.test(head.raw)) return "a cmd builtin glued to a symbol";
+  const name = head.q ? null : head.v.toLowerCase();
+  if (name === "for") return "`for`";
+  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true);
+  const rest = words.slice(1).flatMap(splitDelims);
+  if (rest.length > MAX_BUILTIN_WORDS) return `an \`if\`, \`else\`, \`call\`, \`start\` or \`do\` line longer than ${MAX_BUILTIN_WORDS} words`;
+  if (rest.some((w) => !w.q && /^for$/i.test(w.v))) return "`for`";
+  const conditional = name === "if" || name === "else" || name === "start" || rest.some((w) => /^(if|else|start)$/i.test(w.v));
+  const started = name === "start" || rest.some((w) => /^start$/i.test(w.v));
+  const startFolder = started && rest.some((w) => /^\/d/i.test(w.v));
+  const lines = /* @__PURE__ */ new Set();
+  for (let k = 0; k < rest.length; k++) {
+    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === "call")) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l);
+  }
+  return [...lines];
+}
+function translate(text, loose, split) {
+  const lines = [];
+  for (const c of commandsOf(tokenize(text, loose, split))) {
+    const r = commandLines(c);
+    if (typeof r === "string") return r;
+    if (r.length === 0) continue;
+    if (c.piped) {
+      const [first, ...more] = r;
+      if (lines.length > 0) lines[lines.length - 1] += ` | ${first}`;
+      else lines.push(`':' | ${first}`);
+      lines.push(...more);
+    } else lines.push(...r);
+  }
+  return lines;
+}
+function quoteVariants(text, quote2) {
+  const trimmed = text.replace(/^[ \t]+/, "");
+  if (quote2 === "none" || !trimmed.startsWith('"')) return [trimmed];
+  const last = trimmed.lastIndexOf('"');
+  const stripped = last > 0 ? trimmed.slice(1, last) + trimmed.slice(last + 1) : trimmed.slice(1);
+  const inner = last > 0 ? trimmed.slice(1, last) : "";
+  const keeps = quote2 === "both" || last > 0 && !inner.includes('"') && !/[&<>()@^|]/.test(inner) && /\s/.test(inner);
+  return keeps ? [trimmed, stripped] : [stripped];
+}
+function strictReadings(text, quote2) {
+  const construct = strictConstruct(text);
+  if (construct !== null) return [deny(construct)];
+  let variants = quoteVariants(text, quote2);
+  if (text.includes("!")) variants = [...variants, ...variants.map((x) => x.replace("!", ""))];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const v of variants) {
+    const qc = quoteConstruct(v);
+    if (qc !== null) return [deny(qc)];
+    const modes = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]];
+    for (const [loose, split] of modes) {
+      const r = translate(v, loose, split);
+      if (typeof r === "string") {
+        if (loose || split) continue;
+        return [deny(r)];
+      }
+      const key = r.join("\n");
+      if (r.length === 0 || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ bash: key });
+    }
+  }
+  return out;
+}
+
 // src/lib/cmd-reading.ts
 var SWITCH = /^\/\/?(?:[^/]*\/\/?)*?([ckr])(.*)$/is;
 var UNREADABLE = "\uE000";
-var VALUE = "$RSCT_CMD_VALUE";
+var VALUE2 = "$RSCT_CMD_VALUE";
 var PERCENT_SPAN = /%[^%\r\n]+%/g;
 var BANG_SPAN = /![^!\r\n]+!/g;
-var IF_KEYWORDS = /* @__PURE__ */ new Set(["exist", "defined", "errorlevel", "cmdextversion"]);
+var FOLDER_UNKNOWN2 = `cd -- ${VALUE2}`;
+var FOLDER_NAMES2 = /^(cd|chdir|pushd|popd)$/i;
+var FOLDER_GLUED2 = /^(cd|chdir|pushd|popd)[^a-z0-9]/i;
+var RUNNERS2 = /* @__PURE__ */ new Set(["if", "else", "call", "start", "do", "for"]);
+var GLUED2 = /^(for|if|else|call|start|do)(?=[/+[\]().:\\"])/i;
+var FOR_HEADER = /(?:^|[\s&|()@])for\s[^\n]*?%%?(\S)\s+in\s*\(([^)]*)\)/gi;
+var MAX_VARIANTS = 128;
 var IF_OPERATORS = /* @__PURE__ */ new Set(["equ", "neq", "lss", "leq", "gtr", "geq"]);
-var START_VALUE_SWITCHES = /* @__PURE__ */ new Set(["/node", "/affinity"]);
-var FOLDER_UNKNOWN = `cd -- ${VALUE}`;
-var DENY_CMD_IF = "cmd's `if` condition could not be read, so the command it runs could not be judged and was refused \u2014 write the command plainly, without `if`";
+var START_VALUE_SWITCHES = /* @__PURE__ */ new Set(["/d", "/node", "/affinity"]);
+var MAX_FOR_HEADERS = 4;
+var MAX_FOR_ITEMS = 8;
 var DENY_CMD_FOR_F = "`for /f` runs the command in its parentheses and reads its output; the guard does not read that command, so it was refused \u2014 run the command plainly";
+var DENY_LONG = `${STRICT_PREFIX} (an \`if\`, \`else\`, \`call\`, \`start\`, \`do\` or \`for\` line longer than ${MAX_BUILTIN_WORDS} words), so the command was refused \u2014 write the command plainly, without it`;
+var DENY_MANY = `${STRICT_PREFIX} (too many ways to read it), so the command was refused \u2014 write the command plainly`;
 function cmdCommandText(args) {
   let switchAt = -1;
   let letter = "";
@@ -597,35 +888,44 @@ function cmdCommandText(args) {
     }
   }
   const afterSwitch = switchAt === -1 ? null : [...rest.length > 0 ? [rest] : [], ...args.slice(switchAt + 1)];
+  let innerSwitch = null;
+  for (let k = 0; k < (switchAt === -1 ? args.length : switchAt); k++) {
+    const a = args[k];
+    const at = a.indexOf("/");
+    const m = at > 0 ? SWITCH.exec(a.slice(at)) : null;
+    if (m) {
+      innerSwitch = [...m[2].length > 0 ? [m[2]] : [], ...args.slice(k + 1)];
+      break;
+    }
+  }
   const firstPlain = args.findIndex((a) => !a.startsWith("/"));
   const plain = firstPlain !== -1 && (switchAt === -1 || firstPlain < switchAt) ? args.slice(firstPlain) : null;
-  return { afterSwitch, plain, bodiesAreCommands: switchAt === -1 || letter === "k" };
+  return { afterSwitch, innerSwitch, plain, bodiesAreCommands: switchAt === -1 || letter === "k" };
 }
 function cmdLines(words) {
   const plain = words.join(" ");
   const quoted = words.map((w) => w.length === 0 || /[\s"]/.test(w) ? `"${w}"` : w).join(" ");
   return plain === quoted ? [plain] : [plain, quoted];
 }
-function cmdReadings(text, quote2) {
-  const trimmed = text.replace(/^[ \t]+/, "");
-  const quoteVariants = [trimmed];
-  if (quote2 !== "none" && trimmed.startsWith('"')) {
-    const last = trimmed.lastIndexOf('"');
-    const stripped = last > 0 ? trimmed.slice(1, last) + trimmed.slice(last + 1) : trimmed.slice(1);
-    const inner = last > 0 ? trimmed.slice(1, last) : "";
-    const keeps = quote2 === "both" || last > 0 && !inner.includes('"') && !/[&<>()@^|]/.test(inner) && /\s/.test(inner);
-    quoteVariants.splice(0, 1, ...keeps ? [trimmed, stripped] : [stripped]);
-  }
-  const variants = /* @__PURE__ */ new Set();
-  for (const q of quoteVariants) {
-    variants.add(q);
-    variants.add(q.replace(PERCENT_SPAN, UNREADABLE).replace(BANG_SPAN, UNREADABLE));
-  }
+function cmdReadings(text, source) {
+  const out = readingsOf(text, source);
+  return text.includes("\r") ? [...out, ...readingsOf(text.replace(/\r/g, ""), source)] : out;
+}
+function readingsOf(text, source) {
+  if (source === "switch") return strictReadings(text, "switch");
+  if (source === "stdin") return strictReadings(text, "none");
+  if (source === "script") return strictReadings(text, "both");
+  return imitationReadings(text);
+}
+function imitationReadings(text) {
+  const variants = textVariants(text);
+  if (variants === null) return [{ deny: DENY_MANY }];
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   for (const v of variants) {
-    for (const loose of [false, true]) {
-      const r = translate(commandsOf(tokenize(v, loose)), loose);
+    const modes = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]];
+    for (const [loose, split] of modes) {
+      const r = translate2(commandsOf2(tokenize2(v, loose, split)));
       const key = "deny" in r ? `deny:${r.deny}` : r.lines.join("\n");
       if (seen.has(key)) continue;
       seen.add(key);
@@ -635,21 +935,104 @@ function cmdReadings(text, quote2) {
   }
   return out;
 }
+function textVariants(text) {
+  let set = new Set(quoteVariants(text, "both"));
+  const steps = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]];
+  for (const step of steps) {
+    const next = /* @__PURE__ */ new Set();
+    for (const t of set) for (const x of step(t)) next.add(x);
+    if (next.size > MAX_VARIANTS) return null;
+    set = next;
+  }
+  return [...set];
+}
+function forVariants(text) {
+  const headers = [...text.matchAll(FOR_HEADER)].slice(0, MAX_FOR_HEADERS).map((m) => {
+    const name = m[1];
+    const letter = /[a-z]/i.test(name) ? `[${name.toLowerCase()}${name.toUpperCase()}]` : name.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
+    return { end: m.index + m[0].length, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, "g"), items: forItems(m[2]).slice(0, MAX_FOR_ITEMS) };
+  });
+  if (headers.length === 0) return [text];
+  const apply = (pick) => {
+    let t = text;
+    for (let n = headers.length - 1; n >= 0; n--) {
+      const h = headers[n];
+      t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, () => pick(n));
+    }
+    return t;
+  };
+  const out = [text, apply(() => UNREADABLE)];
+  headers.forEach((h, n) => {
+    for (const item of h.items) out.push(apply((k) => k === n ? item : UNREADABLE));
+  });
+  return out;
+}
+function forItems(set) {
+  const items = [];
+  let cur = "";
+  let inQ = false;
+  for (const ch of set + " ") {
+    if (ch === '"') inQ = !inQ;
+    if (!inQ && /[\s,;=]/.test(ch)) {
+      if (cur.length > 0) items.push(cur.replace(/"/g, ""));
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  return items;
+}
+function caretVariants(text) {
+  if (!text.includes("^")) return [text];
+  const passes = Math.min(3, (text.match(/\|/g) ?? []).length + (text.includes("!") ? 1 : 0));
+  const out = [text];
+  let t = text;
+  for (let n = 0; n < passes; n++) {
+    t = caretPass(t);
+    out.push(t);
+  }
+  return out;
+}
+function caretPass(text) {
+  let out = "";
+  let inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') inQ = !inQ;
+    if (c === "^" && !inQ) {
+      if (i + 1 < text.length) out += text[++i];
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+function percentVariants(text) {
+  const first = text.indexOf("%");
+  if (first === -1) return [text];
+  const shifted = text.slice(first + 1).replace(PERCENT_SPAN, (span) => /[&|<>()]/.test(span) ? span : UNREADABLE);
+  return [text, text.replace(PERCENT_SPAN, UNREADABLE), text.slice(0, first + 1) + shifted];
+}
 function isSpace(c, loose) {
   return c === " " || c === "	" || c === "\r" || c === "\v" || c === "\f" || loose && c === "\xA0";
 }
-function tokenize(text, loose) {
+function tokenize2(text, loose, split) {
   const toks = [];
   let cur = null;
   let inQuote = false;
+  let depth = 0;
+  let atCommand = true;
+  const word = () => cur ??= { v: "", raw: "", dyn: false, q: false };
   const flush = () => {
     if (cur !== null) toks.push({ t: "w", ...cur });
     cur = null;
   };
   const add = (ch) => {
-    cur ??= { v: "", dyn: false, q: false };
-    if (ch === UNREADABLE) cur.dyn = true;
-    cur.v += ch;
+    const w = word();
+    if (ch === UNREADABLE) w.dyn = true;
+    w.v += ch;
+    w.raw += ch;
+    atCommand = false;
   };
   const operator = (v) => {
     flush();
@@ -661,9 +1044,11 @@ function tokenize(text, loose) {
     const c = text[i];
     const active = loose || !inQuote;
     if (c === '"') {
-      cur ??= { v: "", dyn: false, q: false };
-      cur.q = true;
+      const w = word();
+      w.q = true;
+      w.raw += '"';
       inQuote = !inQuote;
+      atCommand = false;
       i++;
       continue;
     }
@@ -687,10 +1072,26 @@ function tokenize(text, loose) {
         operator(c);
         i++;
       }
+      atCommand = true;
       continue;
     }
-    if (active && (c === "(" || c === ")" || c === "\n")) {
+    if (active && c === "\n") {
       operator(c);
+      atCommand = true;
+      i++;
+      continue;
+    }
+    if (active && c === "(" && (split || atCommand && cur === null)) {
+      operator(c);
+      depth++;
+      atCommand = true;
+      i++;
+      continue;
+    }
+    if (active && c === ")" && (split || depth > 0)) {
+      operator(c);
+      depth = Math.max(0, depth - 1);
+      atCommand = false;
       i++;
       continue;
     }
@@ -724,19 +1125,19 @@ function tokenize(text, loose) {
   flush();
   return toks;
 }
-function commandsOf(toks) {
+function commandsOf2(toks) {
   const commands = [];
   let current = { words: [], redirs: [], piped: false, openedBy: null };
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k];
     if (t.t === "w") {
-      current.words.push({ v: t.v, dyn: t.dyn, q: t.q });
+      current.words.push({ v: t.v, raw: t.raw, dyn: t.dyn, q: t.q });
       continue;
     }
     if (t.t === "redir") {
       const next = toks[k + 1];
       if (t.target && next !== void 0 && next.t === "w") {
-        current.redirs.push({ op: t.v, target: { v: next.v, dyn: next.dyn, q: next.q } });
+        current.redirs.push({ op: t.v, target: { v: next.v, raw: next.raw, dyn: next.dyn, q: next.q } });
         k++;
       } else if (!t.target) current.redirs.push({ op: t.v, target: null });
       continue;
@@ -747,142 +1148,172 @@ function commandsOf(toks) {
   commands.push(current);
   return commands;
 }
-function quote(w) {
-  return w.dyn ? VALUE : "'" + w.v.replace(/'/g, "'\\''") + "'";
+function q2(s) {
+  return "'" + s.replace(/'/g, "'\\''") + "'";
 }
-function normalizeHead(words) {
+function quote(w) {
+  return w.dyn ? VALUE2 : q2(w.v);
+}
+function piece(w, from, to) {
+  const raw = w.raw.slice(from, to);
+  return { v: w.v.slice(from, to), raw, dyn: raw.includes(UNREADABLE), q: raw.includes('"') };
+}
+function normalizeHead2(words) {
   const out = [...words];
   while (out.length > 0) {
     const head = out[0];
-    if (head.dyn || head.q) return out;
-    const stripped = head.v.replace(/^[@,;=]+/, "");
-    if (stripped.length === 0) {
+    const lead = /^[@,;=]+/.exec(head.raw)?.[0].length ?? 0;
+    if (lead === head.raw.length) {
       out.shift();
       continue;
     }
-    const cut = stripped.search(/[,;=]/);
-    if (cut === -1) out[0] = { ...head, v: stripped };
+    const w = lead > 0 ? piece(head, lead) : head;
+    const quoteAt = w.raw.indexOf('"');
+    const prefix = quoteAt === -1 ? w.raw : w.raw.slice(0, quoteAt);
+    const cuts = [prefix.search(/[,;=]/), GLUED2.exec(w.raw)?.[1].length ?? -1].filter((n) => n > 0);
+    const at = cuts.length === 0 ? -1 : Math.min(...cuts);
+    if (at === -1) out[0] = w;
     else {
-      const rest = stripped.slice(cut).replace(/^[,;=]+/, "");
-      out.splice(0, 1, { ...head, v: stripped.slice(0, cut) }, ...rest.length > 0 ? [{ v: rest, dyn: false, q: false }] : []);
+      const rest = piece(w, at).raw.replace(/^[,;=+[\]]+/, "");
+      const tail = rest.length > 0 ? [piece(w, w.raw.length - rest.length)] : [];
+      out.splice(0, 1, piece(w, 0, at), ...tail);
     }
     return out;
   }
   return out;
 }
+function splitDelims2(w) {
+  const parts = [];
+  let start = 0;
+  let inQ = false;
+  for (let i = 0; i <= w.raw.length; i++) {
+    const ch = w.raw[i];
+    if (ch === '"') inQ = !inQ;
+    if (i === w.raw.length || !inQ && (ch === "," || ch === ";" || ch === "=")) {
+      if (i > start) parts.push(start === 0 && i === w.raw.length ? w : { v: w.raw.slice(start, i).replace(/"/g, ""), raw: w.raw.slice(start, i), dyn: w.raw.slice(start, i).includes(UNREADABLE), q: w.raw.slice(start, i).includes('"') });
+      start = i + 1;
+    }
+  }
+  return parts;
+}
 function lower(w) {
   return w === void 0 || w.dyn ? null : w.v.toLowerCase();
 }
-function ifCommandStart(words) {
-  let i = 1;
-  if (lower(words[i]) === "/i") i++;
-  if (lower(words[i]) === "not") i++;
-  const first = words[i];
-  if (first === void 0) return null;
-  const kw = lower(first);
-  if (kw !== null && IF_KEYWORDS.has(kw)) return words[i + 1] === void 0 ? null : i + 2;
-  if (first.v.includes("==")) {
-    if (first.v.endsWith("==") && first.v.indexOf("==") === first.v.length - 2) return words[i + 1] === void 0 ? null : i + 2;
-    return i + 1;
-  }
-  const second = words[i + 1];
-  if (second === void 0) return null;
-  if (second.v.startsWith("==")) {
-    if (second.v === "==") return words[i + 2] === void 0 ? null : i + 3;
-    return i + 2;
-  }
-  const op = lower(second);
-  if (op !== null && IF_OPERATORS.has(op)) return words[i + 2] === void 0 ? null : i + 3;
-  return null;
-}
-function redirText(redirs) {
+function redirText2(redirs) {
   return redirs.filter((r) => r.target !== null).map((r) => ` ${r.op} ${quote(r.target)}`).join("");
 }
-function folderLine(name, words) {
+function folderLine2(name, args) {
   if (name === "popd") return ["popd"];
-  const args = words.slice(1);
   if (name === "pushd") {
     if (args.length === 0) return [];
-    if (args.length > 1 || args[0].dyn) return [FOLDER_UNKNOWN];
+    if (args.length > 1 || args[0].dyn) return [FOLDER_UNKNOWN2];
     const t2 = args[0].v;
-    if (/^[a-z]:(?![\\/])/i.test(t2)) return [FOLDER_UNKNOWN];
+    if (/^[a-z]:(?![\\/])/i.test(t2) || /^(\\\\|\/\/)/.test(t2)) return [FOLDER_UNKNOWN2];
     return [`pushd -- ${quote(args[0])}`];
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
   if (targets.length === 0) return [];
-  if (targets.length > 1 || targets[0].dyn) return [FOLDER_UNKNOWN];
+  if (targets.length > 1 || targets[0].dyn) return [FOLDER_UNKNOWN2];
   const t = targets[0].v;
-  if (/^(\\\\|\/\/)/.test(t)) return [FOLDER_UNKNOWN];
-  if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
+  if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN2];
+  if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN2];
   return [`cd -- ${quote(targets[0])}`];
 }
-function startLines(words, redirs, loose, depth) {
-  const starts = words[1]?.q === true ? [2, 1] : [1];
-  const lines = [];
-  for (const from of starts) {
-    let k = from;
-    let folder = null;
-    while (k < words.length) {
-      const sw = lower(words[k]);
-      if (sw === null || words[k].q || !sw.startsWith("/")) break;
-      if (sw === "/d") {
-        folder = words[k + 1] ?? null;
-        k += 2;
-      } else if (sw.startsWith("/d") && sw.length > 2) {
-        folder = { v: words[k].v.slice(2), dyn: false, q: false };
-        k++;
-      } else if (START_VALUE_SWITCHES.has(sw)) k += 2;
-      else k++;
-    }
-    const inner = commandLines(normalizeHead(words.slice(k)), redirs, loose, depth + 1);
-    if ("deny" in inner) return inner;
-    for (const line of inner.lines) {
-      if (folder === null) lines.push(line);
-      else lines.push(`( ${folder.dyn ? FOLDER_UNKNOWN : `cd -- ${quote(folder)}`} && ${line} )`);
-    }
-  }
-  return { lines };
+function changesFolder(name) {
+  return FOLDER_NAMES2.test(name) || FOLDER_GLUED2.test(name) || /^[a-z]:$/i.test(name);
 }
-function commandLines(words, redirs, loose, depth = 0) {
-  let w = normalizeHead(words);
-  for (; ; ) {
-    if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redirText(redirs)}`] : [] };
-    const name = lower(w[0]);
-    if (name === "call" || name === "do") {
-      w = normalizeHead(w.slice(1));
-      continue;
-    }
-    if (name === "if") {
-      const at = ifCommandStart(w);
-      if (at === null) return loose ? { lines: [] } : { deny: DENY_CMD_IF };
-      w = normalizeHead(w.slice(at));
-      continue;
-    }
-    if (name === "for") return { lines: [] };
-    if (name === "start" && depth < 8) return startLines(w, redirs, loose, depth);
-    if (name === "cd" || name === "chdir" || name === "pushd" || name === "popd") return { lines: folderLine(name, w) };
-    if (name !== null && /^(cd|chdir|pushd)./.test(name) && (w[0].q || /^(cd|chdir|pushd)[^a-z0-9]/.test(name))) return { lines: [FOLDER_UNKNOWN] };
-    if (name !== null && /^[a-z]:$/.test(name)) return { lines: [FOLDER_UNKNOWN] };
-    return { lines: [w.map(quote).join(" ") + redirText(redirs)] };
+function runtimeLine(words, redir) {
+  if (!words.some((w) => w.raw.includes('"'))) return null;
+  const head = words[0];
+  const program = head.v.replace(/"/g, "");
+  if (!head.dyn && changesFolder(program)) return FOLDER_UNKNOWN2;
+  const args = splitWindowsCommandLine(words.slice(1).map((w) => w.raw).join(" "));
+  return [head.dyn ? VALUE2 : q2(program), ...args.map((a) => a.includes(UNREADABLE) ? VALUE2 : q2(a))].join(" ") + redir;
+}
+function plainLines2(words, redir, folderKnown) {
+  if (words.length === 0) return [];
+  const head = words[0];
+  if (!head.dyn && FOLDER_NAMES2.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN2] : folderLine2(head.v.toLowerCase(), words.slice(1));
+  if (!head.dyn && (FOLDER_GLUED2.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN2];
+  const rest = words.slice(1).map(quote);
+  const lines = [[quote(head), ...rest].join(" ") + redir];
+  if (!head.dyn && !head.q) lines.push(...slashCut(head.v, rest, redir));
+  const runtime = runtimeLine(words, redir);
+  if (runtime !== null) lines.push(runtime);
+  return lines;
+}
+function readsCommandSet(words) {
+  return words.some((w) => lower(w) === "/f") && words.some((w) => !w.dyn && /^\(['`]/.test(w.v));
+}
+function commandLines2(words, redirs) {
+  const w = normalizeHead2(words);
+  const redir = redirText2(redirs);
+  if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] };
+  const name = lower(w[0]);
+  if (name === null || !RUNNERS2.has(name)) return { lines: plainLines2(w, redir, true) };
+  const rest = w.slice(1).flatMap(splitDelims2);
+  if ((name === "for" || rest.some((x) => lower(x) === "for")) && readsCommandSet(w)) return { deny: DENY_CMD_FOR_F };
+  if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG };
+  const conditional = name !== "call" && name !== "do" ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ""));
+  const startFolder = (name === "start" || rest.some((x) => lower(x) === "start")) && rest.some((x) => /^\/d/.test(lower(x) ?? ""));
+  if (name === "for" && !rest.some((x) => lower(x) === "do")) return { lines: [] };
+  const starts = valueStarts(name, rest);
+  const lines = /* @__PURE__ */ new Set();
+  for (let k = 0; k < rest.length; k++) {
+    if (rest[k].dyn && !starts.has(k)) continue;
+    for (const l of plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call")) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
   }
+  return { lines: [...lines] };
+}
+function valueStarts(name, rest) {
+  const out = new Set(firstCommand(name, rest));
+  rest.forEach((w, j) => {
+    const inner = lower(w);
+    if (inner !== null && RUNNERS2.has(inner)) for (const p of firstCommand(inner, rest.slice(j + 1))) out.add(j + 1 + p);
+  });
+  return out;
+}
+function firstCommand(name, rest) {
+  if (name === "for") {
+    const at = rest.findIndex((x) => lower(x) === "do");
+    return at === -1 ? [] : [at + 1];
+  }
+  if (name === "if") {
+    let i = 0;
+    if (lower(rest[i]) === "/i") i++;
+    if (lower(rest[i]) === "not") i++;
+    return [IF_OPERATORS.has(lower(rest[i + 1]) ?? "") ? i + 3 : i + 2];
+  }
+  if (name !== "start") return [0];
+  const out = [];
+  let k = 0;
+  while (k < rest.length && out.length < 2) {
+    const sw = lower(rest[k]);
+    if (sw !== null && !rest[k].q && sw.startsWith("/")) {
+      k += START_VALUE_SWITCHES.has(sw) ? 2 : 1;
+      continue;
+    }
+    out.push(k);
+    if (!rest[k].q) break;
+    k++;
+  }
+  return out;
 }
 function forReadsCommand(commands, k) {
-  const c = commands[k];
-  const head = normalizeHead(c.words);
-  if (lower(head[0]) !== "for") return false;
-  if (!head.some((w) => lower(w) === "/f")) return false;
+  const head = normalizeHead2(commands[k].words);
+  if (lower(head[0]) !== "for" || !head.some((w) => lower(w) === "/f")) return false;
   const set = commands[k + 1];
   if (set === void 0 || set.openedBy !== "(") return false;
   const first = set.words[0];
   return first !== void 0 && !first.dyn && /^['`]/.test(first.v);
 }
-function translate(commands, loose) {
+function translate2(commands) {
   const lines = [];
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k];
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F };
-    const r = commandLines(c.words, c.redirs, loose);
+    const r = commandLines2(c.words, c.redirs);
     if ("deny" in r) return r;
     if (r.lines.length === 0) continue;
     if (c.piped) {
@@ -1579,10 +2010,10 @@ var START_PROCESS_PARAMS = /* @__PURE__ */ new Map([
   ["confirm", "switch"]
 ]);
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "xargs", "builtin"]);
-var RUNNERS = /* @__PURE__ */ new Set([...WRAPPERS, "timeout", "busybox", "stdbuf", "ionice", "chrt", "taskset"]);
+var RUNNERS3 = /* @__PURE__ */ new Set([...WRAPPERS, "timeout", "busybox", "stdbuf", "ionice", "chrt", "taskset"]);
 var POWERSHELL_INVOKE = /* @__PURE__ */ new Set(["&", "."]);
 function isRunnerName(name, dialect) {
-  return RUNNERS.has(name) || dialect === "powershell" && POWERSHELL_INVOKE.has(name);
+  return RUNNERS3.has(name) || dialect === "powershell" && POWERSHELL_INVOKE.has(name);
 }
 var RUNNER_VALUE_OPTIONS = /* @__PURE__ */ new Map([
   ["sudo", /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user", "--close-from", "--command-timeout"])],
@@ -1732,7 +2163,7 @@ var MAX_COMMAND_BYTES = 64 * 1024;
 var MAX_COMMAND_WORDS = 2048;
 var MAX_FOLDER_LENGTH = 4096;
 var ALLOW = { verdict: "allow" };
-function deny(reason) {
+function deny2(reason) {
   return { verdict: "deny", reason };
 }
 function isDeny(v) {
@@ -2440,7 +2871,7 @@ var SELF_JUDGED_PROGRAMS = /* @__PURE__ */ new Set([
 var SHELL_BUILTINS = /* @__PURE__ */ new Set(["[", "[[", "test", "export", "declare", "local", "readonly", "typeset", "set", "unset", "alias"]);
 var FIND_EXEC = /* @__PURE__ */ new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 function denyDb(reason) {
-  return deny(`${reason}, so it is refused from the terminal: the developer runs it in their own terminal where a database change is their decision`);
+  return deny2(`${reason}, so it is refused from the terminal: the developer runs it in their own terminal where a database change is their decision`);
 }
 var SAIL_CLIENTS = /* @__PURE__ */ new Map([["redis", "redis-cli"], ["mongodb", "mongosh"]]);
 var SAIL_ARTISAN = /* @__PURE__ */ new Set(["test", "dusk", "tinker"]);
@@ -2474,7 +2905,7 @@ function dbUnwrap(name, args, scriptPath, depth = 0) {
   const enter = (at2) => at2 >= 0 && at2 < values.length ? dbUnwrap(programName(values[at2]), args.slice(at2 + 1), scriptPathOf(values[at2]) ?? scriptPath, depth + 1) : [here];
   const inner = execInnerCommand(name, args);
   if (inner !== null && inner.length > 0) return enter(args.length - inner.length);
-  if (RUNNERS.has(name)) {
+  if (RUNNERS3.has(name)) {
     const marks = programPositions([name, ...values], 0, "bash").at;
     const idx = marks.lastIndexOf(true);
     if (idx > 0) return enter(idx - 1);
@@ -2669,7 +3100,7 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub) {
   const here = ctx.folder.current;
   if (here === void 0) {
     if (ctx.cwd === void 0) return ALLOW;
-    return deny(
+    return deny2(
       "this test run is refused: the guard lost track of the folder it runs in (a `cd` through a variable, or `cd -`), so it cannot confirm the tests use a throwaway database \u2014 write the folder out, run it from the project, or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project."
     );
   }
@@ -2692,7 +3123,7 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub) {
     break;
   }
   if (file === void 0) {
-    return deny(
+    return deny2(
       `this Laravel test run is refused: no phpunit configuration file was found in ${option === null ? configDir : named} (${project} is a Laravel project), so the guard cannot confirm a throwaway test database. Run it from the project root, pass -c <file>, or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json.`
     );
   }
@@ -2708,7 +3139,7 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub) {
   return ALLOW;
 }
 function refuseLaravelTest(dir, file, reasons) {
-  return deny(
+  return deny2(
     `this Laravel test run is refused: the guard cannot confirm it uses a throwaway test database, and a suite with RefreshDatabase recreates whatever database it connects to${dir === null ? "" : ` (${dir})`}. ` + (reasons.length > 0 ? `${reasons.join("; ")}. ` : "") + `Point the tests at a disposable database \u2014 add \`<env name="DB_CONNECTION" value="sqlite" force="true"/>\` and \`<env name="DB_DATABASE" value=":memory:" force="true"/>\` to ${file === null ? "phpunit.xml" : basename(file)} \u2014 or the developer runs the tests themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.`
   );
 }
@@ -2803,7 +3234,7 @@ function literalGitVerdict(name, args, bodies, dialect) {
   return [...values, ...bodies].map(judgeCode).find(isDeny) ?? ALLOW;
 }
 function denyReader(name) {
-  return deny(`'${name}' here would run commands it reads from a pipe or from another command's output; the guard cannot read them, so the command was refused \u2014 write the commands out`);
+  return deny2(`'${name}' here would run commands it reads from a pipe or from another command's output; the guard cannot read them, so the command was refused \u2014 write the commands out`);
 }
 function shellScriptArg(args) {
   let code = false;
@@ -2925,7 +3356,7 @@ function judgeDynamicProgram(after) {
   const ghFirst = args.find((a, k) => !a.startsWith("-") && !GH_VALUE_OPTIONS.has(args[k - 1] ?? ""));
   const ghMerge = ghFirst?.toLowerCase() === "pr" && isDeny(judgeGh(args, after.map(isDynamicWord)));
   if (!gitVerb && !ghMerge) return ALLOW;
-  return deny(`a command name built from a variable, a substitution or a brace or glob pattern is followed by '${gitVerb ? args[at] : "pr merge"}'; the guard cannot read which program that is, so the command was refused \u2014 write the program name out`);
+  return deny2(`a command name built from a variable, a substitution or a brace or glob pattern is followed by '${gitVerb ? args[at] : "pr merge"}'; the guard cannot read which program that is, so the command was refused \u2014 write the program name out`);
 }
 function startProcessParam(word) {
   const m = /^-([A-Za-z]+)(?::(.*))?$/s.exec(word);
@@ -2936,7 +3367,7 @@ function startProcessParam(word) {
   return kinds.length === 1 ? { kind: kinds[0], attached: m[2] ?? null } : null;
 }
 function judgeStartProcess(after, ctx) {
-  if (ctx.depth > MAX_DEPTH) return deny("the command nests shells or substitutions too deeply to be read; write it out plainly");
+  if (ctx.depth > MAX_DEPTH) return deny2("the command nests shells or substitutions too deeply to be read; write it out plainly");
   let program = null;
   const args = [];
   let inArguments = false;
@@ -2977,12 +3408,12 @@ function switchKeyVerdict(text) {
   const decoded = decodeUnicodeEscapes(text);
   if (HOOKS_OFF_KEY.test(text) || HOOKS_OFF_KEY.test(decoded)) return denyHooksOff();
   if (DATABASE_SWITCH_KEY.test(text) || DATABASE_SWITCH_KEY.test(decoded)) {
-    return deny("a command that mentions database_guard or database_test_guard is refused: switching the database guard off is the developer's own edit of .rsct.json");
+    return deny2("a command that mentions database_guard or database_test_guard is refused: switching the database guard off is the developer's own edit of .rsct.json");
   }
   return ALLOW;
 }
 function judgeText(text, dialect, ctx, firstPiped = false) {
-  if (ctx.depth > MAX_DEPTH) return deny("the command nests shells or substitutions too deeply to be read; write it out plainly");
+  if (ctx.depth > MAX_DEPTH) return deny2("the command nests shells or substitutions too deeply to be read; write it out plainly");
   const keys = switchKeyVerdict(text);
   if (isDeny(keys)) return keys;
   const here = ctx.folder.current;
@@ -3009,7 +3440,7 @@ function judgeText(text, dialect, ctx, firstPiped = false) {
 function judgeCommandWords(command, dialect, ctx, piped = false) {
   const words = wordsOf(command);
   if (words.length > MAX_COMMAND_WORDS) {
-    return deny(`a single command with more than ${MAX_COMMAND_WORDS} words is refused: the guard cannot judge it in time. Split it into shorter commands, or write long input to a file with the Write tool`);
+    return deny2(`a single command with more than ${MAX_COMMAND_WORDS} words is refused: the guard cannot judge it in time. Split it into shorter commands, or write long input to a file with the Write tool`);
   }
   const bodies = bodiesOf(command);
   const values = words.map((x) => x.value);
@@ -3034,7 +3465,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     const rest = () => restCache ??= values.slice(i + 1);
     const restDynamic = () => dynamic.slice(i + 1);
     if (dialect === "bash" && w.expansion && !w.quoted && w.glob !== true && (runsHere[i] || runner.at[i] === true)) {
-      return deny(`a command run from an unquoted variable, substitution or brace or glob pattern ('${w.value}') cannot be read: the shell splits it into a whole command line, so the command was refused \u2014 write the program name out (or quote the variable when it holds only a program path)`);
+      return deny2(`a command run from an unquoted variable, substitution or brace or glob pattern ('${w.value}') cannot be read: the shell splits it into a whole command line, so the command was refused \u2014 write the program name out (or quote the variable when it holds only a program path)`);
     }
     if (runner.at[i] === true && !isRunnerName(name, dialect)) {
       const after = words.slice(i + 1);
@@ -3068,29 +3499,29 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
       if (!isDeny(v) && rest().includes("repo") && (rest().includes("clone") || rest().includes("--clone"))) {
         const passed = rest().indexOf("--");
         const planted = passed === -1 ? null : plantingOption(rest().slice(passed + 1));
-        v = planted !== null ? deny(`\`gh repo\` passes '${planted}' to git clone, which can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`) : judgePlantingNames("clone", ctx.units);
+        v = planted !== null ? deny2(`\`gh repo\` passes '${planted}' to git clone, which can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`) : judgePlantingNames("clone", ctx.units);
       }
     } else if (name === "scalar" && rest().includes("clone")) v = judgePlantingNames("clone", ctx.units);
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx);
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
-    else if (name === "cmd" || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true);
+    else if (name === "cmd" || isComSpecWord(w) || reachesCmd(w, rest(), runsHere[i] === true || runner.at[i] === true)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true);
     else if (name === "wsl") v = judgeWslRunner(rest(), ctx);
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
     else if (name === "ssh") v = judgeSshRunner(rest(), ctx);
     else if (name === "su" || name === "script") v = flagValues(rest(), SU_COMMAND_FLAG).map((c) => judgeText(c.text, "bash", ctx)).find(isDeny) ?? ALLOW;
     else if (name === "eval" && dialect === "bash" && runsHere[i]) v = judgeText(rest().join(" "), "bash", ctx);
     else if ((name === "invoke-expression" || name === "iex") && dialect === "powershell" && (i === 0 || ["=", "&", "."].includes(values[i - 1]))) {
-      v = words.slice(i + 1).some(isVariable) ? deny("Invoke-Expression with code built from a variable cannot be read, so the command was refused \u2014 write the command out") : judgeText(rest().join(" "), "powershell", ctx);
+      v = words.slice(i + 1).some(isVariable) ? deny2("Invoke-Expression with code built from a variable cannot be read, so the command was refused \u2014 write the command out") : judgeText(rest().join(" "), "powershell", ctx);
     } else if (name === "env") v = envSplitStrings(rest()).map((t) => judgeText(t, "bash", ctx)).find(isDeny) ?? ALLOW;
     else if (name === "deno" && values[i + 1] === "eval") {
-      v = words.slice(i + 2).some((x) => x.expansion) ? deny("code passed to deno from a variable or a substitution cannot be read, so the command was refused \u2014 write the code out") : judgeCode(rest().slice(1).join(" "));
+      v = words.slice(i + 2).some((x) => x.expansion) ? deny2("code passed to deno from a variable or a substitution cannot be read, so the command was refused \u2014 write the code out") : judgeCode(rest().slice(1).join(" "));
     } else if (INTERPRETER_FLAGS.has(name)) {
       const flag = INTERPRETER_FLAGS.get(name);
       const scriptAt = scriptIndex(rest(), flag);
       const codes = flagValues(rest(), flag, words.slice(i + 1).map((x) => x.expansion));
       if (codes.some((c) => c.dynamic && c.at < scriptAt)) {
-        v = deny(`code passed to ${name} from a variable or a substitution cannot be read, so the command was refused \u2014 write the code out`);
+        v = deny2(`code passed to ${name} from a variable or a substitution cannot be read, so the command was refused \u2014 write the code out`);
       } else if (codes.length > 0) v = codes.map((c) => judgeCode(c.text)).find(isDeny) ?? ALLOW;
       else {
         const script = rest()[scriptAt];
@@ -3197,9 +3628,11 @@ function judgeManager(call, ctx, piped) {
   const plan = call.exec ? null : planManager(call.manager, values);
   const exec = plan ?? planExecRunner(values);
   for (const code of exec.execCode) {
-    if (isDynamicWord(call.args[code.at])) return deny("code passed to a package manager from a variable or a substitution cannot be read, so the command was refused \u2014 write the code out");
+    if (isDynamicWord(call.args[code.at])) return deny2("code passed to a package manager from a variable or a substitution cannot be read, so the command was refused \u2014 write the code out");
     const v = judgeText(code.value, "bash", ctx);
     if (isDeny(v)) return v;
+    const cmd = judgeCmdTexts([{ text: code.value, source: "script" }], ctx);
+    if (isDeny(cmd)) return cmd;
   }
   if (exec.execAt !== null && !isDynamicWord(call.args[exec.execAt])) {
     const v = judgeCommandWords(call.args.slice(exec.execAt).map(wordToken), "bash", { ...ctx, depth: ctx.depth + 1 }, piped);
@@ -3214,7 +3647,7 @@ function judgeManager(call, ctx, piped) {
   }
   if (plan.global) return ALLOW;
   if (plan.nameAt.some((at) => isDynamicWord(call.args[at]))) {
-    return deny("a package script named by a variable or a substitution cannot be read, so the command was refused \u2014 write the script name out");
+    return deny2("a package script named by a variable or a substitution cannot be read, so the command was refused \u2014 write the script name out");
   }
   if (plan.names.length === 0) return ALLOW;
   const options = plan.folders.filter((f) => !isDynamicWord(call.args[f.at]));
@@ -3239,7 +3672,7 @@ function judgePackageScripts(manager, plan, dir, ctx) {
     const root = repoRoot(dirname(found.path), ctx.pkg.read) ?? dirname(found.path);
     const listing = ctx.pkg.list(root, plan.file);
     if (!listing.complete) {
-      return deny(`this command runs a package script in every workspace, and ${root} holds more package files than the guard reads, so it was refused \u2014 run the script in one package, or the developer runs it`);
+      return deny2(`this command runs a package script in every workspace, and ${root} holds more package files than the guard reads, so it was refused \u2014 run the script in one package, or the developer runs it`);
     }
     for (const path of listing.files) {
       if (resolve(path) === resolve(found.path)) continue;
@@ -3269,7 +3702,7 @@ function judgeScriptName(manager, path, json, name, ctx) {
   ctx.pkg.memo.set(running, null);
   const v = judgeScriptTexts(texts, dirname(path), ctx);
   ctx.pkg.memo.delete(running);
-  const verdict = isDeny(v) ? deny(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${v.reason}`) : ALLOW;
+  const verdict = isDeny(v) ? deny2(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${v.reason}`) : ALLOW;
   ctx.pkg.memo.set(key, verdict);
   return verdict;
 }
@@ -3277,7 +3710,7 @@ function judgeScriptTexts(texts, dir, ctx) {
   for (const text of texts) {
     ctx.pkg.bytes += Buffer.byteLength(text, "utf8");
     if (ctx.pkg.bytes > MAX_COMMAND_BYTES) {
-      return deny(`the command and the package scripts it runs are over ${MAX_COMMAND_BYTES / 1024} KiB together, too long to judge in time; the developer runs it`);
+      return deny2(`the command and the package scripts it runs are over ${MAX_COMMAND_BYTES / 1024} KiB together, too long to judge in time; the developer runs it`);
     }
     const unit = { wrote: /* @__PURE__ */ new Set(), wroteUnknown: false };
     const scriptCtx = { ...ctx, unit, folder: { start: dir, current: dir, stack: [] } };
@@ -3285,7 +3718,7 @@ function judgeScriptTexts(texts, dir, ctx) {
       const v = judgeText(variant, "bash", scriptCtx);
       if (isDeny(v)) return v;
     }
-    const cmd = judgeCmdTexts([{ text, quote: "both" }], scriptCtx);
+    const cmd = judgeCmdTexts([{ text, source: "script" }], scriptCtx);
     if (isDeny(cmd)) return cmd;
     const ps = judgeText(text, "powershell", scriptCtx);
     if (isDeny(ps)) return ps;
@@ -3293,13 +3726,13 @@ function judgeScriptTexts(texts, dir, ctx) {
   return ALLOW;
 }
 function denyVersion(manager) {
-  return deny(`\`${manager} version\` with a new version commits and tags with git, so it is refused from the terminal: add --no-git-tag-version and commit with rsct_request_commit, or the developer runs it in their own terminal`);
+  return deny2(`\`${manager} version\` with a new version commits and tags with git, so it is refused from the terminal: add --no-git-tag-version and commit with rsct_request_commit, or the developer runs it in their own terminal`);
 }
 function denyPackage(reason) {
-  return deny(`the package file this command runs scripts from could not be read (${reason}), so the command was refused \u2014 fix the file, or the developer runs the command`);
+  return deny2(`the package file this command runs scripts from could not be read (${reason}), so the command was refused \u2014 fix the file, or the developer runs the command`);
 }
 function denyWriteThenRun() {
-  return deny("this command changes a package file and runs package scripts in the same go; the guard reads the scripts before anything runs, so it cannot judge the changed ones \u2014 make the change and run the scripts in separate commands");
+  return deny2("this command changes a package file and runs package scripts in the same go; the guard reads the scripts before anything runs, so it cannot judge the changed ones \u2014 make the change and run the scripts in separate commands");
 }
 function joinWords(words, dialect) {
   return words.map((w) => {
@@ -3359,14 +3792,14 @@ function judgeCode(code) {
 }
 function denyGit(verb) {
   if (verb === "pull") {
-    return deny("`git pull` from the terminal is refused unless it is fast-forward only: a pull that merges or rebases creates commits only the developer approves. Run `git pull --ff-only` or `git fetch`; if the branches diverged, ask the developer");
+    return deny2("`git pull` from the terminal is refused unless it is fast-forward only: a pull that merges or rebases creates commits only the developer approves. Run `git pull --ff-only` or `git fetch`; if the branches diverged, ask the developer");
   }
   const tool = BLOCKED_GIT_VERBS.get(verb) ?? "the RSCT tools";
   const how = tool === "rsct_request_commit" && verb !== "commit" ? `make the change by editing the files and commit it with ${tool}` : `call ${tool} instead \u2014 it shows the developer the approval dialog`;
-  return deny(`\`git ${verb}\` from the terminal is refused: ${how}. If the developer wants to run it by hand, they run it in their own terminal`);
+  return deny2(`\`git ${verb}\` from the terminal is refused: ${how}. If the developer wants to run it by hand, they run it in their own terminal`);
 }
 function denyGhMerge() {
-  return deny("`gh pr merge` from the terminal is refused: the developer merges the pull request on GitHub or in their own terminal");
+  return deny2("`gh pr merge` from the terminal is refused: the developer merges the pull request on GitHub or in their own terminal");
 }
 function isAllowedForm(verb, globals, rest, restDynamic = []) {
   if (verb === "pull") return isSafePull(globals, rest, restDynamic);
@@ -3547,14 +3980,20 @@ function plantingName(unit) {
 function gluedName(text) {
   return (GLUED_PREFIX.exec(text) ?? GLUED_SUFFIX.exec(text))?.[0];
 }
-function judgePlantingNames(verb, units) {
+function plantingFact(units) {
   for (const unit of units) {
     const variable = plantingName(unit);
-    if (variable !== void 0) return deny(`\`git ${verb}\` in a command that sets ${variable} can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`);
+    if (variable !== void 0) return { variable };
     const glued = unit.dialect === "bash" ? gluedName(unit.text) : void 0;
-    if (glued !== void 0) return deny(`\`git ${verb}\` in a command that builds a git or home folder variable name around a variable, a substitution, or a brace or glob pattern ('${glued}') cannot be read, and that variable could plant hooks or configuration; write the name out, or the developer runs it in their own terminal`);
+    if (glued !== void 0) return { glued };
   }
-  return ALLOW;
+  return null;
+}
+function judgePlantingNames(verb, units) {
+  const fact = plantingFact(units);
+  if (fact === null) return ALLOW;
+  if ("variable" in fact) return deny2(`\`git ${verb}\` in a command that sets ${fact.variable} can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`);
+  return deny2(`\`git ${verb}\` in a command that builds a git or home folder variable name around a variable, a substitution, or a brace or glob pattern ('${fact.glued}') cannot be read, and that variable could plant hooks or configuration; write the name out, or the developer runs it in their own terminal`);
 }
 function sectionOf(key) {
   return (key.split(".")[0] ?? "").toLowerCase();
@@ -3569,7 +4008,7 @@ function longOption(word, known) {
   return { name: matches.length === 1 ? matches[0] : null, glued, matches };
 }
 function denyConfigWrite(key) {
-  return deny(`\`git config\` would change '${key}', in a section whose keys can make git run programs (hooks, filters, ssh, credential helpers) inside RSCT's approved git calls; that is the developer's own edit, in their own terminal`);
+  return deny2(`\`git config\` would change '${key}', in a section whose keys can make git run programs (hooks, filters, ssh, credential helpers) inside RSCT's approved git calls; that is the developer's own edit, in their own terminal`);
 }
 var DENY_CONFIG_EDIT = "`git config --edit` opens the whole configuration, whose keys can make git run programs inside RSCT's approved git calls; that is the developer's own edit, in their own terminal";
 function judgeConfigWrite(rest, dynamic) {
@@ -3578,7 +4017,7 @@ function judgeConfigWrite(rest, dynamic) {
   let read = false;
   let sections = false;
   const head = rest[0]?.toLowerCase();
-  if (head === "edit") return deny(DENY_CONFIG_EDIT);
+  if (head === "edit") return deny2(DENY_CONFIG_EDIT);
   if (head !== void 0 && CONFIG_WRITE_SUBCOMMANDS.has(head)) {
     write = true;
     sections = head.endsWith("-section");
@@ -3595,7 +4034,7 @@ function judgeConfigWrite(rest, dynamic) {
     }
     if (a.startsWith("--")) {
       const { name, glued, matches } = longOption(a, CONFIG_LONG_OPTIONS);
-      if (name === "edit") return deny(DENY_CONFIG_EDIT);
+      if (name === "edit") return deny2(DENY_CONFIG_EDIT);
       if (matches.length > 0 && matches.every((m) => CONFIG_WRITE_LONG.has(m))) write = true;
       if (matches.some((m) => m.endsWith("-section"))) sections = true;
       if (name !== null && CONFIG_READ_LONG.has(name)) read = true;
@@ -3606,7 +4045,7 @@ function judgeConfigWrite(rest, dynamic) {
       const cluster = a.slice(1);
       for (let c = 0; c < cluster.length; c++) {
         const flag = cluster[c];
-        if (flag === "e") return deny(DENY_CONFIG_EDIT);
+        if (flag === "e") return deny2(DENY_CONFIG_EDIT);
         if (flag === "l") read = true;
         if (flag === "f" || flag === "t") {
           if (c === cluster.length - 1) k++;
@@ -3619,7 +4058,7 @@ function judgeConfigWrite(rest, dynamic) {
   }
   if (!write && (read || positional.length < 2)) return ALLOW;
   for (const p of positional.slice(0, sections ? 2 : 1)) {
-    if (p.dynamic) return deny(`\`git config\` writes a key built from a variable ('${p.value}'), which cannot be read, so the command was refused \u2014 write the key out`);
+    if (p.dynamic) return deny2(`\`git config\` writes a key built from a variable ('${p.value}'), which cannot be read, so the command was refused \u2014 write the key out`);
   }
   for (const p of positional) {
     if (p.dynamic || !sections && !p.value.includes(".")) continue;
@@ -3660,13 +4099,13 @@ function judgeGitPlanting(verb, globals, rest, dynamic, units) {
     const named = judgePlantingNames(verb, units);
     if (isDeny(named)) return named;
     const planted = plantingOption([...globals, ...rest]);
-    if (planted !== null) return deny(`\`git ${verb}\` with '${planted}' can plant hooks or configuration, or move the git folder, that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`);
+    if (planted !== null) return deny2(`\`git ${verb}\` with '${planted}' can plant hooks or configuration, or move the git folder, that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`);
     return ALLOW;
   }
   if (verb === "remote" && (rest[0] === "add" || rest[0] === "set-url")) {
     const url = rest.slice(1).filter((a) => !a.startsWith("-")).find((a) => helperUrl(a));
     if (url !== void 0) {
-      return deny(`\`git remote ${rest[0]}\` with '${url}' names a transport helper, a program git runs on every fetch and push; that is the developer's own command, in their own terminal`);
+      return deny2(`\`git remote ${rest[0]}\` with '${url}' names a transport helper, a program git runs on every fetch and push; that is the developer's own command, in their own terminal`);
     }
   }
   return ALLOW;
@@ -3680,7 +4119,7 @@ function judgeGit(args, ctx, inlineAliases, dynamic = []) {
   const verbWord = args[j];
   if (verbWord === void 0) return ALLOW;
   if (flags[j]) {
-    return deny(`a git subcommand built from a variable, a substitution or a brace or glob pattern ('${verbWord}') cannot be read, so the command was refused \u2014 write the subcommand out`);
+    return deny2(`a git subcommand built from a variable, a substitution or a brace or glob pattern ('${verbWord}') cannot be read, so the command was refused \u2014 write the subcommand out`);
   }
   const verb = verbWord.toLowerCase();
   const rest = args.slice(j + 1);
@@ -3693,13 +4132,13 @@ function judgeGit(args, ctx, inlineAliases, dynamic = []) {
   const planting = judgeGitPlanting(verb, args.slice(0, j), rest, flags.slice(j + 1), ctx.units);
   if (isDeny(planting)) return planting;
   if (GIT_BUILTINS.has(verb)) return ALLOW;
-  if (ctx.aliasDepth >= MAX_ALIAS_DEPTH) return deny(`the git alias '${verbWord}' expands through too many other aliases to be read; run the full git command`);
+  if (ctx.aliasDepth >= MAX_ALIAS_DEPTH) return deny2(`the git alias '${verbWord}' expands through too many other aliases to be read; run the full git command`);
   let value = aliases[verb];
   if (value === void 0) {
     const left = ctx.deadline - ctx.now();
-    if (left <= 0) return deny(`the git alias '${verbWord}' could not be resolved in time; the command was refused \u2014 run the full git command`);
+    if (left <= 0) return deny2(`the git alias '${verbWord}' could not be resolved in time; the command was refused \u2014 run the full git command`);
     const found = ctx.resolveAlias(verbWord, gitDir, ctx.cwd, left);
-    if ("error" in found) return deny(`the git alias '${verbWord}' could not be resolved (${found.error}); the command was refused \u2014 run the full git command`);
+    if ("error" in found) return deny2(`the git alias '${verbWord}' could not be resolved (${found.error}); the command was refused \u2014 run the full git command`);
     if (!found.found) return ALLOW;
     value = found.value;
   }
@@ -3719,14 +4158,14 @@ function judgeGh(args, dynamic = []) {
     }
     if (a.startsWith("-")) continue;
     if (flags[j] && (positional.length === 0 || positional[0] === "pr")) {
-      return deny(`a gh subcommand built from a variable, a substitution or a brace or glob pattern ('${a}') cannot be read, so the command was refused \u2014 write the subcommand out`);
+      return deny2(`a gh subcommand built from a variable, a substitution or a brace or glob pattern ('${a}') cannot be read, so the command was refused \u2014 write the subcommand out`);
     }
     positional.push(a.toLowerCase());
     if (positional.length === 2) {
       if (positional[0] === "alias" && positional[1] === "set") {
         const definition = args.slice(j + 1).join(" ");
         if (/\bpr\s+merge\b/i.test(definition) || CODE_GIT_TEXT.test(definition)) {
-          return deny("a gh alias that runs `gh pr merge` or a refused git verb is refused: the developer merges the pull request on GitHub or in their own terminal");
+          return deny2("a gh alias that runs `gh pr merge` or a refused git verb is refused: the developer merges the pull request on GitHub or in their own terminal");
         }
       }
       break;
@@ -3773,7 +4212,7 @@ function takesPowerShellValue(arg) {
   return name.length >= 3 && POWERSHELL_VALUE_OPTIONS.some((o) => o.startsWith(name));
 }
 function judgePowerShellRunner(args, dynamic, bodies, ctx, bareIsCommand) {
-  const command = (from) => dynamic.slice(from).some(Boolean) ? deny("a PowerShell command built from a variable cannot be read, so the command was refused \u2014 write the command out") : judgeText(args.slice(from).join(" "), "powershell", ctx);
+  const command = (from) => dynamic.slice(from).some(Boolean) ? deny2("a PowerShell command built from a variable cannot be read, so the command was refused \u2014 write the command out") : judgeText(args.slice(from).join(" "), "powershell", ctx);
   for (let j = 0; j < args.length; j++) {
     const a = args[j].toLowerCase();
     if (a.length >= 2 && "-command".startsWith(a)) return command(j + 1);
@@ -3782,7 +4221,7 @@ function judgePowerShellRunner(args, dynamic, bodies, ctx, bareIsCommand) {
       try {
         decoded = Buffer.from(args[j + 1] ?? "", "base64").toString("utf16le");
       } catch {
-        return deny("an encoded PowerShell command could not be decoded, so it was refused");
+        return deny2("an encoded PowerShell command could not be decoded, so it was refused");
       }
       return judgeText(decoded, "powershell", ctx);
     }
@@ -3806,27 +4245,47 @@ function judgeCmdRunner(args, bodies, ctx, runs) {
     if (isDeny(v)) return v;
   }
   const found = cmdCommandText(args);
-  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, quote: "switch" }));
-  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text) => ({ text, quote: "both" })));
-  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, quote: "none" })));
+  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source: "switch" }));
+  if (runs && found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text) => ({ text, source: "switch" })));
+  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text) => ({ text, source: "uncertain" })));
+  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, source: "stdin" })));
   return judgeCmdTexts(texts, ctx);
 }
+var CMD_VALUE = /\$RSCT_CMD_VALUE/g;
 function judgeCmdTexts(texts, ctx) {
-  if (ctx.depth > MAX_DEPTH) return deny("the command nests shells or substitutions too deeply to be read; write it out plainly");
-  const seen = /* @__PURE__ */ new Set();
-  for (const { text, quote: quote2 } of texts) {
-    for (const r of cmdReadings(text, quote2)) {
-      if ("deny" in r) return deny(r.deny);
-      if (seen.has(r.bash)) continue;
-      seen.add(r.bash);
-      const v = judgeText(r.bash, "bash", ctx);
-      if (isDeny(v)) return v;
+  if (ctx.depth > MAX_DEPTH) return deny2("the command nests shells or substitutions too deeply to be read; write it out plainly");
+  for (const t of texts) {
+    const key = cmdMemoKey(t, ctx);
+    const known = ctx.pkg.memo.get(key);
+    if (known !== void 0 && known !== null) {
+      if (isDeny(known)) return known;
+      continue;
     }
+    const v = judgeCmdText(t, ctx);
+    ctx.pkg.memo.set(key, v);
+    if (isDeny(v)) return v;
+  }
+  return ALLOW;
+}
+function cmdMemoKey(t, ctx) {
+  return JSON.stringify(["cmd", t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
+}
+function judgeCmdText({ text, source }, ctx) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const r of cmdReadings(text, source)) {
+    if ("deny" in r) return deny2(r.deny);
+    if (seen.has(r.bash)) continue;
+    seen.add(r.bash);
+    const v = judgeText(r.bash, "bash", ctx);
+    if (isDeny(v)) return deny2(v.reason.replace(CMD_VALUE, "a cmd variable (`%\u2026%` or `!\u2026!`)"));
   }
   return ALLOW;
 }
 function isComSpecWord(w) {
-  return w.expansion && /^(?:\$\{?comspec\}?|\$env:comspec)$/i.test(w.value);
+  return w.expansion && /^(?:\$\{?comspec\}?|\$\{env:comspec\}|\$env:comspec)$/i.test(w.value);
+}
+function reachesCmd(w, rest, runs) {
+  return runs && w.expansion && rest[0]?.startsWith("/") === true && cmdCommandText(rest).afterSwitch !== null;
 }
 function remoteCtx(ctx) {
   return { ...ctx, folder: { start: void 0, current: void 0, stack: [] } };
@@ -3868,14 +4327,14 @@ function judgeSshRunner(args, ctx) {
     const remote = remoteCtx(ctx);
     const v = judgeText(text, "bash", remote);
     if (isDeny(v)) return v;
-    const cmd = judgeCmdTexts([{ text, quote: "both" }], remote);
+    const cmd = judgeCmdTexts([{ text, source: "uncertain" }], remote);
     if (isDeny(cmd)) return cmd;
     return judgeText(text, "powershell", remote);
   }
   return ALLOW;
 }
 function denyHooksOff() {
-  return deny("a command that mentions disableAllHooks is refused: switching Claude Code hooks off is the developer's own edit");
+  return deny2("a command that mentions disableAllHooks is refused: switching Claude Code hooks off is the developer's own edit");
 }
 function defaultAliasResolver(name, gitDir, cwd, timeoutMs) {
   const args = [...gitDir ? ["-C", gitDir] : [], "config", "--get", `alias.${name}`];
@@ -3893,7 +4352,7 @@ function defaultAliasResolver(name, gitDir, cwd, timeoutMs) {
 }
 function judgeCommand(text, options = {}) {
   if (Buffer.byteLength(text, "utf8") > MAX_COMMAND_BYTES) {
-    return deny(`a command over ${MAX_COMMAND_BYTES / 1024} KiB is refused: the guard cannot judge it in time. Write long text to a file with the Write tool and run a short command`);
+    return deny2(`a command over ${MAX_COMMAND_BYTES / 1024} KiB is refused: the guard cannot judge it in time. Write long text to a file with the Write tool and run a short command`);
   }
   const now = options.now ?? Date.now;
   const start = now();
@@ -3920,7 +4379,7 @@ function judgeCommand(text, options = {}) {
   return judgeText(text, options.dialect ?? "bash", ctx);
 }
 function denySlow() {
-  return deny("the guard could not finish judging this command in time, so it was refused. Split it into shorter commands");
+  return deny2("the guard could not finish judging this command in time, so it was refused. Split it into shorter commands");
 }
 
 // src/lib/terminal-guard-hook.ts
