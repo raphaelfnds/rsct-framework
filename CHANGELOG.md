@@ -14,14 +14,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **The terminal guard also reads `cmd` text with cmd's own rules** (ADR-050). The text after
-  `cmd /c`, `/k` or `/r`, the lines `cmd` reads from stdin, package scripts and the remote text of
-  `ssh` are read the way cmd reads them (backslashes, `^`, `&`, `%VAR%`, `call`, `start`, `if`,
-  `for … do`, `cd /d`), in addition to the bash reading; a command is refused if any reading refuses
-  it. Package scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument
-  string is also split by Windows rules. Two new refusals: an `if` condition the guard cannot read,
-  and a `for /f` that runs a command. Nothing refused before passes now. A project gets the new
-  guard when `/rsct-setup` refreshes `.rsct/scripts/`.
+- **The terminal guard also reads `cmd` text with cmd's own rules** (ADR-050). Text that cmd
+  certainly reads — after `cmd /c`, `/k` or `/r`, the lines `cmd` reads from stdin, package scripts
+  and `npx -c` / `npm exec -c` code — is read strictly: backslashes, `&`, `|`, parentheses, `call`,
+  `start`, `if` and `cd /d` are read the way cmd reads them, and a construct the guard does not model
+  is refused (`^`, two or more `%` or `!`, `\"`, an unpaired quote, `""` inside a word, a builtin
+  glued to a symbol, `for`, a builtin line over 64 words). Package scripts get this reading on every
+  OS. Text whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch —
+  is read imitating cmd every way it may read it; there a `for /f` that runs a command, a builtin
+  line over 64 words and text with too many readings are refused. Package scripts and `ssh` text are
+  also read as PowerShell, and a `Start-Process` argument string is also split by Windows rules. A
+  command is refused if any reading refuses it; nothing refused before passes now. New refusals
+  include `cmd /c echo %PATH%` and package scripts such as `echo %npm_package_version%` or
+  `mocha --grep "^unit"`. A project gets the new guard when `/rsct-setup` refreshes
+  `.rsct/scripts/`.
 
 ## [2.27.0] - 2026-11-16
 
