@@ -440,8 +440,12 @@ function plainLines(words: CmdWord[], redir: string, folderKnown: boolean): stri
   return lines
 }
 
+function isForF(w: CmdWord): boolean {
+  return /^\/f/.test(lower(w) ?? '')
+}
+
 function readsCommandSet(words: CmdWord[]): boolean {
-  return words.some((w) => lower(w) === '/f') && words.some((w) => !w.dyn && /^\(['`]/.test(w.v))
+  return words.some(isForF) && words.some((w) => !w.dyn && /^\(['`]/.test(w.v))
 }
 
 function commandLines(words: CmdWord[], redirs: Redir[]): Lines {
@@ -503,7 +507,7 @@ function firstCommand(name: string, rest: CmdWord[]): number[] {
 
 function forReadsCommand(commands: CmdCommand[], k: number): boolean {
   const head = normalizeHead(commands[k]!.words)
-  if (lower(head[0]) !== 'for' || !head.some((w) => lower(w) === '/f')) return false
+  if (lower(head[0]) !== 'for' || !head.some(isForF)) return false
   const set = commands[k + 1]
   if (set === undefined || set.openedBy !== '(') return false
   const first = set.words[0]

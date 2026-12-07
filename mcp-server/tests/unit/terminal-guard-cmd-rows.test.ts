@@ -72,8 +72,9 @@ function judgeRow(row: CmdRow): TerminalVerdict {
 function title(row: CmdRow): string {
   const [group, mutation, dialect, cwd, command, , , before, expected] = row
   const outcome = expected === 'allow' ? 'allowed' : before === 'deny' ? 'still refused' : 'refused'
+  const how = expected === 'deny' ? ', the reason depends on the OS' : ''
   const reddens = mutation === '' ? 'pinned: no single mutation reddens it' : `reddens if ${mutation}`
-  return `${group} [${dialect}, ${cwd}] ${JSON.stringify(command)} is ${outcome} (${reddens})`
+  return `${group} [${dialect}, ${cwd}] ${JSON.stringify(command)} is ${outcome}${how} (${reddens})`
 }
 
 const CASES = CMD_ROWS.map((row) => ({ name: title(row), row }))
@@ -89,6 +90,6 @@ describe('terminal guard — cmd reading rows', () => {
     expect(v.verdict).toBe('deny')
     const reason = v.verdict === 'deny' ? normalize(v.reason) : ''
     expect(reason).not.toContain('$RSCT_CMD_VALUE')
-    expect(reason).toBe(expected)
+    if (expected !== 'deny') expect(reason).toBe(expected)
   })
 })

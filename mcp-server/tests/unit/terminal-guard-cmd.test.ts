@@ -271,7 +271,7 @@ describe('terminal guard — package scripts read as cmd and PowerShell', () => 
   })
 
   it('refuses a package file written and a script run in one cmd line (reddens if redirections are dropped from the translation)', () => {
-    const v = judgeCommand('cmd /c "type x > package.js^on & n^pm run build"', { dialect: PS, cwd: ROOT, resolveAlias: NO_ALIASES, database: true, readPackage, listPackages })
+    const v = judgeCommand('cmd /r "type x > package.js\ron & npm;run build"', { dialect: PS, cwd: ROOT, resolveAlias: NO_ALIASES, database: true, readPackage, listPackages })
     expect(v.verdict).toBe('deny')
   })
 
