@@ -1243,8 +1243,11 @@ function plainLines2(words, redir, folderKnown) {
   if (runtime !== null) lines.push(runtime);
   return lines;
 }
+function isForF(w) {
+  return /^\/f/.test(lower(w) ?? "");
+}
 function readsCommandSet(words) {
-  return words.some((w) => lower(w) === "/f") && words.some((w) => !w.dyn && /^\(['`]/.test(w.v));
+  return words.some(isForF) && words.some((w) => !w.dyn && /^\(['`]/.test(w.v));
 }
 function commandLines2(words, redirs) {
   const w = normalizeHead2(words);
@@ -1302,7 +1305,7 @@ function firstCommand(name, rest) {
 }
 function forReadsCommand(commands, k) {
   const head = normalizeHead2(commands[k].words);
-  if (lower(head[0]) !== "for" || !head.some((w) => lower(w) === "/f")) return false;
+  if (lower(head[0]) !== "for" || !head.some(isForF)) return false;
   const set = commands[k + 1];
   if (set === void 0 || set.openedBy !== "(") return false;
   const first = set.words[0];
@@ -3461,6 +3464,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     if (ctx.now() > ctx.workDeadline) return denySlow();
     const w = words[i];
     const name = programName(w.value);
+    const runs = runsHere[i] === true || runner.at[i] === true;
     let restCache = null;
     const rest = () => restCache ??= values.slice(i + 1);
     const restDynamic = () => dynamic.slice(i + 1);
@@ -3505,7 +3509,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx);
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
-    else if (name === "cmd" || isComSpecWord(w) || reachesCmd(w, rest(), runsHere[i] === true || runner.at[i] === true)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true);
+    else if (name === "cmd" || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runs, runs ? "switch" : "uncertain");
     else if (name === "wsl") v = judgeWslRunner(rest(), ctx);
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
     else if (name === "ssh") v = judgeSshRunner(rest(), ctx);
@@ -3529,6 +3533,10 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
       }
     }
     if (isDeny(v)) return v;
+    if (name !== "cmd" && !isComSpecWord(w) && reachesCmd(w, rest(), runs)) {
+      const cmd = judgeCmdRunner(rest(), bodies, ctx, true, "uncertain");
+      if (isDeny(cmd)) return cmd;
+    }
   }
   return ALLOW;
 }
@@ -4238,17 +4246,17 @@ function judgePowerShellRunner(args, dynamic, bodies, ctx, bareIsCommand) {
   }
   return ALLOW;
 }
-function judgeCmdRunner(args, bodies, ctx, runs) {
+function judgeCmdRunner(args, bodies, ctx, runs, afterSwitch) {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a));
   if (at !== -1) {
     const v = judgeText(args.slice(at + 1).join(" "), "bash", ctx);
     if (isDeny(v)) return v;
   }
   const found = cmdCommandText(args);
-  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source: "switch" }));
-  if (runs && found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text) => ({ text, source: "switch" })));
+  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source: afterSwitch }));
+  if (runs && found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text) => ({ text, source: afterSwitch })));
   if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text) => ({ text, source: "uncertain" })));
-  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, source: "stdin" })));
+  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, source: afterSwitch === "switch" ? "stdin" : afterSwitch })));
   return judgeCmdTexts(texts, ctx);
 }
 var CMD_VALUE = /\$RSCT_CMD_VALUE/g;
