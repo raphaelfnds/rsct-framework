@@ -1,4 +1,4 @@
-import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, type CmdQuote } from './cmd-reading.js'
+import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, type CmdSource } from './cmd-reading.js'
 import { spawnGitSync } from './git-launch.js'
 import { helperUrl } from './git-url.js'
 import { homedir } from 'node:os'
@@ -1683,7 +1683,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx)
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
-    else if (name === 'cmd' || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true)
+    else if (name === 'cmd' || isComSpecWord(w) || reachesCmd(w, rest(), runsHere[i] === true || runner.at[i] === true)) v = judgeCmdRunner(rest(), bodies, ctx, runsHere[i] === true || runner.at[i] === true)
     else if (name === 'wsl') v = judgeWslRunner(rest(), ctx)
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', ctx)
     else if (name === 'ssh') v = judgeSshRunner(rest(), ctx)
@@ -1825,6 +1825,8 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
     if (isDynamicWord(call.args[code.at]!)) return deny('code passed to a package manager from a variable or a substitution cannot be read, so the command was refused — write the code out')
     const v = judgeText(code.value, 'bash', ctx)
     if (isDeny(v)) return v
+    const cmd = judgeCmdTexts([{ text: code.value, source: 'script' }], ctx)
+    if (isDeny(cmd)) return cmd
   }
   if (exec.execAt !== null && !isDynamicWord(call.args[exec.execAt]!)) {
     const v = judgeCommandWords(call.args.slice(exec.execAt).map(wordToken), 'bash', { ...ctx, depth: ctx.depth + 1 }, piped)
@@ -1913,7 +1915,7 @@ function judgeScriptTexts(texts: string[], dir: string, ctx: Ctx): TerminalVerdi
       const v = judgeText(variant, 'bash', scriptCtx)
       if (isDeny(v)) return v
     }
-    const cmd = judgeCmdTexts([{ text, quote: 'both' }], scriptCtx)
+    const cmd = judgeCmdTexts([{ text, source: 'script' }], scriptCtx)
     if (isDeny(cmd)) return cmd
     const ps = judgeText(text, 'powershell', scriptCtx)
     if (isDeny(ps)) return ps
@@ -2149,14 +2151,21 @@ function gluedName(text: string): string | undefined {
   return (GLUED_PREFIX.exec(text) ?? GLUED_SUFFIX.exec(text))?.[0]
 }
 
-function judgePlantingNames(verb: string, units: readonly ShellUnit[]): TerminalVerdict {
+function plantingFact(units: readonly ShellUnit[]): { variable: string } | { glued: string } | null {
   for (const unit of units) {
     const variable = plantingName(unit)
-    if (variable !== undefined) return deny(`\`git ${verb}\` in a command that sets ${variable} can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`)
+    if (variable !== undefined) return { variable }
     const glued = unit.dialect === 'bash' ? gluedName(unit.text) : undefined
-    if (glued !== undefined) return deny(`\`git ${verb}\` in a command that builds a git or home folder variable name around a variable, a substitution, or a brace or glob pattern ('${glued}') cannot be read, and that variable could plant hooks or configuration; write the name out, or the developer runs it in their own terminal`)
+    if (glued !== undefined) return { glued }
   }
-  return ALLOW
+  return null
+}
+
+function judgePlantingNames(verb: string, units: readonly ShellUnit[]): TerminalVerdict {
+  const fact = plantingFact(units)
+  if (fact === null) return ALLOW
+  if ('variable' in fact) return deny(`\`git ${verb}\` in a command that sets ${fact.variable} can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`)
+  return deny(`\`git ${verb}\` in a command that builds a git or home folder variable name around a variable, a substitution, or a brace or glob pattern ('${fact.glued}') cannot be read, and that variable could plant hooks or configuration; write the name out, or the developer runs it in their own terminal`)
 }
 
 function sectionOf(key: string): string {
@@ -2427,31 +2436,55 @@ function judgeCmdRunner(args: string[], bodies: string[], ctx: Ctx, runs: boolea
     if (isDeny(v)) return v
   }
   const found = cmdCommandText(args)
-  const texts: CmdText[] = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, quote: 'switch' }))
-  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text): CmdText => ({ text, quote: 'both' })))
-  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text): CmdText => ({ text, quote: 'none' })))
+  const texts: CmdText[] = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source: 'switch' }))
+  if (runs && found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text): CmdText => ({ text, source: 'switch' })))
+  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text): CmdText => ({ text, source: 'uncertain' })))
+  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text): CmdText => ({ text, source: 'stdin' })))
   return judgeCmdTexts(texts, ctx)
 }
 
-type CmdText = { text: string; quote: CmdQuote }
+type CmdText = { text: string; source: CmdSource }
+
+const CMD_VALUE = /\$RSCT_CMD_VALUE/g
 
 function judgeCmdTexts(texts: CmdText[], ctx: Ctx): TerminalVerdict {
   if (ctx.depth > MAX_DEPTH) return deny('the command nests shells or substitutions too deeply to be read; write it out plainly')
-  const seen = new Set<string>()
-  for (const { text, quote } of texts) {
-    for (const r of cmdReadings(text, quote)) {
-      if ('deny' in r) return deny(r.deny)
-      if (seen.has(r.bash)) continue
-      seen.add(r.bash)
-      const v = judgeText(r.bash, 'bash', ctx)
-      if (isDeny(v)) return v
+  for (const t of texts) {
+    const key = cmdMemoKey(t, ctx)
+    const known = ctx.pkg.memo.get(key)
+    if (known !== undefined && known !== null) {
+      if (isDeny(known)) return known
+      continue
     }
+    const v = judgeCmdText(t, ctx)
+    ctx.pkg.memo.set(key, v)
+    if (isDeny(v)) return v
+  }
+  return ALLOW
+}
+
+function cmdMemoKey(t: CmdText, ctx: Ctx): string {
+  return JSON.stringify(['cmd', t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown])
+}
+
+function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {
+  const seen = new Set<string>()
+  for (const r of cmdReadings(text, source)) {
+    if ('deny' in r) return deny(r.deny)
+    if (seen.has(r.bash)) continue
+    seen.add(r.bash)
+    const v = judgeText(r.bash, 'bash', ctx)
+    if (isDeny(v)) return deny(v.reason.replace(CMD_VALUE, 'a cmd variable (`%…%` or `!…!`)'))
   }
   return ALLOW
 }
 
 function isComSpecWord(w: Word): boolean {
-  return w.expansion && /^(?:\$\{?comspec\}?|\$env:comspec)$/i.test(w.value)
+  return w.expansion && /^(?:\$\{?comspec\}?|\$\{env:comspec\}|\$env:comspec)$/i.test(w.value)
+}
+
+function reachesCmd(w: Word, rest: string[], runs: boolean): boolean {
+  return runs && w.expansion && rest[0]?.startsWith('/') === true && cmdCommandText(rest).afterSwitch !== null
 }
 
 function remoteCtx(ctx: Ctx): Ctx {
@@ -2496,7 +2529,7 @@ function judgeSshRunner(args: string[], ctx: Ctx): TerminalVerdict {
     const remote = remoteCtx(ctx)
     const v = judgeText(text, 'bash', remote)
     if (isDeny(v)) return v
-    const cmd = judgeCmdTexts([{ text, quote: 'both' }], remote)
+    const cmd = judgeCmdTexts([{ text, source: 'uncertain' }], remote)
     if (isDeny(cmd)) return cmd
     return judgeText(text, 'powershell', remote)
   }

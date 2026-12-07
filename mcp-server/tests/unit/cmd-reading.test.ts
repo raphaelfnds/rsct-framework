@@ -1,20 +1,23 @@
 import { describe, it, expect } from 'vitest'
-import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, DENY_CMD_FOR_F, DENY_CMD_IF, type CmdQuote } from '../../src/lib/cmd-reading.js'
+import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, DENY_CMD_FOR_F, type CmdSource } from '../../src/lib/cmd-reading.js'
+import { STRICT_PREFIX } from '../../src/lib/cmd-strict.js'
 
 const r = String.raw
-const bashOf = (text: string, quote: CmdQuote = 'switch'): string[] => cmdReadings(text, quote).flatMap((x) => ('bash' in x ? [x.bash] : []))
-const deniesOf = (text: string): string[] => cmdReadings(text, 'switch').flatMap((x) => ('deny' in x ? [x.deny] : []))
-const anyHas = (text: string, needle: string): boolean => bashOf(text).some((b) => b.includes(needle))
+const VALUE = '$RSCT_CMD_VALUE'
+const UNKNOWN = `cd -- ${VALUE}`
+const bashOf = (text: string, source: CmdSource = 'uncertain'): string[] => cmdReadings(text, source).flatMap((x) => ('bash' in x ? [x.bash] : []))
+const deniesOf = (text: string, source: CmdSource = 'uncertain'): string[] => cmdReadings(text, source).flatMap((x) => ('deny' in x ? [x.deny] : []))
+const anyHas = (text: string, needle: string, source: CmdSource = 'uncertain'): boolean => bashOf(text, source).some((b) => b.includes(needle))
 
 describe('cmdCommandText — where cmd finds its command', () => {
-  it('takes the text after /c, /k or /r (reddens if the switch regex goes back to an exact /c or /k)', () => {
+  it('takes the text after /c, /k or /r', () => {
     expect(cmdCommandText(['/c', 'git', 'commit']).afterSwitch).toEqual(['git', 'commit'])
     expect(cmdCommandText(['/C', 'x']).afterSwitch).toEqual(['x'])
     expect(cmdCommandText(['/r', 'x']).afterSwitch).toEqual(['x'])
     expect(cmdCommandText(['//c', 'x']).afterSwitch).toEqual(['x'])
   })
 
-  it('reads a switch glued to the command or to other switches (reddens if glued forms are not split)', () => {
+  it('reads a switch glued to the command or to other switches', () => {
     expect(cmdCommandText(['/cgit', 'commit']).afterSwitch).toEqual(['git', 'commit'])
     expect(cmdCommandText(['/q/c', 'x']).afterSwitch).toEqual(['x'])
     expect(cmdCommandText(['/d/s/cpsql']).afterSwitch).toEqual(['psql'])
@@ -25,10 +28,17 @@ describe('cmdCommandText — where cmd finds its command', () => {
     expect(cmdCommandText(['/e:on', '/v:off']).afterSwitch).toBeNull()
   })
 
-  it('reads the words from the first non-switch one when they come before the switch, or when there is no switch (reddens if V1 is dropped)', () => {
+  it('reads the words from the first non-switch one when they come before the switch, or when there is no switch', () => {
     expect(cmdCommandText(['psql', '-c', 'x']).plain).toEqual(['psql', '-c', 'x'])
     expect(cmdCommandText(['/d', 'dir', '/c', 'x']).plain).toEqual(['dir', '/c', 'x'])
     expect(cmdCommandText(['/d', '/c', 'x']).plain).toBeNull()
+  })
+
+  it('also starts the command at a switch inside a word that comes before the switch word (reddens if a switch inside a word before the switch word is ignored)', () => {
+    expect(cmdCommandText(['x/c', 'psql', '-c', 'q', '/k']).innerSwitch).toEqual(['psql', '-c', 'q', '/k'])
+    expect(cmdCommandText(['x/cpsql', '-c', 'q']).innerSwitch).toEqual(['psql', '-c', 'q'])
+    expect(cmdCommandText(['/c', 'x/c', 'y']).innerSwitch).toBeNull()
+    expect(cmdCommandText(['vendor/bin/phpunit']).innerSwitch).toBeNull()
   })
 
   it('reads stdin as commands without a switch or with /k, not with /c', () => {
@@ -39,117 +49,167 @@ describe('cmdCommandText — where cmd finds its command', () => {
 })
 
 describe('cmdLines — how the line may reach cmd', () => {
-  it('reads the plain join and the join that wraps words holding spaces or quotes (reddens if V2 is dropped)', () => {
+  it('reads the plain join and the join that wraps words holding spaces or quotes', () => {
     expect(cmdLines(['a b', 'c'])).toEqual(['a b c', '"a b" c'])
     expect(cmdLines(['a"b'])).toEqual(['a"b', '"a"b"'])
     expect(cmdLines(['a', 'b'])).toEqual(['a b'])
   })
 })
 
-describe('cmdReadings — cmd text as bash text for the judge', () => {
+describe('cmdReadings — the reading depends on where the text comes from', () => {
+  it("reads switch text strictly, with cmd's /c quote rule", () => {
+    expect(bashOf('"a b" c', 'switch')).toEqual(expect.arrayContaining(["'a b' 'c'", "'a' 'b' 'c'"]))
+    expect(deniesOf('g^it push', 'switch')[0]).toMatch(new RegExp(`^${STRICT_PREFIX}`))
+  })
+
+  it('reads stdin text strictly and as written', () => {
+    expect(bashOf(r`"C:\P F\psql.exe" -c "q r"`, 'stdin')).toContain(r`'C:\P F\psql.exe' '-c' 'q r'`)
+    expect(bashOf(r`"C:\P F\psql.exe" -c "q r"`, 'switch')).not.toContain(r`'C:\P F\psql.exe' '-c' 'q r'`)
+  })
+
+  it('reads package scripts strictly, both with and without the quote rule (reddens if package scripts get the imitation instead of the strict reading)', () => {
+    expect(deniesOf('g^it push', 'script')[0]).toMatch(new RegExp(`^${STRICT_PREFIX}`))
+    expect(bashOf('"a & b" c', 'script')).toContain("'a & b' 'c'")
+    expect(bashOf('"a & b" c', 'switch')).not.toContain("'a & b' 'c'")
+  })
+
+  it('imitates cmd for text whose shell is not known, without refusing what it cannot model', () => {
+    expect(deniesOf('g^it push %X% !Y!')).toEqual([])
+    expect(anyHas('g^it push', "'git' 'push'")).toBe(true)
+  })
+
+  it('reads every source also without its CR characters (reddens if the reading without CR characters is dropped)', () => {
+    for (const source of ['switch', 'stdin', 'script', 'uncertain'] as const) expect(anyHas('gi\rt push', "'git' 'push'", source)).toBe(true)
+  })
+})
+
+describe('cmdReadings — the imitation of cmd', () => {
   it('keeps backslashes literal', () => {
     expect(anyHas(r`C:\pgsql\bin\psql.exe -c "q"`, r`'C:\pgsql\bin\psql.exe' '-c' 'q'`)).toBe(true)
   })
 
-  it('removes the caret escape outside quotes (reddens if caret handling is dropped)', () => {
+  it('removes the caret escape outside quotes, and reads a caret inside quotes both ways', () => {
     expect(anyHas('g^it commit', "'git' 'commit'")).toBe(true)
     expect(anyHas('p^s^q^l', "'psql'")).toBe(true)
+    expect(anyHas('"g^it" commit', "'git' 'commit'")).toBe(true)
+    expect(anyHas('"g^it" commit', "'g^it' 'commit'")).toBe(true)
   })
 
-  it('reads a caret inside quotes as literal and also as an escape (reddens if the S2 reading is dropped)', () => {
-    expect(bashOf('"g^it" commit', 'none')).toEqual(["'g^it' 'commit'", "'git' 'commit'"])
-  })
-
-  it('reads a caret before a space both gluing and splitting the words', () => {
-    expect(anyHas('git^ commit', "'git commit'")).toBe(true)
-    expect(anyHas('git^ commit', "'git' 'commit'")).toBe(true)
+  it('adds a caret pass per pipe and for delayed expansion (reddens if the imitation drops the extra caret passes or the delayed-expansion pass)', () => {
+    expect(anyHas('g^^it push | more', "'git' 'push'")).toBe(true)
+    expect(anyHas('g^^it push !x', "'git' 'push'")).toBe(true)
   })
 
   it('splits commands at & && || and parentheses, and keeps a pipe', () => {
-    expect(bashOf('a & b')).toContain("'a'\n'b'")
-    expect(bashOf('a && b || c')).toContain("'a'\n'b'\n'c'")
-    expect(bashOf('(a)')).toContain("'a'")
-    expect(bashOf('a | b')).toContain("'a' | 'b'")
+    expect(anyHas('a & b', "'a'\n'b'")).toBe(true)
+    expect(anyHas('a && b || c', "'a'\n'b'\n'c'")).toBe(true)
+    expect(anyHas('(a)', "'a'")).toBe(true)
+    expect(anyHas('a | b', "'a' | 'b'")).toBe(true)
   })
 
-  it('splits at an operator inside quotes too, in one reading', () => {
+  it('also splits at an operator inside quotes', () => {
     expect(anyHas('echo "x & psql -c q"', "'psql' '-c' 'q'")).toBe(true)
   })
 
-  it('reads %VAR% and !VAR! both as unreadable values and as literal text (reddens if the variable reading is dropped)', () => {
-    expect(anyHas("%P% -c x", "$RSCT_CMD_VALUE '-c' 'x'")).toBe(true)
-    expect(anyHas("%P% -c x", "'%P%' '-c' 'x'")).toBe(true)
-    expect(anyHas("!P! -c x", "$RSCT_CMD_VALUE '-c' 'x'")).toBe(true)
-    expect(anyHas('%A B% -c x', "$RSCT_CMD_VALUE '-c' 'x'")).toBe(true)
-    expect(anyHas('for %i in (1) do psql -c %i', "'psql' '-c' '%i'")).toBe(true)
+  it('reads %VAR% and !VAR! both as values it cannot read and as literal text (reddens if the imitation stops reading % or ! variables)', () => {
+    expect(anyHas('%P% -c x', `${VALUE} '-c' 'x'`)).toBe(true)
+    expect(anyHas('%P% -c x', "'%P%' '-c' 'x'")).toBe(true)
+    expect(anyHas('!P! -c x', `${VALUE} '-c' 'x'`)).toBe(true)
+    expect(anyHas('%A B% -c x', `${VALUE} '-c' 'x'`)).toBe(true)
   })
 
-  it('unwraps call, do and @, and cuts the program word at , ; = (reddens if a builtin is no longer unwrapped)', () => {
-    expect(bashOf('call psql -c x')).toContain("'psql' '-c' 'x'")
-    expect(bashOf('@psql')).toContain("'psql'")
-    expect(bashOf('psql;-c x')).toContain("'psql' '-c' 'x'")
-    expect(bashOf(',;=psql')).toContain("'psql'")
+  it('also pairs the % signs from the second one (reddens if the imitation drops the % pairing from the second %)', () => {
+    expect(anyHas('echo %& call g%X%t commit -m x & echo %', `\n${VALUE} 'commit' '-m' 'x'`)).toBe(true)
   })
 
-  it('unwraps start, reading a first quoted word as title and as program, and scopes /d to the started command', () => {
-    expect(anyHas('start /b psql', "'psql'")).toBe(true)
-    const titled = bashOf('start "t" /b x').join('\n')
-    expect(titled).toContain("'x'")
-    expect(titled).toContain("'t' '/b' 'x'")
-    expect(anyHas(r`start /d C:\w x`, r`( cd -- 'C:\w' && 'x' )`)).toBe(true)
-    expect(anyHas('start /d %W% x', '( cd -- $RSCT_CMD_VALUE && ')).toBe(true)
+  it('reads a for variable as a value it cannot read and as each set item (reddens if the imitation stops reading for variables or substituting the set items)', () => {
+    expect(anyHas('for %i in (push) do git %i', "'git' 'push'")).toBe(true)
+    expect(anyHas('for %i in (push) do git %i', `'git' ${VALUE}`)).toBe(true)
+    expect(anyHas('for %# in (push) do git %#', "'git' 'push'")).toBe(true)
   })
 
-  it('reads the command after an if condition, and refuses a condition it cannot read', () => {
-    for (const c of ['if exist f x', 'if not exist f x', 'if /i a==b x', 'if "a"=="b" x', 'if a == b x', 'if a== b x', 'if a ==b x', 'if a equ b x', 'if errorlevel 1 x', 'if defined V x', 'if %E%==0 x']) {
-      expect(anyHas(c, "'x'")).toBe(true)
-      expect(deniesOf(c)).toEqual([])
-    }
-    expect(deniesOf('if a b c')).toEqual([DENY_CMD_IF])
+  it('reads a cmd variable as a command only where cmd starts one (reddens if a cmd variable outside a command position is read as a command)', () => {
+    expect(bashOf('if %E%==0 echo ok').some((b) => b.split('\n').some((l) => l.startsWith(VALUE)))).toBe(false)
+    expect(bashOf('for %i in (a b) do echo %i').some((b) => b.split('\n').some((l) => l.startsWith(VALUE)))).toBe(false)
+    expect(anyHas('call %P% -c x', `${VALUE} '-c' 'x'`)).toBe(true)
+    expect(anyHas('if 1==1 %P% -c x', `${VALUE} '-c' 'x'`)).toBe(true)
   })
 
-  it('reads the command after for … do, and refuses for /f with a command set', () => {
-    expect(anyHas('for %i in (a) do y', "'y'")).toBe(true)
+  it('unwraps call, do and @, strips @ , ; = before a quoted program, and cuts the program word at , ; = (reddens if the imitation stops stripping or cutting there)', () => {
+    expect(anyHas('call psql -c x', "'psql' '-c' 'x'")).toBe(true)
+    expect(anyHas('@psql', "'psql'")).toBe(true)
+    expect(anyHas('@"psql" -c x', "'psql' '-c' 'x'")).toBe(true)
+    expect(anyHas('psql;-c x', "'psql' '-c' 'x'")).toBe(true)
+    expect(anyHas(',;=psql', "'psql'")).toBe(true)
+  })
+
+  it('cuts a builtin glued to a symbol (reddens if the imitation stops cutting a glued builtin or keeps + [ ] after it)', () => {
+    expect(anyHas('start/b psql -c x', "'psql' '-c' 'x'")).toBe(true)
+    expect(anyHas('start+psql -c x', "'psql' '-c' 'x'")).toBe(true)
+  })
+
+  it('splits builtin operands at , ; = and reads every later word (reddens if the imitation stops splitting the operands or reads only the first word)', () => {
+    expect(anyHas('if 1==1,git commit -m x', "'git' 'commit' '-m' 'x'")).toBe(true)
+    expect(anyHas('call echo git push', "\n'git' 'push'")).toBe(true)
+  })
+
+  it('reads the program runtime split of a command that holds quotes (reddens if the imitation drops the program runtime split)', () => {
+    expect(anyHas('git ^"push^"', "'git' 'push'")).toBe(true)
+  })
+
+  it('refuses for /f with a command set, also after another builtin (reddens if the imitation stops refusing for /f with a command set)', () => {
     expect(deniesOf("for /f %i in ('x') do y")).toEqual([DENY_CMD_FOR_F])
     expect(deniesOf('for /f "usebackq" %i in (`x`) do y')).toEqual([DENY_CMD_FOR_F])
+    expect(deniesOf("if 1==1 for /f %i in ('x') do y")).toEqual([DENY_CMD_FOR_F])
+    expect(deniesOf("for /f %i in('x') do y")).toEqual([DENY_CMD_FOR_F])
     expect(deniesOf('for /f %i in ("s") do y')).toEqual([])
   })
 
-  it('turns cd /d into a folder change and loses the folder when cmd may not change it as written (reddens if /d is not skipped or the drive rules are dropped)', () => {
-    expect(bashOf(r`cd /d C:\w & x`)).toContain(r`cd -- 'C:\w'` + "\n'x'")
-    expect(bashOf('cd /d sub & x')).toContain("cd -- 'sub'\n'x'")
-    for (const c of [r`cd \\s\h & x`, 'cd //s/h & x', 'D: & x', 'cd a b & x', r`cd D:\w & x`, 'cd D:foo & x', 'cd %W% & x', r`cd.. & x`, r`cd"C:\w" & x`]) {
-      expect(anyHas(c, 'cd -- $RSCT_CMD_VALUE')).toBe(true)
-    }
-    expect(bashOf('cd')).toEqual([])
-    expect(bashOf('pushd sub & popd')).toContain("pushd -- 'sub'\npopd")
+  it('refuses a long builtin line and text with too many readings (reddens if the imitation stops refusing them)', () => {
+    expect(deniesOf(`if a==a ${Array.from({ length: 70 }, () => 'x').join(' ')} echo`)).toHaveLength(1)
+    const many = Array.from({ length: 3 }, () => 'for %i in (a b c d e f g h) do (echo ^^x | p%i !a! %b% %c% ^| git %i)').join(' ')
+    expect(deniesOf(many)[0]).toMatch(/too many ways to read it/)
   })
 
   it('keeps redirections, so a write to a package file stays visible', () => {
-    expect(bashOf('x > package.json')).toContain("'x' > 'package.json'")
-    expect(bashOf('x < in.sql')).toContain("'x' < 'in.sql'")
-    expect(bashOf('x 2>&1')).toContain("'x'")
+    expect(anyHas('x > package.json', "'x' > 'package.json'")).toBe(true)
+    expect(anyHas('x < in.sql', "'x' < 'in.sql'")).toBe(true)
+  })
+})
+
+describe('cmdReadings — folder changes in the imitation', () => {
+  it('turns a cd it can follow into a folder change', () => {
+    expect(anyHas(r`cd /d C:\w & x`, r`cd -- 'C:\w'` + "\n'x'")).toBe(true)
+    expect(anyHas('cd /d sub & x', "cd -- 'sub'\n'x'")).toBe(true)
+    expect(anyHas('pushd sub & popd', "pushd -- 'sub'\npopd")).toBe(true)
   })
 
-  it("applies cmd's /c quote rule to switch text: quotes kept only with two quotes, whitespace and no special character between them", () => {
-    expect(bashOf('"a b" c')).toEqual(expect.arrayContaining(["'a b' 'c'", "'a' 'b' 'c'"]))
-    expect(bashOf('"a & b" c').join('\n')).not.toContain("'a & b'")
-    expect(bashOf(r`"C:\P F\psql.exe" -c "q r"`)).not.toContain(r`'C:\P F\psql.exe' '-c' 'q r'`)
+  it.each([
+    [r`cd \\s\h & x`, 'a network path'],
+    ['cd a b & x', 'more than one target'],
+    [r`cd D:\w & x`, 'a drive without /d'],
+    ['cd D:foo & x', 'a drive-relative target'],
+    ['D: & x', 'a drive change'],
+    ['cd %W% & x', 'a variable target'],
+    ['cd.. & x', 'a cd glued to its target'],
+    [r`cd"C:\w" & x`, 'a cd glued to its target'],
+    ['"cd" sub & x', 'the imitation trusts a quoted cd'],
+    ['call echo cd sub & x', 'the imitation trusts a cd after call, do or a later word'],
+    ['do cd sub & x', 'the imitation trusts a cd after call, do or a later word'],
+    ['^"cd^" /d sub & x', 'the runtime split trusts a cd'],
+    ['pushd D:sub & x', 'a drive-relative pushd'],
+  ])('loses the folder after %s (%s)', (text) => {
+    expect(anyHas(text, UNKNOWN)).toBe(true)
   })
 
-  it('reads stdin text as written, without the /c quote rule (reddens if stdin lines get the quote rule)', () => {
-    expect(bashOf(r`"C:\P F\psql.exe" -c "q r"`, 'none')).toEqual([r`'C:\P F\psql.exe' '-c' 'q r'`])
-  })
-
-  it('reads text whose wrapping is unknown both as written and with the quote rule (reddens if the both mode drops either reading)', () => {
-    const both = bashOf(r`"C:\P F\psql.exe" -c "q r"`, 'both')
-    expect(both).toContain(r`'C:\P F\psql.exe' '-c' 'q r'`)
-    expect(both.some((b) => b.startsWith(r`'C:\P'`))).toBe(true)
+  it('runs a command started with start /d in a folder it does not know (reddens if the imitation drops the folder of start /d)', () => {
+    expect(anyHas(r`start /d C:\w x`, `( ${UNKNOWN} && 'x' )`)).toBe(true)
+    expect(anyHas('start /d %W% x', `( ${UNKNOWN} && `)).toBe(true)
   })
 })
 
 describe('splitWindowsCommandLine — a Start-Process argument string', () => {
-  it('keeps backslashes and groups quotes (reddens if Start-Process strings are split only as bash)', () => {
+  it('keeps backslashes and groups quotes', () => {
     expect(splitWindowsCommandLine('a "b c" d')).toEqual(['a', 'b c', 'd'])
     expect(splitWindowsCommandLine(r`C:\x\y.exe -c "q"`)).toEqual([r`C:\x\y.exe`, '-c', 'q'])
     expect(splitWindowsCommandLine(r`a\"b`)).toEqual(['a"b'])

@@ -85,6 +85,21 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     expect(v.verdict === 'deny' && v.reason).toMatch(/could not finish judging this command in time/)
   })
 
+  it.each([
+    ['powershell', 'cmd runs nested through start', `${'cmd /c start '.repeat(7)}cmd /c echo x`, 'allow'],
+    ['powershell', 'cmd runs nested through start with a title', `${'cmd /c start "" '.repeat(7)}cmd /c echo x`, 'allow'],
+    ['powershell', 'cmd runs nested through if', `${'cmd /c if a==a '.repeat(7)}cmd /c echo x`, 'allow'],
+    ['bash', 'ssh text that nests cmd through if', `ssh winhost '${'if a==a cmd /c '.repeat(7)}echo x'`, 'allow'],
+    ['bash', 'ssh text with two for loops of eight items', `ssh winhost 'for %i in (a b c d e f g h) do echo %i & for %j in (1 2 3 4 5 6 7 8) do echo %j'`, 'allow'],
+    ['bash', 'ssh text with four for loops, carets and pipes', `ssh winhost '${'for %i in (a b c d e f g h) do echo ^^%i | '.repeat(4)}more !x'`, 'allow'],
+    ['powershell', 'eight nested cmd with carets and variables', `${'cmd /c '.repeat(8)}start "" start "" echo ^ "x" %A%`, 'deny'],
+    ['bash', 'ssh text with too many ways to read it', `ssh winhost '${'for %i in (a b c d e f g h) do (echo ^^x | p%i !a! %b% %c% ^| git %i) '.repeat(3)}'`, 'deny'],
+  ] as Array<[ShellDialect, string, string, string]>)('cmd readings: %s — %s (reddens if the cmd readings are no longer memoized or capped)', (dialect, _name, command, verdict) => {
+    const r = timed(command, dialect)
+    expect(r.verdict).toBe(verdict)
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
   it('a value option followed by a quoted value naming a verb is not the verb itself', () => {
     expect(judgeCommand('node -e "/* git -c \\"a push\\" status */ 1"', { resolveAlias: NO_ALIASES }).verdict).toBe('allow')
     expect(judgeCommand('node -e "require(\'child_process\').execSync(\'git -c user.name=x push\')"', { resolveAlias: NO_ALIASES }).verdict).toBe('deny')

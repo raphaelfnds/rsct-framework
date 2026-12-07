@@ -72,22 +72,31 @@ const REFUSED_DATABASE: Array<[ShellDialect, string, string]> = [
 
 const REFUSED_GIT: Array<[ShellDialect, string, string]> = [
   [PS, r`cmd /cgit commit -m x`, 'the switch regex goes back to an exact /c'],
-  [PS, r`cmd /c g^it commit -m x`, 'caret handling is dropped'],
-  [PS, r`cmd /c git c^ommit -m x`, 'caret handling is dropped'],
-  [PS, r`cmd /c git^ commit -m x`, 'the S2 caret-before-space split is dropped'],
-  [PS, r`cmd /c "g^it commit -m x"`, 'caret handling is dropped'],
-  [PS, r`cmd /c g^h pr merge 1`, 'caret handling is dropped'],
-  [PS, r`cmd --% /c g^it commit -m x`, 'caret handling is dropped'],
-  [PS, r`cmd /c start /d C:\x /b g^it push`, 'caret handling is dropped'],
-  [PS, r`Start-Process cmd -ArgumentList '/c g^it commit -m x'`, 'the cmd reading is dropped'],
   [PS, r`Start-Process powershell -ArgumentList '-Command C:\Git\cmd\git.exe commit -m x'`, 'Start-Process strings are split only as bash'],
-  [PS, r`& $env:ComSpec /c g^it commit -m x`, 'the ComSpec rule is dropped (V7)'],
   [BASH, r`cmd //cgit commit -m x`, 'the switch regex goes back to an exact /c'],
-  [BASH, r`cmd //c 'g^it commit -m x'`, 'caret handling is dropped'],
   [BASH, r`cmd <<< 'git commit -m x'`, 'stdin bodies are no longer read as cmd commands'],
   [BASH, "cmd <<'EOF'\ngit commit -m x\nEOF", 'stdin bodies are no longer read as cmd commands'],
-  [BASH, r`"$COMSPEC" //c 'g^it commit -m x'`, 'the ComSpec rule is dropped (V7)'],
   [BASH, r`ssh winhost 'g^it push'`, 'ssh text is no longer read as cmd'],
+]
+
+const REFUSED_CARET: Array<[ShellDialect, string, string]> = [
+  [PS, r`cmd /c g^it commit -m x`, 'the strict reading stops refusing a caret'],
+  [PS, r`cmd /c git c^ommit -m x`, 'the strict reading stops refusing a caret'],
+  [PS, r`cmd /c git^ commit -m x`, 'the strict reading stops refusing a caret'],
+  [PS, r`cmd /c "g^it commit -m x"`, 'the strict reading stops refusing a caret'],
+  [PS, r`cmd /c g^h pr merge 1`, 'the strict reading stops refusing a caret'],
+  [PS, r`cmd --% /c g^it commit -m x`, 'the strict reading stops refusing a caret'],
+  [PS, r`cmd /c start /d C:\x /b g^it push`, 'the strict reading stops refusing a caret'],
+  [PS, r`Start-Process cmd -ArgumentList '/c g^it commit -m x'`, 'the Start-Process string is no longer read as cmd'],
+  [PS, r`& $env:ComSpec /c g^it commit -m x`, 'both ComSpec rules are dropped'],
+  [BASH, r`cmd //c 'g^it commit -m x'`, 'the strict reading stops refusing a caret'],
+  [BASH, r`"$COMSPEC" //c 'g^it commit -m x'`, 'both ComSpec rules are dropped'],
+  [BASH, r`cmd <<< 'echo disable^AllHooks'`, 'the strict reading stops refusing a caret'],
+]
+
+const REFUSED_PERCENT: Array<[ShellDialect, string]> = [
+  [PS, r`cmd /c if %ERRORLEVEL%==0 echo ok`],
+  [PS, r`cmd /c for %i in (a b) do echo %i`],
 ]
 
 const STILL_REFUSED: Array<[ShellDialect, string]> = [
@@ -123,8 +132,6 @@ const ALLOWED: Array<[ShellDialect, string]> = [
   [PS, r`cmd /c echo hello`],
   [PS, r`cmd /c type README.md`],
   [PS, r`cmd /c echo 100%`],
-  [PS, r`cmd /c if %ERRORLEVEL%==0 echo ok`],
-  [PS, r`cmd /c for %i in (a b) do echo %i`],
   [PS, r`cmd /c build.bat`],
   [PS, r`cmd /c start notepad`],
   [PS, r`cmd /c git status`],
@@ -135,6 +142,8 @@ const ALLOWED: Array<[ShellDialect, string]> = [
   [BASH, r`echo ${'cmd '.repeat(64)}`],
   [BASH, r`ssh host ls`],
   [BASH, r`ssh winhost 'dir C:\x'`],
+  [BASH, r`ssh winhost 'if %ERRORLEVEL%==0 echo ok'`],
+  [BASH, r`ssh winhost 'for %i in (a b) do echo %i'`],
 ]
 
 describe('terminal guard — cmd text read with cmd rules', () => {
@@ -148,6 +157,16 @@ describe('terminal guard — cmd text read with cmd rules', () => {
     expect(v.verdict === 'deny' && v.reason).toMatch(/git commit|git push|gh pr merge/)
   })
 
+  it.each(REFUSED_CARET)('[%s] refuses a caret in text that is certainly cmd, with the strict reason: %s (reddens if %s)', (dialect, command) => {
+    const v = judge(command, dialect)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/^cmd would read this text by rules the guard does not model \(a caret `\^`\)/)
+  })
+
+  it.each(REFUSED_PERCENT)('[%s] refuses cmd variables in text that is certainly cmd, an accepted new refusal: %s (reddens if the strict reading stops refusing two or more %%)', (dialect, command) => {
+    const v = judge(command, dialect)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/^cmd would read this text by rules the guard does not model \(two or more `%`/)
+  })
+
   it.each(STILL_REFUSED)('[%s] keeps refusing what 2.27.0 refused: %s', (dialect, command) => {
     expect(judge(command, dialect).verdict).toBe('deny')
   })
@@ -156,13 +175,12 @@ describe('terminal guard — cmd text read with cmd rules', () => {
     expect(judge(command, dialect).verdict).toBe('allow')
   })
 
-  it('refuses for /f with a command set, with its own reason (reddens if the for /f rule is dropped)', () => {
-    const v = judge(r`cmd /c "for /f %i in ('psql -c "DELETE FROM users"') do echo %i"`, PS)
-    expect(v).toEqual({ verdict: 'deny', reason: DENY_CMD_FOR_F })
+  it('refuses for /f with a command set in text whose shell is not known, with its own reason (reddens if both for /f refusals are dropped)', () => {
+    expect(judge(`ssh winhost "for /f %i in ('dir') do echo %i"`, BASH)).toEqual({ verdict: 'deny', reason: DENY_CMD_FOR_F })
   })
 
   it('refuses a mention of disableAllHooks hidden by a caret (reddens if the switch-key check stops running on cmd readings)', () => {
-    const v = judge(r`cmd /c echo disable^AllHooks`, PS)
+    const v = judge(r`ssh winhost 'echo disable^AllHooks'`, BASH)
     expect(v.verdict === 'deny' && v.reason).toMatch(/disableAllHooks/)
   })
 })
@@ -268,6 +286,6 @@ describe('terminal guard hook — the PowerShell tool reaches the cmd reading', 
     const call = JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: r`cmd /c g^it commit -m x` }, cwd: PLAIN })
     const d = decideTerminal(call, {}, PLAIN, { resolveAlias: NO_ALIASES })
     expect(d.exitCode).toBe(2)
-    expect(d.message).toMatch(/git commit/)
+    expect(d.message).toMatch(/cmd would read this text by rules the guard does not model \(a caret/)
   })
 })

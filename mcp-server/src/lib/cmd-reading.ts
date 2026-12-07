@@ -1,13 +1,16 @@
+import { MAX_BUILTIN_WORDS, STRICT_PREFIX, quoteVariants, slashCut, strictReadings } from './cmd-strict.js'
+
 export type CmdReading = { bash: string } | { deny: string }
-export type CmdQuote = 'switch' | 'none' | 'both'
+export type CmdSource = 'switch' | 'stdin' | 'script' | 'uncertain'
 
 export interface CmdCommandText {
   afterSwitch: string[] | null
+  innerSwitch: string[] | null
   plain: string[] | null
   bodiesAreCommands: boolean
 }
 
-type CmdWord = { v: string; dyn: boolean; q: boolean }
+type CmdWord = { v: string; raw: string; dyn: boolean; q: boolean }
 type Tok =
   | ({ t: 'w' } & CmdWord)
   | { t: 'op'; v: string }
@@ -17,19 +20,26 @@ type CmdCommand = { words: CmdWord[]; redirs: Redir[]; piped: boolean; openedBy:
 type Lines = { lines: string[] } | { deny: string }
 
 const SWITCH = /^\/\/?(?:[^/]*\/\/?)*?([ckr])(.*)$/is
-const UNREADABLE = ''
+const UNREADABLE = '\ue000'
 const VALUE = '$RSCT_CMD_VALUE'
 const PERCENT_SPAN = /%[^%\r\n]+%/g
 const BANG_SPAN = /![^!\r\n]+!/g
-const IF_KEYWORDS = new Set(['exist', 'defined', 'errorlevel', 'cmdextversion'])
-const IF_OPERATORS = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq'])
-const START_VALUE_SWITCHES = new Set(['/node', '/affinity'])
 const FOLDER_UNKNOWN = `cd -- ${VALUE}`
+const FOLDER_NAMES = /^(cd|chdir|pushd|popd)$/i
+const FOLDER_GLUED = /^(cd|chdir|pushd|popd)[^a-z0-9]/i
+const RUNNERS = new Set(['if', 'else', 'call', 'start', 'do', 'for'])
+const GLUED = /^(for|if|else|call|start|do)(?=[/+[\]().:\\"])/i
+const FOR_HEADER = /(?:^|[\s&|()@])for\s[^\n]*?%%?(\S)\s+in\s*\(([^)]*)\)/gi
+const MAX_VARIANTS = 128
+const IF_OPERATORS = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq'])
+const START_VALUE_SWITCHES = new Set(['/d', '/node', '/affinity'])
+const MAX_FOR_HEADERS = 4
+const MAX_FOR_ITEMS = 8
 
-export const DENY_CMD_IF =
-  "cmd's `if` condition could not be read, so the command it runs could not be judged and was refused — write the command plainly, without `if`"
 export const DENY_CMD_FOR_F =
   '`for /f` runs the command in its parentheses and reads its output; the guard does not read that command, so it was refused — run the command plainly'
+const DENY_LONG = `${STRICT_PREFIX} (an \`if\`, \`else\`, \`call\`, \`start\`, \`do\` or \`for\` line longer than ${MAX_BUILTIN_WORDS} words), so the command was refused — write the command plainly, without it`
+const DENY_MANY = `${STRICT_PREFIX} (too many ways to read it), so the command was refused — write the command plainly`
 
 export function cmdCommandText(args: string[]): CmdCommandText {
   let switchAt = -1
@@ -47,9 +57,19 @@ export function cmdCommandText(args: string[]): CmdCommandText {
     }
   }
   const afterSwitch = switchAt === -1 ? null : [...(rest.length > 0 ? [rest] : []), ...args.slice(switchAt + 1)]
+  let innerSwitch: string[] | null = null
+  for (let k = 0; k < (switchAt === -1 ? args.length : switchAt); k++) {
+    const a = args[k]!
+    const at = a.indexOf('/')
+    const m = at > 0 ? SWITCH.exec(a.slice(at)) : null
+    if (m) {
+      innerSwitch = [...(m[2]!.length > 0 ? [m[2]!] : []), ...args.slice(k + 1)]
+      break
+    }
+  }
   const firstPlain = args.findIndex((a) => !a.startsWith('/'))
   const plain = firstPlain !== -1 && (switchAt === -1 || firstPlain < switchAt) ? args.slice(firstPlain) : null
-  return { afterSwitch, plain, bodiesAreCommands: switchAt === -1 || letter === 'k' }
+  return { afterSwitch, innerSwitch, plain, bodiesAreCommands: switchAt === -1 || letter === 'k' }
 }
 
 export function cmdLines(words: string[]): string[] {
@@ -58,26 +78,27 @@ export function cmdLines(words: string[]): string[] {
   return plain === quoted ? [plain] : [plain, quoted]
 }
 
-export function cmdReadings(text: string, quote: CmdQuote): CmdReading[] {
-  const trimmed = text.replace(/^[ \t]+/, '')
-  const quoteVariants = [trimmed]
-  if (quote !== 'none' && trimmed.startsWith('"')) {
-    const last = trimmed.lastIndexOf('"')
-    const stripped = last > 0 ? trimmed.slice(1, last) + trimmed.slice(last + 1) : trimmed.slice(1)
-    const inner = last > 0 ? trimmed.slice(1, last) : ''
-    const keeps = quote === 'both' || (last > 0 && !inner.includes('"') && !/[&<>()@^|]/.test(inner) && /\s/.test(inner))
-    quoteVariants.splice(0, 1, ...(keeps ? [trimmed, stripped] : [stripped]))
-  }
-  const variants = new Set<string>()
-  for (const q of quoteVariants) {
-    variants.add(q)
-    variants.add(q.replace(PERCENT_SPAN, UNREADABLE).replace(BANG_SPAN, UNREADABLE))
-  }
+export function cmdReadings(text: string, source: CmdSource): CmdReading[] {
+  const out = readingsOf(text, source)
+  return text.includes('\r') ? [...out, ...readingsOf(text.replace(/\r/g, ''), source)] : out
+}
+
+function readingsOf(text: string, source: CmdSource): CmdReading[] {
+  if (source === 'switch') return strictReadings(text, 'switch')
+  if (source === 'stdin') return strictReadings(text, 'none')
+  if (source === 'script') return strictReadings(text, 'both')
+  return imitationReadings(text)
+}
+
+function imitationReadings(text: string): CmdReading[] {
+  const variants = textVariants(text)
+  if (variants === null) return [{ deny: DENY_MANY }]
   const out: CmdReading[] = []
   const seen = new Set<string>()
   for (const v of variants) {
-    for (const loose of [false, true]) {
-      const r = translate(commandsOf(tokenize(v, loose)), loose)
+    const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]]
+    for (const [loose, split] of modes) {
+      const r = translate(commandsOf(tokenize(v, loose, split)))
       const key = 'deny' in r ? `deny:${r.deny}` : r.lines.join('\n')
       if (seen.has(key)) continue
       seen.add(key)
@@ -88,22 +109,111 @@ export function cmdReadings(text: string, quote: CmdQuote): CmdReading[] {
   return out
 }
 
-function isSpace(c: string, loose: boolean): boolean {
-  return c === ' ' || c === '\t' || c === '\r' || c === '\v' || c === '\f' || (loose && c === ' ')
+function textVariants(text: string): string[] | null {
+  let set = new Set(quoteVariants(text, 'both'))
+  const steps: Array<(t: string) => string[]> = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]]
+  for (const step of steps) {
+    const next = new Set<string>()
+    for (const t of set) for (const x of step(t)) next.add(x)
+    if (next.size > MAX_VARIANTS) return null
+    set = next
+  }
+  return [...set]
 }
 
-function tokenize(text: string, loose: boolean): Tok[] {
+function forVariants(text: string): string[] {
+  const headers = [...text.matchAll(FOR_HEADER)].slice(0, MAX_FOR_HEADERS).map((m) => {
+    const name = m[1]!
+    const letter = /[a-z]/i.test(name) ? `[${name.toLowerCase()}${name.toUpperCase()}]` : name.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
+    return { end: m.index + m[0].length, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, 'g'), items: forItems(m[2]!).slice(0, MAX_FOR_ITEMS) }
+  })
+  if (headers.length === 0) return [text]
+  const apply = (pick: (n: number) => string): string => {
+    let t = text
+    for (let n = headers.length - 1; n >= 0; n--) {
+      const h = headers[n]!
+      t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, () => pick(n))
+    }
+    return t
+  }
+  const out = [text, apply(() => UNREADABLE)]
+  headers.forEach((h, n) => {
+    for (const item of h.items) out.push(apply((k) => (k === n ? item : UNREADABLE)))
+  })
+  return out
+}
+
+function forItems(set: string): string[] {
+  const items: string[] = []
+  let cur = ''
+  let inQ = false
+  for (const ch of set + ' ') {
+    if (ch === '"') inQ = !inQ
+    if (!inQ && /[\s,;=]/.test(ch)) {
+      if (cur.length > 0) items.push(cur.replace(/"/g, ''))
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  return items
+}
+
+function caretVariants(text: string): string[] {
+  if (!text.includes('^')) return [text]
+  const passes = Math.min(3, (text.match(/\|/g) ?? []).length + (text.includes('!') ? 1 : 0))
+  const out = [text]
+  let t = text
+  for (let n = 0; n < passes; n++) {
+    t = caretPass(t)
+    out.push(t)
+  }
+  return out
+}
+
+function caretPass(text: string): string {
+  let out = ''
+  let inQ = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '"') inQ = !inQ
+    if (c === '^' && !inQ) {
+      if (i + 1 < text.length) out += text[++i]!
+      continue
+    }
+    out += c
+  }
+  return out
+}
+
+function percentVariants(text: string): string[] {
+  const first = text.indexOf('%')
+  if (first === -1) return [text]
+  const shifted = text.slice(first + 1).replace(PERCENT_SPAN, (span) => (/[&|<>()]/.test(span) ? span : UNREADABLE))
+  return [text, text.replace(PERCENT_SPAN, UNREADABLE), text.slice(0, first + 1) + shifted]
+}
+
+function isSpace(c: string, loose: boolean): boolean {
+  return c === ' ' || c === '\t' || c === '\r' || c === '\v' || c === '\f' || (loose && c === '\u00a0')
+}
+
+function tokenize(text: string, loose: boolean, split: boolean): Tok[] {
   const toks: Tok[] = []
   let cur: CmdWord | null = null
   let inQuote = false
+  let depth = 0
+  let atCommand = true
+  const word = (): CmdWord => (cur ??= { v: '', raw: '', dyn: false, q: false })
   const flush = (): void => {
     if (cur !== null) toks.push({ t: 'w', ...cur })
     cur = null
   }
   const add = (ch: string): void => {
-    cur ??= { v: '', dyn: false, q: false }
-    if (ch === UNREADABLE) cur.dyn = true
-    cur.v += ch
+    const w = word()
+    if (ch === UNREADABLE) w.dyn = true
+    w.v += ch
+    w.raw += ch
+    atCommand = false
   }
   const operator = (v: string): void => {
     flush()
@@ -115,9 +225,11 @@ function tokenize(text: string, loose: boolean): Tok[] {
     const c = text[i]!
     const active = loose || !inQuote
     if (c === '"') {
-      cur ??= { v: '', dyn: false, q: false }
-      cur.q = true
+      const w = word()
+      w.q = true
+      w.raw += '"'
       inQuote = !inQuote
+      atCommand = false
       i++
       continue
     }
@@ -141,10 +253,26 @@ function tokenize(text: string, loose: boolean): Tok[] {
         operator(c)
         i++
       }
+      atCommand = true
       continue
     }
-    if (active && (c === '(' || c === ')' || c === '\n')) {
+    if (active && c === '\n') {
       operator(c)
+      atCommand = true
+      i++
+      continue
+    }
+    if (active && c === '(' && (split || (atCommand && cur === null))) {
+      operator(c)
+      depth++
+      atCommand = true
+      i++
+      continue
+    }
+    if (active && c === ')' && (split || depth > 0)) {
+      operator(c)
+      depth = Math.max(0, depth - 1)
+      atCommand = false
       i++
       continue
     }
@@ -185,13 +313,13 @@ function commandsOf(toks: Tok[]): CmdCommand[] {
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k]!
     if (t.t === 'w') {
-      current.words.push({ v: t.v, dyn: t.dyn, q: t.q })
+      current.words.push({ v: t.v, raw: t.raw, dyn: t.dyn, q: t.q })
       continue
     }
     if (t.t === 'redir') {
       const next = toks[k + 1]
       if (t.target && next !== undefined && next.t === 'w') {
-        current.redirs.push({ op: t.v, target: { v: next.v, dyn: next.dyn, q: next.q } })
+        current.redirs.push({ op: t.v, target: { v: next.v, raw: next.raw, dyn: next.dyn, q: next.q } })
         k++
       } else if (!t.target) current.redirs.push({ op: t.v, target: null })
       continue
@@ -203,56 +331,61 @@ function commandsOf(toks: Tok[]): CmdCommand[] {
   return commands
 }
 
+function q(s: string): string {
+  return "'" + s.replace(/'/g, "'\\''") + "'"
+}
+
 function quote(w: CmdWord): string {
-  return w.dyn ? VALUE : "'" + w.v.replace(/'/g, "'\\''") + "'"
+  return w.dyn ? VALUE : q(w.v)
+}
+
+function piece(w: CmdWord, from: number, to?: number): CmdWord {
+  const raw = w.raw.slice(from, to)
+  return { v: w.v.slice(from, to), raw, dyn: raw.includes(UNREADABLE), q: raw.includes('"') }
 }
 
 function normalizeHead(words: CmdWord[]): CmdWord[] {
   const out = [...words]
   while (out.length > 0) {
     const head = out[0]!
-    if (head.dyn || head.q) return out
-    const stripped = head.v.replace(/^[@,;=]+/, '')
-    if (stripped.length === 0) {
+    const lead = /^[@,;=]+/.exec(head.raw)?.[0].length ?? 0
+    if (lead === head.raw.length) {
       out.shift()
       continue
     }
-    const cut = stripped.search(/[,;=]/)
-    if (cut === -1) out[0] = { ...head, v: stripped }
+    const w = lead > 0 ? piece(head, lead) : head
+    const quoteAt = w.raw.indexOf('"')
+    const prefix = quoteAt === -1 ? w.raw : w.raw.slice(0, quoteAt)
+    const cuts = [prefix.search(/[,;=]/), GLUED.exec(w.raw)?.[1]!.length ?? -1].filter((n) => n > 0)
+    const at = cuts.length === 0 ? -1 : Math.min(...cuts)
+    if (at === -1) out[0] = w
     else {
-      const rest = stripped.slice(cut).replace(/^[,;=]+/, '')
-      out.splice(0, 1, { ...head, v: stripped.slice(0, cut) }, ...(rest.length > 0 ? [{ v: rest, dyn: false, q: false }] : []))
+      const rest = piece(w, at).raw.replace(/^[,;=+[\]]+/, '')
+      const tail = rest.length > 0 ? [piece(w, w.raw.length - rest.length)] : []
+      out.splice(0, 1, piece(w, 0, at), ...tail)
     }
     return out
   }
   return out
 }
 
-function lower(w: CmdWord | undefined): string | null {
-  return w === undefined || w.dyn ? null : w.v.toLowerCase()
+function splitDelims(w: CmdWord): CmdWord[] {
+  const parts: CmdWord[] = []
+  let start = 0
+  let inQ = false
+  for (let i = 0; i <= w.raw.length; i++) {
+    const ch = w.raw[i]
+    if (ch === '"') inQ = !inQ
+    if (i === w.raw.length || (!inQ && (ch === ',' || ch === ';' || ch === '='))) {
+      if (i > start) parts.push(start === 0 && i === w.raw.length ? w : { v: w.raw.slice(start, i).replace(/"/g, ''), raw: w.raw.slice(start, i), dyn: w.raw.slice(start, i).includes(UNREADABLE), q: w.raw.slice(start, i).includes('"') })
+      start = i + 1
+    }
+  }
+  return parts
 }
 
-function ifCommandStart(words: CmdWord[]): number | null {
-  let i = 1
-  if (lower(words[i]) === '/i') i++
-  if (lower(words[i]) === 'not') i++
-  const first = words[i]
-  if (first === undefined) return null
-  const kw = lower(first)
-  if (kw !== null && IF_KEYWORDS.has(kw)) return words[i + 1] === undefined ? null : i + 2
-  if (first.v.includes('==')) {
-    if (first.v.endsWith('==') && first.v.indexOf('==') === first.v.length - 2) return words[i + 1] === undefined ? null : i + 2
-    return i + 1
-  }
-  const second = words[i + 1]
-  if (second === undefined) return null
-  if (second.v.startsWith('==')) {
-    if (second.v === '==') return words[i + 2] === undefined ? null : i + 3
-    return i + 2
-  }
-  const op = lower(second)
-  if (op !== null && IF_OPERATORS.has(op)) return words[i + 2] === undefined ? null : i + 3
-  return null
+function lower(w: CmdWord | undefined): string | null {
+  return w === undefined || w.dyn ? null : w.v.toLowerCase()
 }
 
 function redirText(redirs: Redir[]): string {
@@ -262,14 +395,13 @@ function redirText(redirs: Redir[]): string {
     .join('')
 }
 
-function folderLine(name: string, words: CmdWord[]): string[] {
+function folderLine(name: string, args: CmdWord[]): string[] {
   if (name === 'popd') return ['popd']
-  const args = words.slice(1)
   if (name === 'pushd') {
     if (args.length === 0) return []
     if (args.length > 1 || args[0]!.dyn) return [FOLDER_UNKNOWN]
     const t = args[0]!.v
-    if (/^[a-z]:(?![\\/])/i.test(t)) return [FOLDER_UNKNOWN]
+    if (/^[a-z]:(?![\\/])/i.test(t) || /^(\\\\|\/\/)/.test(t)) return [FOLDER_UNKNOWN]
     return [`pushd -- ${quote(args[0]!)}`]
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v))
@@ -277,80 +409,113 @@ function folderLine(name: string, words: CmdWord[]): string[] {
   if (targets.length === 0) return []
   if (targets.length > 1 || targets[0]!.dyn) return [FOLDER_UNKNOWN]
   const t = targets[0]!.v
-  if (/^(\\\\|\/\/)/.test(t)) return [FOLDER_UNKNOWN]
+  if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
   return [`cd -- ${quote(targets[0]!)}`]
 }
 
-function startLines(words: CmdWord[], redirs: Redir[], loose: boolean, depth: number): Lines {
-  const starts = words[1]?.q === true ? [2, 1] : [1]
-  const lines: string[] = []
-  for (const from of starts) {
-    let k = from
-    let folder: CmdWord | null = null
-    while (k < words.length) {
-      const sw = lower(words[k])
-      if (sw === null || words[k]!.q || !sw.startsWith('/')) break
-      if (sw === '/d') {
-        folder = words[k + 1] ?? null
-        k += 2
-      } else if (sw.startsWith('/d') && sw.length > 2) {
-        folder = { v: words[k]!.v.slice(2), dyn: false, q: false }
-        k++
-      } else if (START_VALUE_SWITCHES.has(sw)) k += 2
-      else k++
-    }
-    const inner = commandLines(normalizeHead(words.slice(k)), redirs, loose, depth + 1)
-    if ('deny' in inner) return inner
-    for (const line of inner.lines) {
-      if (folder === null) lines.push(line)
-      else lines.push(`( ${folder.dyn ? FOLDER_UNKNOWN : `cd -- ${quote(folder)}`} && ${line} )`)
-    }
-  }
-  return { lines }
+function changesFolder(name: string): boolean {
+  return FOLDER_NAMES.test(name) || FOLDER_GLUED.test(name) || /^[a-z]:$/i.test(name)
 }
 
-function commandLines(words: CmdWord[], redirs: Redir[], loose: boolean, depth = 0): Lines {
-  let w = normalizeHead(words)
-  for (;;) {
-    if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redirText(redirs)}`] : [] }
-    const name = lower(w[0])
-    if (name === 'call' || name === 'do') {
-      w = normalizeHead(w.slice(1))
-      continue
-    }
-    if (name === 'if') {
-      const at = ifCommandStart(w)
-      if (at === null) return loose ? { lines: [] } : { deny: DENY_CMD_IF }
-      w = normalizeHead(w.slice(at))
-      continue
-    }
-    if (name === 'for') return { lines: [] }
-    if (name === 'start' && depth < 8) return startLines(w, redirs, loose, depth)
-    if (name === 'cd' || name === 'chdir' || name === 'pushd' || name === 'popd') return { lines: folderLine(name, w) }
-    if (name !== null && /^(cd|chdir|pushd)./.test(name) && (w[0]!.q || /^(cd|chdir|pushd)[^a-z0-9]/.test(name))) return { lines: [FOLDER_UNKNOWN] }
-    if (name !== null && /^[a-z]:$/.test(name)) return { lines: [FOLDER_UNKNOWN] }
-    return { lines: [w.map(quote).join(' ') + redirText(redirs)] }
+function runtimeLine(words: CmdWord[], redir: string): string | null {
+  if (!words.some((w) => w.raw.includes('"'))) return null
+  const head = words[0]!
+  const program = head.v.replace(/"/g, '')
+  if (!head.dyn && changesFolder(program)) return FOLDER_UNKNOWN
+  const args = splitWindowsCommandLine(words.slice(1).map((w) => w.raw).join(' '))
+  return [head.dyn ? VALUE : q(program), ...args.map((a) => (a.includes(UNREADABLE) ? VALUE : q(a)))].join(' ') + redir
+}
+
+function plainLines(words: CmdWord[], redir: string, folderKnown: boolean): string[] {
+  if (words.length === 0) return []
+  const head = words[0]!
+  if (!head.dyn && FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1))
+  if (!head.dyn && (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN]
+  const rest = words.slice(1).map(quote)
+  const lines = [[quote(head), ...rest].join(' ') + redir]
+  if (!head.dyn && !head.q) lines.push(...slashCut(head.v, rest, redir))
+  const runtime = runtimeLine(words, redir)
+  if (runtime !== null) lines.push(runtime)
+  return lines
+}
+
+function readsCommandSet(words: CmdWord[]): boolean {
+  return words.some((w) => lower(w) === '/f') && words.some((w) => !w.dyn && /^\(['`]/.test(w.v))
+}
+
+function commandLines(words: CmdWord[], redirs: Redir[]): Lines {
+  const w = normalizeHead(words)
+  const redir = redirText(redirs)
+  if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] }
+  const name = lower(w[0])
+  if (name === null || !RUNNERS.has(name)) return { lines: plainLines(w, redir, true) }
+  const rest = w.slice(1).flatMap(splitDelims)
+  if ((name === 'for' || rest.some((x) => lower(x) === 'for')) && readsCommandSet(w)) return { deny: DENY_CMD_FOR_F }
+  if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG }
+  const conditional = name !== 'call' && name !== 'do' ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ''))
+  const startFolder = (name === 'start' || rest.some((x) => lower(x) === 'start')) && rest.some((x) => /^\/d/.test(lower(x) ?? ''))
+  if (name === 'for' && !rest.some((x) => lower(x) === 'do')) return { lines: [] }
+  const starts = valueStarts(name, rest)
+  const lines = new Set<string>()
+  for (let k = 0; k < rest.length; k++) {
+    if (rest[k]!.dyn && !starts.has(k)) continue
+    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call')) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
   }
+  return { lines: [...lines] }
+}
+
+function valueStarts(name: string, rest: CmdWord[]): Set<number> {
+  const out = new Set(firstCommand(name, rest))
+  rest.forEach((w, j) => {
+    const inner = lower(w)
+    if (inner !== null && RUNNERS.has(inner)) for (const p of firstCommand(inner, rest.slice(j + 1))) out.add(j + 1 + p)
+  })
+  return out
+}
+
+function firstCommand(name: string, rest: CmdWord[]): number[] {
+  if (name === 'for') {
+    const at = rest.findIndex((x) => lower(x) === 'do')
+    return at === -1 ? [] : [at + 1]
+  }
+  if (name === 'if') {
+    let i = 0
+    if (lower(rest[i]) === '/i') i++
+    if (lower(rest[i]) === 'not') i++
+    return [IF_OPERATORS.has(lower(rest[i + 1]) ?? '') ? i + 3 : i + 2]
+  }
+  if (name !== 'start') return [0]
+  const out: number[] = []
+  let k = 0
+  while (k < rest.length && out.length < 2) {
+    const sw = lower(rest[k])
+    if (sw !== null && !rest[k]!.q && sw.startsWith('/')) {
+      k += START_VALUE_SWITCHES.has(sw) ? 2 : 1
+      continue
+    }
+    out.push(k)
+    if (!rest[k]!.q) break
+    k++
+  }
+  return out
 }
 
 function forReadsCommand(commands: CmdCommand[], k: number): boolean {
-  const c = commands[k]!
-  const head = normalizeHead(c.words)
-  if (lower(head[0]) !== 'for') return false
-  if (!head.some((w) => lower(w) === '/f')) return false
+  const head = normalizeHead(commands[k]!.words)
+  if (lower(head[0]) !== 'for' || !head.some((w) => lower(w) === '/f')) return false
   const set = commands[k + 1]
   if (set === undefined || set.openedBy !== '(') return false
   const first = set.words[0]
   return first !== undefined && !first.dyn && /^['`]/.test(first.v)
 }
 
-function translate(commands: CmdCommand[], loose: boolean): Lines {
+function translate(commands: CmdCommand[]): Lines {
   const lines: string[] = []
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k]!
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F }
-    const r = commandLines(c.words, c.redirs, loose)
+    const r = commandLines(c.words, c.redirs)
     if ('deny' in r) return r
     if (r.lines.length === 0) continue
     if (c.piped) {
