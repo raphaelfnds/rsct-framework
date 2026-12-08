@@ -1214,26 +1214,22 @@ function piece(w, from, to) {
   return { v: w.v.slice(from, to), raw, dyn: raw.includes(UNREADABLE), q: raw.includes('"') };
 }
 function normalizeHead2(words) {
-  const out = [...words];
-  while (out.length > 0) {
-    const head = out[0];
-    const lead = /^[@,;=]+/.exec(head.raw)?.[0].length ?? 0;
-    if (lead === head.raw.length) {
-      out.shift();
-      continue;
-    }
-    const w = lead > 0 ? piece(head, lead) : head;
-    const quoteAt = w.raw.indexOf('"');
-    const prefix = quoteAt === -1 ? w.raw : w.raw.slice(0, quoteAt);
-    const cuts = [prefix.search(/[,;=]/), GLUED2.exec(w.raw)?.[1].length ?? -1].filter((n) => n > 0);
-    const at = cuts.length === 0 ? -1 : Math.min(...cuts);
-    if (at === -1) out[0] = w;
-    else {
-      const rest = piece(w, at).raw.replace(/^[,;=+[\]]+/, "");
-      const tail = rest.length > 0 ? [piece(w, w.raw.length - rest.length)] : [];
-      out.splice(0, 1, piece(w, 0, at), ...tail);
-    }
-    return out;
+  let first = 0;
+  while (first < words.length && /^[@,;=]*$/.test(words[first].raw)) first++;
+  const out = words.slice(first);
+  if (out.length === 0) return out;
+  const head = out[0];
+  const lead = /^[@,;=]+/.exec(head.raw)?.[0].length ?? 0;
+  const w = lead > 0 ? piece(head, lead) : head;
+  const quoteAt = w.raw.indexOf('"');
+  const prefix = quoteAt === -1 ? w.raw : w.raw.slice(0, quoteAt);
+  const cuts = [prefix.search(/[,;=]/), GLUED2.exec(w.raw)?.[1].length ?? -1].filter((n) => n > 0);
+  const at = cuts.length === 0 ? -1 : Math.min(...cuts);
+  if (at === -1) out[0] = w;
+  else {
+    const rest = piece(w, at).raw.replace(/^[,;=+[\]]+/, "");
+    const tail = rest.length > 0 ? [piece(w, w.raw.length - rest.length)] : [];
+    out.splice(0, 1, piece(w, 0, at), ...tail);
   }
   return out;
 }
@@ -2877,13 +2873,17 @@ function splitCommands(tokens, firstPiped = false) {
   }
   return commands.filter((c) => c.tokens.length > 0);
 }
-function programPositions(values, program2, dialect, launchers = false) {
+function programPositions(values, program2, dialect, launchers = false, walked) {
   const at = [];
   const xargs = [];
   if (program2 === -1) return { at, xargs };
   let viaXargs = false;
   let k = program2;
   while (k < values.length) {
+    if (walked !== void 0) {
+      if (walked.has(k)) break;
+      walked.add(k);
+    }
     const name = programName(values[k]);
     at[k] = true;
     xargs[k] = viaXargs;
@@ -4393,7 +4393,7 @@ function cmdWordSource(w, values, program2, i, dialect) {
   }
   while (first !== -1 && (programName(values[first] ?? "") === "command" || programName(values[first] ?? "") === "builtin")) first++;
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ""))) return null;
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, first, i, dialect)) return null;
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, program2, i, dialect) && !followsCmdLauncher(values, first, i, dialect)) return null;
   return "switch";
 }
 var launchedMemo = /* @__PURE__ */ new WeakMap();
@@ -4410,8 +4410,9 @@ function launchedPositions(values, program2, dialect) {
   const out = /* @__PURE__ */ new Set();
   const roots = [program2];
   const seen = new Set(roots);
-  while (roots.length > 0) {
-    programPositions(values, roots.pop(), dialect, true).at.forEach((at, k) => {
+  const walked = /* @__PURE__ */ new Set();
+  for (let q3 = 0; q3 < roots.length; q3++) {
+    programPositions(values, roots[q3], dialect, true, walked).at.forEach((at, k) => {
       if (!at) return;
       out.add(k);
       if (programName(values[k]) !== "start") return;
