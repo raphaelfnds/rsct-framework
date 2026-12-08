@@ -2167,22 +2167,23 @@ function gluedName(text: string): string | undefined {
 
 type PlantingFact = { variable: string } | { glued: string } | null
 
-const plantingMemo = new WeakMap<readonly ShellUnit[], PlantingFact>()
+const plantingMemo = new WeakMap<ShellUnit, PlantingFact>()
 
 function plantingFact(units: readonly ShellUnit[]): PlantingFact {
-  const known = plantingMemo.get(units)
-  if (known !== undefined) return known
-  let fact: PlantingFact = null
   for (const unit of units) {
-    const variable = plantingName(unit)
-    if (variable !== undefined) fact = { variable }
-    else {
-      const glued = unit.dialect === 'bash' ? gluedName(unit.text) : undefined
-      if (glued !== undefined) fact = { glued }
-    }
-    if (fact !== null) break
+    const fact = unitPlantingFact(unit)
+    if (fact !== null) return fact
   }
-  plantingMemo.set(units, fact)
+  return null
+}
+
+function unitPlantingFact(unit: ShellUnit): PlantingFact {
+  const known = plantingMemo.get(unit)
+  if (known !== undefined) return known
+  const variable = plantingName(unit)
+  const glued = variable === undefined && unit.dialect === 'bash' ? gluedName(unit.text) : undefined
+  const fact = variable !== undefined ? { variable } : glued !== undefined ? { glued } : null
+  plantingMemo.set(unit, fact)
   return fact
 }
 

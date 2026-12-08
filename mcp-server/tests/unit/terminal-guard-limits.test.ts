@@ -99,6 +99,18 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     expect(r.ms).toBeLessThan(BOUND_MS / 3)
   })
 
+  it.each([
+    ['bash', (i: number) => `cmd /c "cmd /c x${i}";`],
+    ['powershell', (i: number) => `cmd /c "cmd /c x${i}";`],
+    ['bash', (i: number) => `echo $(git init a${i}); `],
+  ] as Array<[ShellDialect, (i: number) => string]>)('reads many nested texts in one %s command in linear time (reddens if each nested text scans the outer texts again)', (dialect, part) => {
+    let command = ''
+    for (let i = 0; command.length + part(i).length < MAX_COMMAND_BYTES - 1024; i++) command += part(i)
+    const r = timed(command, dialect)
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
   it('refuses when judging runs past its time budget', () => {
     let t = 0
     const now = () => (t += 1000)

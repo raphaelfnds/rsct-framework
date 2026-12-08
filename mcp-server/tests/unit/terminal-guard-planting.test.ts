@@ -418,6 +418,13 @@ describe('terminal guard — planting names glued to an expansion, and commands 
   })
 })
 
+describe('terminal guard — the planting fact of nested texts', () => {
+  it('names the variable of the outermost text that sets one (reddens if an inner text overrides it)', () => {
+    const verdict = judgeCommand(`GIT_TEMPLATE_DIR=x bash -c 'HOME=y git init'`, { resolveAlias: NO_ALIASES })
+    expect(verdict.verdict === 'deny' && verdict.reason).toMatch(/sets GIT_TEMPLATE_DIR/)
+  })
+})
+
 describe('terminal guard — a value from a variable is still a value (REVIEW round 1)', () => {
   it('allows a config value built from a variable, refuses a key built from one', () => {
     expect(verdictOf('git config user.email "$EMAIL"')).toBe('allow')

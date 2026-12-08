@@ -402,6 +402,15 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
   })
 
   it.each([
+    [BASH, 'cmd /c ,@git push'],
+    [BASH, 'cmd /c ";@git push"'],
+    [PS, 'cmd /c =@git push'],
+    [BASH, 'cmd /c ,,@@git push'],
+  ] as Array<[ShellDialect, string]>)('[%s] reads the program after leading cmd delimiters in text that is certainly cmd: %s (reddens if only a leading @ is stripped)', (dialect, command) => {
+    expect(judge(command, dialect).verdict).toBe('deny')
+  })
+
+  it.each([
     [BASH, 'echo x | winpty cmd /c sort', 'the pipe rule stops looking at the switch'],
     [PS, `'x' | & $env:ComSpec /c sort`, 'the pipe rule stops looking at the switch'],
     [BASH, 'echo x | cmd /c sort /k', 'any /k counts instead of the first switch'],
