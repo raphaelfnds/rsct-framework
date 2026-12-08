@@ -572,6 +572,7 @@ function readDatabaseSwitches(start, reader = defaultPackageReader) {
 // src/lib/cmd-strict.ts
 var VALUE = "$RSCT_CMD_VALUE";
 var FOLDER_UNKNOWN = `cd -- ${VALUE}`;
+var PUSHD_UNKNOWN = `pushd -- ${VALUE}`;
 var MAX_BUILTIN_WORDS = 64;
 var STRICT_PREFIX = "cmd would read this text by rules the guard does not model";
 var INVISIBLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff\ue000]/;
@@ -756,7 +757,7 @@ function folderLine(name, args, rooted) {
     if (args.length === 0) return [];
     const host2 = hostFolder(args[0].v);
     if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0].v) || /^(\\\\|\/\/)/.test(args[0].v) || host2 === null) return [FOLDER_UNKNOWN];
-    return [rootedLine(`pushd -- ${q(host2)}`, args[0].v, rooted)];
+    return [rootedLine(`pushd -- ${q(host2)}`, PUSHD_UNKNOWN, args[0].v, rooted)];
   }
   const targets = args.filter((w) => !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
@@ -766,12 +767,12 @@ function folderLine(name, args, rooted) {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
   const host = hostFolder(t);
-  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, t, rooted)];
+  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, FOLDER_UNKNOWN, t, rooted)];
 }
-function rootedLine(line, target, rooted, platform = process.platform) {
+function rootedLine(line, unknownLine, target, rooted, platform = process.platform) {
   if (platform === "win32" || !target.startsWith("/")) return line;
   rooted.seen = true;
-  return rooted.unknown ? FOLDER_UNKNOWN : line;
+  return rooted.unknown ? unknownLine : line;
 }
 function hostFolder(target, platform = process.platform) {
   if (platform === "win32") return target;
@@ -1276,7 +1277,7 @@ function folderLine2(name, args, rooted) {
     const t2 = args[0].v;
     const host2 = hostFolder(t2);
     if (/^[a-z]:(?![\\/])/i.test(t2) || /^(\\\\|\/\/)/.test(t2) || host2 === null) return [FOLDER_UNKNOWN2];
-    return [rootedLine(`pushd -- ${q2(host2)}`, t2, rooted)];
+    return [rootedLine(`pushd -- ${q2(host2)}`, PUSHD_UNKNOWN, t2, rooted)];
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
@@ -1286,7 +1287,7 @@ function folderLine2(name, args, rooted) {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN2];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN2];
   const host = hostFolder(t);
-  return host === null ? [FOLDER_UNKNOWN2] : [rootedLine(`cd -- ${q2(host)}`, t, rooted)];
+  return host === null ? [FOLDER_UNKNOWN2] : [rootedLine(`cd -- ${q2(host)}`, FOLDER_UNKNOWN2, t, rooted)];
 }
 function changesFolder(name) {
   return FOLDER_NAMES2.test(name) || FOLDER_GLUED2.test(name) || /^[a-z]:$/i.test(name);
