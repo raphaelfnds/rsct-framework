@@ -3487,8 +3487,10 @@ they describe are unchanged and still run first.
    PowerShell assignment (`$x = Write-Output cmd …`) or after `command` or `builtin`, and a `cmd`
    written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd) unless the
    path goes through `System32`, `SysWOW64` or `Sysnative` (`Windows/System32/cmd.exe` is the system
-   cmd when run from `C:\`) or a launcher runs it (`winpty ./cmd.exe`, `start ./cmd.exe` and
-   `env -S ./cmd` run the system cmd from `C:\Windows\System32`); those keep only the 2.27.0
+   cmd when run from `C:\`) or a launcher or wrapper runs it, also after a PowerShell assignment
+   (`winpty ./cmd.exe`, `start ./cmd.exe` and `env -S ./cmd` run the system cmd from
+   `C:\Windows\System32`; `timeout 60 ./cmd` and `$r = winpty .\cmd.exe` are read the same way);
+   those keep only the 2.27.0
    reading. Text piped into a `cmd` that reads commands
    from it — without a switch, or with `/k` as its first switch — is refused like text piped into
    `cmd` in ADR-036's reader rule, also when that `cmd` follows `winpty`, `env -S`, `start` (the
@@ -3496,7 +3498,9 @@ they describe are unchanged and still run first.
    switches — a switch's value skipped, `start "" /d . cmd` — may be the program `start` runs, and
    the chain goes on from both: `start "" winpty cmd`, `start /b stdbuf -oL cmd` and
    `start notepad cmd` are refused, while in `start "" notepad cmd` the `cmd` is notepad's argument;
-   a word with a second `/`, such as `/c/Windows/System32/cmd.exe`, is a path, not a switch) or
+   a word that starts with `/` and holds a second `/` may be a path, `/c/Windows/System32/cmd.exe`,
+   or a switch with its folder glued, `/DC:/x`, so the chain goes on from it and it does not take
+   one of the two places) or
    PowerShell's `&`, alone or with wrappers and their values
    before or after `winpty` (`env -u X`, `nice -n 5`, `timeout 60`, `sudo -u me`), and when it is
    reached through ComSpec. Only a bare `/c` or `/k` counts as a switch for this rule: `/r` and a
@@ -3530,8 +3534,12 @@ they describe are unchanged and still run first.
    a command) — where it starts a command in every reading (the `(` after `for … in`
    opens the item list; a `(` after a command's words, as in `echo (%X%)`, is text, and so is a
    `(` after a group that was text, as in `echo (a) (%X%)`, or after a `)` with nothing open, which
-   cmd reads as text). The imitation checks the guard's time budget (5 s) between readings and
-   refuses once it runs out, so a long text does not keep the hook running. It
+   cmd reads as text). While a block is open, a `)` counts as closing a block even when it closes a
+   text group, since cmd does not count a `(` that is text: in `if exist x ( echo (a) ( %P% … ) )`
+   the second group comes after a closed block. An `@`, `,`, `;` or `=` right before the `(` does not change where it opens a block
+   (`do @(`, `if exist x @(`). The imitation checks the guard's time budget (5 s) between readings,
+   also in the reading without CR characters of decision 5, and refuses once it runs out, so a long
+   text does not keep the hook running; that reading is skipped once the first one refused. It
    **refuses** a
    `for /f` whose set holds a command, also behind another builtin, with a space, `,`, `;` or `=`
    before the set, and with options glued to the switch (`/f"delims="`); a line longer than 64 words
@@ -3570,10 +3578,14 @@ program word the guard cannot read followed by an absolute path, since cmd takes
 `/home/me/kit` as its switch (a here-document line `%HOME% is set` there is refused); text piped
 into `cmd /k`, and into a `cmd` behind `winpty`, `start`, PowerShell's `&` or ComSpec without a
 switch or with `/k` (`echo x | winpty cmd`, `echo x | nice -n 5 winpty cmd`); a relative `cmd`
-path through `System32`, `SysWOW64` or `Sysnative`, or run by a launcher (`winpty ./cmd.exe`,
-`start ./cmd.exe`, `env -S ./cmd`), read as the system cmd; text piped into a `cmd` that `start`
+path through `System32`, `SysWOW64` or `Sysnative`, or run by a launcher or wrapper
+(`winpty ./cmd.exe`, `start ./cmd.exe`, `env -S ./cmd`, `timeout 60 ./cmd`, also after a
+PowerShell assignment), read as the system cmd; text piped into a `cmd` that `start`
 or `env -S` runs, also through another launcher (`echo x | start "" winpty cmd`,
-`echo x | env -S CMD`); in text whose shell is not known, `&` or `|` inside quotes followed by `(`
+`echo x | env -S CMD`), also after a `start` folder glued to its switch
+(`echo x | start "" /DC:/x cmd`); in text whose shell is not known, a cmd variable as the program
+in a block behind `@` (`for %i in (a) do @( %P% … )`) or in a group that follows a block closed by
+a `)` after a text `(` (`if exist x ( echo (a) ( %P% … ) )`); `&` or `|` inside quotes followed by `(`
 and a cmd variable (`echo "Build done & (%DATE%)"`), since the extra readings of decision 5 split
 there and the `(` then opens a block; on Linux and macOS, a Laravel test run after a cmd
 folder on a drive. A `cmd` word the guard does not see run, after a program that is not on the
