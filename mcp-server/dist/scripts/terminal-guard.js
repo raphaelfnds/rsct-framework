@@ -3726,12 +3726,17 @@ function withoutPowerShellPrefix(command) {
   if (!changed || !startsCommandMode(tokens[k], tokens[k + 1])) return null;
   return tokens.slice(k);
 }
-function judgeCommandWords(command, dialect, ctx, piped = false) {
+function judgeCommandWords(command, dialect, outer, ownPiped = false) {
   const words = wordsOf(command);
   if (words.length > MAX_COMMAND_WORDS) {
     return deny2(`a single command with more than ${MAX_COMMAND_WORDS} words is refused: the guard cannot judge it in time. Split it into shorter commands, or write long input to a file with the Write tool`);
   }
-  const bodies = bodiesOf(command);
+  const given = outer.input;
+  const piped = ownPiped || given?.pipe === true;
+  const stdinFile = given?.file === true || command.some((t) => t.kind === "word" && (t.stdin === true || t.procsub === true));
+  const ownBodies = bodiesOf(command);
+  const bodies = given === void 0 || given.bodies.length === 0 ? ownBodies : [...ownBodies, ...given.bodies];
+  const ctx = piped || stdinFile || bodies.length > 0 ? { ...outer, input: { pipe: piped, file: stdinFile, bodies } } : outer;
   const values = words.map((x) => x.value);
   const dynamic = words.map(isDynamicWord);
   const program2 = words.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x.value) && !SHELL_KEYWORDS.has(x.value));
@@ -3762,7 +3767,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     const statementStart = dialect === "powershell" && i === program2;
     const casePattern = w.glob === true && words.length === 1;
     if (ctx.database && runPosition && !statementStart && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
-      const fed = piped || bodies.length > 0 || command.some((t) => t.kind === "word" && (t.stdin === true || t.procsub === true));
+      const fed = piped || bodies.length > 0 || stdinFile;
       const v2 = dynamicProgramVerdict(w, words.slice(i + 1), fed);
       if (isDeny(v2)) pending ??= v2;
     }
@@ -3773,7 +3778,6 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
       const literal = literalGitVerdict(name, after, bodies, dialect);
       if (isDeny(literal)) return literal;
       if (ctx.database) {
-        const stdinFile = command.some((t) => t.kind === "word" && (t.stdin === true || t.procsub === true));
         const db = databaseVerdict(name, after, bodies, piped || stdinFile || bodies.length > 0, ctx, w.value);
         if (isDeny(db)) return db;
       }
@@ -4004,7 +4008,7 @@ function judgePackageScripts(manager, plan, dir, ctx) {
 }
 function judgeScriptName(manager, path, json, name, ctx) {
   const running = `${path}\0${name}`;
-  const key = `${running}\0${ctx.units.map((u) => u.text).join("")}`;
+  const key = `${running}\0${ctx.units.map((u) => u.text).join("")}\0${inputKey(ctx)}`;
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW;
   const texts = scriptTexts(manager, json, name);
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames("init or clone", ctx.units) : ALLOW;
@@ -4587,7 +4591,11 @@ function judgeCmdTexts(texts, ctx) {
   return ALLOW;
 }
 function cmdMemoKey(t, ctx) {
-  return JSON.stringify(["cmd", t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
+  return JSON.stringify(["cmd", t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown, inputKey(ctx)]);
+}
+function inputKey(ctx) {
+  const input = ctx.input;
+  return input === void 0 ? "" : JSON.stringify([input.pipe, input.file, input.bodies]);
 }
 function judgeCmdText({ text, source }, ctx) {
   const seen = /* @__PURE__ */ new Set();
