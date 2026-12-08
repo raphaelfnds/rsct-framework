@@ -1004,7 +1004,7 @@ const RUN_VALUE_OPTIONS: ReadonlySet<string> = new Set(['--with', '--python', '-
 const ENV_CMD_VALUES: ReadonlySet<string> = new Set(['-f', '--file', '-e', '--environments', '--rc-file'])
 const MAX_UNWRAP_DEPTH = 8
 
-type Unwrapped = { name: string; args: Word[]; scriptPath: string | null; tooDeep?: true }
+type Unwrapped = { name: string; args: Word[]; scriptPath: string | null; tooDeep?: true; dynamic?: Word }
 
 function scriptPathOf(word: string): string | null {
   return /[\\/]/.test(word) || programName(word) === 'artisan' ? word : null
@@ -1023,8 +1023,11 @@ function dbUnwrap(name: string, args: Word[], scriptPath: string | null, depth =
   const here: Unwrapped = { name, args, scriptPath }
   if (depth >= MAX_UNWRAP_DEPTH) return [{ ...here, tooDeep: true }]
   const values = args.map((w) => w.value)
-  const enter = (at: number): Unwrapped[] =>
-    at >= 0 && at < values.length ? dbUnwrap(programName(values[at]!), args.slice(at + 1), scriptPathOf(values[at]!) ?? scriptPath, depth + 1) : [here]
+  const enter = (at: number): Unwrapped[] => {
+    if (at < 0 || at >= values.length) return [here]
+    if (isDynamicProgramWord(args[at]!)) return [{ name: values[at]!, args: args.slice(at + 1), scriptPath, dynamic: args[at]! }]
+    return dbUnwrap(programName(values[at]!), args.slice(at + 1), scriptPathOf(values[at]!) ?? scriptPath, depth + 1)
+  }
 
   const inner = execInnerCommand(name, args)
   if (inner !== null && inner.length > 0) return enter(args.length - inner.length)
@@ -1096,8 +1099,52 @@ function replFromPipe(name: string, sub: string, piped: boolean): TerminalVerdic
   return denyDb(`\`${name} ${sub}\` reads code or statements from a pipe or file, which the guard cannot read`)
 }
 
-function unwrappedVerdict({ name, args, scriptPath, tooDeep }: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
-  if (tooDeep) return denyDb(`the command runs through more than ${MAX_UNWRAP_DEPTH} wrappers, too many to read`)
+const CONTAINER_TOOLS = new Set(['docker', 'podman', 'docker-compose', 'podman-compose'])
+const CONTAINER_GROUPS = new Set(['compose', 'volume', 'system', 'container'])
+
+function verbWords(args: Word[], max: number): Word[] {
+  const out: Word[] = []
+  for (let k = 0; k < args.length && out.length < max; k++) {
+    const w = args[k]!
+    if (w.value === '--' && !isDynamicWord(w)) break
+    if (!isDynamicWord(w) && w.value.startsWith('-')) continue
+    const prev = args[k - 1]
+    if (prev !== undefined && !isDynamicWord(prev) && prev.value.startsWith('-') && !prev.value.includes('=')) continue
+    out.push(w)
+  }
+  return out
+}
+
+function dynamicVerbVerdict(name: string, args: Word[], ctx: Ctx): TerminalVerdict {
+  const dialect = ctx.units[ctx.units.length - 1]?.dialect ?? 'bash'
+  const dbTool = DB_CLIENTS.has(name) || MIGRATION_TOOLS.has(name) || name === 'artisan' || DJANGO_NAMES.has(name) || name === 'rails' || name === 'rake' || name === 'flask' || LARAVEL_TEST.has(name)
+  if (!dbTool && !CONTAINER_TOOLS.has(name)) return ALLOW
+  const several = dbTool ? args.find((w) => mayHoldSeveralWords(w, dialect)) : undefined
+  if (several !== undefined) return denyDb(`\`${name}\` is given '${several.value}', which can expand to several arguments the guard cannot read`)
+  let verbs: Word[] = []
+  if (name === 'artisan') verbs = args.slice(skipOptions(args.map((w) => w.value), 0, ARTISAN_GLOBAL_VALUES)).slice(0, 1)
+  else if (name === 'flask') verbs = args.slice(skipOptions(args.map((w) => w.value), 0, FLASK_VALUES)).slice(0, 2)
+  else if (DB_CLIENTS.get(name)?.mode === 'redis' || DJANGO_NAMES.has(name) || name === 'rails') verbs = verbWords(args, 1)
+  else if (name === 'rake') verbs = verbWords(args, Number.POSITIVE_INFINITY)
+  else if (MIGRATION_TOOLS.has(name)) verbs = verbWords(args, 3)
+  else if (CONTAINER_TOOLS.has(name)) {
+    const two = verbWords(args, 2)
+    const grouped = !name.endsWith('-compose') && two[0] !== undefined && !isDynamicWord(two[0]) && CONTAINER_GROUPS.has(two[0].value.toLowerCase())
+    verbs = grouped ? two : two.slice(0, 1)
+  }
+  const dynamicVerb = verbs.find((w) => isDynamicWord(w) && w.value !== '$RSCT_CMD_VALUE')
+  if (dynamicVerb === undefined) return ALLOW
+  return denyDb(`the \`${name}\` command or task '${dynamicVerb.value}' comes from a variable or a substitution, so the guard cannot read whether it changes a database (write it out)`)
+}
+
+function unwrappedVerdict(u: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
+  if (u.tooDeep) return denyDb(`the command runs through more than ${MAX_UNWRAP_DEPTH} wrappers, too many to read`)
+  if (u.dynamic !== undefined) return dynamicProgramVerdict(u.dynamic, u.args, piped)
+  const v = knownToolVerdict(u, bodies, piped, ctx)
+  return isDeny(v) ? v : dynamicVerbVerdict(u.name, u.args, ctx)
+}
+
+function knownToolVerdict({ name, args, scriptPath }: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
   const values = args.map((w) => w.value)
   const positional = values.filter((v) => !v.startsWith('-')).map((v) => v.toLowerCase())
 
@@ -1488,6 +1535,34 @@ function isDynamicWord(w: Word): boolean {
   return w.expansion || w.spliced === true
 }
 
+const SINGLE_EXPANSION = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|\([\s\S]*\))$/
+const BASH_MULTI_WORD = /\$(?:@|\{@[^}]*\}|\{!?[A-Za-z_][A-Za-z0-9_]*\[@\][^}]*\}|\{![A-Za-z_][A-Za-z0-9_]*@\})/
+const BASH_MULTI_WORD_WHOLE = new RegExp(`^(?:${BASH_MULTI_WORD.source})$`)
+
+function isWholeExpansion(w: Word): boolean {
+  return w.expansion || (w.spliced === true && SINGLE_EXPANSION.test(w.value))
+}
+
+function isDynamicProgramWord(w: Word): boolean {
+  return isWholeExpansion(w) && w.value !== '$RSCT_CMD_VALUE'
+}
+
+function mayHoldSeveralWords(w: Word, dialect: ShellDialect): boolean {
+  if (dialect === 'bash' && w.spliced === true && !w.expansion) return BASH_MULTI_WORD.test(w.value)
+  if (!w.expansion || w.glob === true || w.value === '$RSCT_CMD_VALUE') return false
+  if (dialect === 'powershell') return w.quoted !== true && !/^\$\{?env:/i.test(w.value)
+  return w.quoted !== true || BASH_MULTI_WORD_WHOLE.test(w.value)
+}
+
+function onlyVersionOrHelp(after: Word[]): boolean {
+  return after.length === 1 && !isDynamicWord(after[0]!) && /^--(?:version|help)$/.test(after[0]!.value)
+}
+
+function dynamicProgramVerdict(w: Word, after: Word[], fed: boolean): TerminalVerdict {
+  if (onlyVersionOrHelp(after) && !fed) return ALLOW
+  return denyDb(`the program name '${w.value}' comes from a variable, a substitution or an expression, so the guard cannot read which program runs or whether it writes to a database (write the program name out; only \`--version\` or \`--help\` alone passes)`)
+}
+
 function wordsOf(command: Token[]): Word[] {
   return command.filter((t): t is Extract<Token, { kind: 'word' }> => t.kind === 'word' && t.redirect !== true)
 }
@@ -1635,6 +1710,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
   }
   const runner = programPositions(values, program, dialect)
   recordPackageWrites(command, values, bodies, runner.at, ctx)
+  let pending: TerminalVerdict | null = null
   for (let i = 0; i < words.length; i++) {
     if (ctx.now() > ctx.workDeadline) return denySlow()
     const w = words[i]!
@@ -1646,6 +1722,14 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
 
     if (dialect === 'bash' && w.expansion && !w.quoted && w.glob !== true && (runsHere[i] || runner.at[i] === true)) {
       return deny(`a command run from an unquoted variable, substitution or brace or glob pattern ('${w.value}') cannot be read: the shell splits it into a whole command line, so the command was refused — write the program name out (or quote the variable when it holds only a program path)`)
+    }
+    const runPosition = runsHere[i] === true || runner.at[i] === true
+    const statementStart = dialect === 'powershell' && i === program
+    const casePattern = w.glob === true && words.length === 1
+    if (ctx.database && runPosition && !statementStart && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
+      const fed = piped || bodies.length > 0 || command.some((t) => t.kind === 'word' && (t.stdin === true || t.procsub === true))
+      const v = dynamicProgramVerdict(w, words.slice(i + 1), fed)
+      if (isDeny(v)) pending ??= v
     }
     if (runner.at[i] === true && !isRunnerName(name, dialect)) {
       const after = words.slice(i + 1)
@@ -1665,7 +1749,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
       }
       if ((dialect === 'bash' ? BASH_FOLDER_CHANGES : POWERSHELL_FOLDER_CHANGES).has(name)) changeFolder(name, after, dialect, ctx.folder)
     }
-    if (w.expansion && i + 1 < words.length && mayNameGatedVerb(values[i + 1]!)) {
+    if (isWholeExpansion(w) && i + 1 < words.length && mayNameGatedVerb(values[i + 1]!)) {
       const v = judgeDynamicProgram(words.slice(i + 1))
       if (isDeny(v)) return v
     }
@@ -1728,7 +1812,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
       if (isDeny(cmd)) return cmd
     }
   }
-  return ALLOW
+  return pending ?? ALLOW
 }
 
 function changeFolder(name: string, args: Word[], dialect: ShellDialect, folder: Folder): void {
@@ -1841,6 +1925,10 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
     if (isDeny(v)) return v
     const cmd = judgeCmdTexts([{ text: code.value, source: 'script' }], ctx)
     if (isDeny(cmd)) return cmd
+  }
+  if (exec.execAt !== null && ctx.database && isDynamicProgramWord(call.args[exec.execAt]!)) {
+    const v = dynamicProgramVerdict(call.args[exec.execAt]!, call.args.slice(exec.execAt + 1), piped)
+    if (isDeny(v)) return v
   }
   if (exec.execAt !== null && !isDynamicWord(call.args[exec.execAt]!)) {
     const v = judgeCommandWords(call.args.slice(exec.execAt).map(wordToken), 'bash', { ...ctx, depth: ctx.depth + 1 }, piped)
