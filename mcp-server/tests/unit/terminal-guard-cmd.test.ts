@@ -269,7 +269,7 @@ describe('terminal guard — Laravel test runs through cmd', () => {
 
   it.skipIf(process.platform === 'win32').each([
     [BASH, `cmd /c "pushd . & pushd /a & pushd /b & popd & php artisan test"`],
-    [BASH, `ssh h "pushd . & pushd /a & pushd /b & popd & php artisan test"`],
+    [PS, `cmd pushd . '&' pushd /a '&' pushd /b '&' popd '&' php artisan test`],
   ] as Array<[ShellDialect, string]>)('[%s] on Linux and macOS, keeps a folder it does not know on the folder stack after a pushd rooted at /: %s (reddens if that reading of pushd loses the folder stack)', (dialect, command) => {
     const v = judge(command, dialect, THROWAWAY)
     expect(v.verdict === 'deny' && v.reason).toMatch(/lost track of the folder/)
@@ -279,6 +279,7 @@ describe('terminal guard — Laravel test runs through cmd', () => {
     [BASH, 'cmd /c "pushd /srv/app & popd & php artisan test"'],
     [PS, 'cmd /c "pushd /srv/app && popd && php artisan test"'],
     [BASH, 'cmd <<< "pushd /srv/app & popd & php artisan test"'],
+    [PS, `cmd pushd /srv/app '&' popd '&' php artisan test`],
   ] as Array<[ShellDialect, string]>)('[%s] returns to the folder it left at the popd after a pushd rooted at /: %s (reddens if a reading of that pushd loses the folder stack)', (dialect, command) => {
     expect(judge(command, dialect, THROWAWAY).verdict).toBe('allow')
   })
