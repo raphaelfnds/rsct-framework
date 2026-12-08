@@ -109,6 +109,7 @@ const START_PROCESS_PARAMS: ReadonlyMap<string, 'program' | 'arguments' | 'value
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'xargs', 'builtin'])
 const RUNNERS = new Set([...WRAPPERS, 'timeout', 'busybox', 'stdbuf', 'ionice', 'chrt', 'taskset'])
 const POWERSHELL_INVOKE = new Set(['&', '.'])
+const START_SWITCH_VALUES = new Set(['/d', '/node', '/affinity', '/machine'])
 
 function isRunnerName(name: string, dialect: ShellDialect): boolean {
   return RUNNERS.has(name) || (dialect === 'powershell' && POWERSHELL_INVOKE.has(name))
@@ -932,7 +933,7 @@ function splitCommands(tokens: Token[], firstPiped = false): Command[] {
 
 type Word = { value: string; expansion: boolean; glob?: true; spliced?: true; quoted?: true; listed?: true; procsub?: true }
 
-function programPositions(values: string[], program: number, dialect: ShellDialect): { at: boolean[]; xargs: boolean[] } {
+function programPositions(values: string[], program: number, dialect: ShellDialect, launchers = false): { at: boolean[]; xargs: boolean[] } {
   const at: boolean[] = []
   const xargs: boolean[] = []
   if (program === -1) return { at, xargs }
@@ -942,7 +943,7 @@ function programPositions(values: string[], program: number, dialect: ShellDiale
     const name = programName(values[k]!)
     at[k] = true
     xargs[k] = viaXargs
-    if (!isRunnerName(name, dialect) || (name === 'command' && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? ''))) break
+    if (!(isRunnerName(name, dialect) || (launchers && name === 'winpty')) || (name === 'command' && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? ''))) break
     if (name === 'xargs') viaXargs = true
     const valueOptions = RUNNER_VALUE_OPTIONS.get(name)
     let positionals = RUNNER_POSITIONALS.get(name) ?? 0
@@ -1687,7 +1688,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
     else if (name === 'cmd' || isComSpecWord(w)) {
       const source = runs ? 'switch' : cmdWordSource(w, values, program, i, dialect)
       v = judgeCmdRunner(rest(), bodies, ctx, source)
-      if (!isDeny(v) && piped && (runs || followsCmdLauncher(words, program, i, dialect)) && cmdReadsPipe(rest())) v = denyReader('cmd')
+      if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program, i, dialect)) && cmdReadsPipe(rest())) v = denyReader('cmd')
     }
     else if (name === 'wsl') v = judgeWslRunner(rest(), ctx)
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', ctx)
@@ -2500,18 +2501,25 @@ function cmdWordSource(w: Word, values: string[], program: number, i: number, di
   }
   while (first !== -1 && (programName(values[first] ?? '') === 'command' || programName(values[first] ?? '') === 'builtin')) first++
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ''))) return null
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value)) return null
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64)[\\/]/i.test(w.value)) return null
   return 'switch'
 }
 
-function followsCmdLauncher(words: Word[], program: number, i: number, dialect: ShellDialect): boolean {
+function followsCmdLauncher(values: string[], program: number, i: number, dialect: ShellDialect): boolean {
   if (program === -1 || i <= program) return false
-  for (let k = program; k < i; k++) {
-    const value = words[k]!.value
-    const name = programName(value)
-    if (name === 'start') return true
-    if (k === program && dialect === 'powershell' && POWERSHELL_INVOKE.has(value)) continue
-    if (name !== 'winpty' && !WRAPPERS.has(name) && !/^[-/]/.test(value) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return false
+  const chain = programPositions(values, program, dialect, true).at
+  if (chain[i] === true) return true
+  const start = chain.findIndex((at, k) => at === true && k < i && programName(values[k]!) === 'start')
+  if (start === -1) return false
+  let title = false
+  for (let k = start + 1; k < i; k++) {
+    const x = values[k]!
+    if (x.startsWith('/')) {
+      if (START_SWITCH_VALUES.has(x.toLowerCase())) k++
+      continue
+    }
+    if (title) return false
+    title = true
   }
   return true
 }

@@ -559,18 +559,24 @@ function forReadsCommand(commands: CmdCommand[], k: number): boolean {
   return first !== undefined && !first.dyn && /^['`]/.test(first.v)
 }
 
-function opensBlock(commands: CmdCommand[], k: number): boolean {
-  if (k === 0 || commands[k]!.openedBy !== '(') return false
-  const name = lower(normalizeHead(commands[k - 1]!.words)[0])
-  return name !== null && BLOCK_OPENERS.has(name)
+function opensBlock(c: CmdCommand, before: CmdCommand): boolean {
+  if (c.openedBy !== '(') return false
+  if (before.words.length === 0) return true
+  const head = normalizeHead(before.words)
+  const name = lower(head[0])
+  if (name === null || !BLOCK_OPENERS.has(name) || (name !== 'if' && before.openedBy !== ')')) return false
+  const rest = head.slice(1).flatMap(splitDelims)
+  return valueStarts(name, rest).has(rest.length)
 }
 
 function translate(commands: CmdCommand[], real: boolean): Lines {
   const lines: string[] = []
+  let before = 0
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k]!
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F }
-    const r = commandLines(c.words, c.redirs, real || opensBlock(commands, k))
+    const r = commandLines(c.words, c.redirs, real || opensBlock(c, commands[before]!))
+    if (c.words.length > 0 || c.openedBy !== '(') before = k
     if ('deny' in r) return r
     if (r.lines.length === 0) continue
     if (c.piped) {

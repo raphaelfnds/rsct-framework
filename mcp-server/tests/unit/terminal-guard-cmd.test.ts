@@ -313,7 +313,7 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
   it.each([
     [BASH, `go test ./cmd ./internal/config -run '^TestLoad$' -count=1`, 'a cmd word written as a relative path is read as the system cmd'],
     [BASH, `go run ./cmd migrate up`, 'a cmd word written as a relative path is read as the system cmd'],
-    [BASH, r`go run .\cmd migrate up`, 'a cmd word written as a relative path is read as the system cmd'],
+    [PS, r`go vet .\cmd .\a\cmd .\b\cmd .\c\cmd .\d\cmd .\e\cmd .\f\cmd .\g\cmd .\h\cmd`, 'a cmd word written as a relative path with backslashes is read as the system cmd'],
     [BASH, 'go vet ./cmd ./a/cmd ./b/cmd ./c/cmd ./d/cmd ./e/cmd ./f/cmd ./g/cmd ./h/cmd', 'a cmd word written as a relative path is read as the system cmd'],
     [BASH, `grep -rn cmd /c/Users/me/proj -e '^import'`, 'a cmd word that grep only searches for is read as cmd'],
     [BASH, 'grep -w cmd -e "git push" src', 'a cmd word that grep only searches for is read as cmd'],
@@ -323,6 +323,7 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [PS, '[string]$x = Write-Output cmd /c "echo %PATH%"', 'a typed assignment target is not skipped'],
     [PS, '$x = $y = Write-Output cmd /c "echo %PATH%"', 'chained assignments are not all skipped'],
     [PS, '$x += Write-Output cmd /c "echo %PATH%"', 'compound assignment operators are not skipped'],
+    [PS, '$x ??= Write-Output cmd /c "echo %PATH%"', 'the ??= assignment operator is not skipped'],
     [BASH, `command echo cmd /c 'echo %PATH%'`, 'command is not skipped when looking for the program'],
     [BASH, `builtin echo cmd /c 'echo %PATH%'`, 'builtin is not skipped when looking for the program'],
   ] as Array<[ShellDialect, string, string]>)('[%s] allows a cmd word that only names a folder or is only printed or searched for: %s (reddens if %s)', (dialect, command) => {
@@ -332,10 +333,15 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
   it.each([
     [PS, '$r = cmd psql -c "DELETE FROM users"', 'the words of a cmd word not known to run are no longer read'],
     [BASH, 'winpty cmd psql -c "DELETE FROM users"', 'the words of a cmd word not known to run are no longer read'],
-    [BASH, 'winpty C:/Windows/System32/cmd.exe psql -c "DELETE FROM users"', 'a cmd path on a drive counts as a relative path'],
-    [BASH, 'winpty /c/Windows/System32/cmd.exe psql -c "DELETE FROM users"', 'an absolute cmd path counts as a relative path'],
+    [BASH, 'winpty C:/tools/cmd.exe psql -c "DELETE FROM users"', 'a cmd path on a drive counts as a relative path'],
+    [BASH, 'winpty /c/tools/cmd.exe psql -c "DELETE FROM users"', 'an absolute cmd path counts as a relative path'],
     [PS, `$r = cmd /c 'g^it push'`, 'the program after a PowerShell assignment is skipped even when it is cmd'],
     [BASH, `start cmd /k <<< 'git commit -m x'`, 'the input of a cmd word not known to run is no longer read'],
+    [BASH, `winpty Windows/System32/cmd.exe /c 'g^it push'`, 'a relative path into System32 counts as a relative path, or System32 is matched in one letter case only'],
+    [BASH, `winpty Windows/SysWOW64/cmd.exe /c 'g^it push'`, 'a relative path into SysWOW64 counts as a relative path'],
+    [BASH, 'winpty windows/system32/CMD.EXE psql -c "DELETE FROM users"', 'a relative path into system32 counts as a relative path'],
+    [BASH, `./cmd /c 'g^it push'`, 'a relative cmd path that runs counts as a relative path'],
+    [BASH, 'bin/cmd.exe /c "echo %PATH%"', 'a relative cmd path that runs counts as a relative path'],
   ] as Array<[ShellDialect, string, string]>)('[%s] still reads a cmd word that may run: %s (reddens if %s)', (dialect, command) => {
     expect(judge(command, dialect).verdict).toBe('deny')
   })
@@ -357,6 +363,13 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [BASH, `echo 'git push' | winpty env cmd`, 'wrappers after winpty are not skipped'],
     [BASH, `echo 'git push' | env X=1 winpty cmd`, 'assignments before winpty are not skipped'],
     [BASH, `echo 'git push' | winpty -Xallow-non-tty cmd`, 'winpty options are not skipped'],
+    [BASH, `echo 'git push' | nice -n 5 winpty cmd`, 'a wrapper with a value before winpty is not skipped'],
+    [BASH, `echo 'git push' | timeout 60 winpty cmd`, 'a wrapper with a value before winpty is not skipped'],
+    [BASH, `echo 'git push' | sudo -u me winpty cmd`, 'a wrapper with a value before winpty is not skipped'],
+    [BASH, `echo 'git push' | env -u X winpty cmd`, 'a wrapper with a value before winpty is not skipped'],
+    [BASH, `echo 'git push' | winpty timeout 60 cmd`, 'a wrapper with a value after winpty is not skipped'],
+    [BASH, `echo 'git push' | winpty nice -n 5 cmd`, 'a wrapper with a value after winpty is not skipped'],
+    [BASH, `echo 'git push' | start "my title" /D . cmd`, 'the value of a start switch is not skipped, in any letter case'],
   ] as Array<[ShellDialect, string, string]>)('[%s] refuses text piped into cmd that reads commands from it: %s (reddens if %s)', (dialect, command) => {
     const v = judge(command, dialect)
     expect(v.verdict === 'deny' && v.reason).toMatch(/would run commands it reads from a pipe/)
@@ -367,6 +380,7 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [PS, `'x' | & $env:ComSpec /c sort`, 'the pipe rule stops looking at the switch'],
     [BASH, 'echo x | cmd /c sort /k', 'any /k counts instead of the first switch'],
     [BASH, `echo 'git push' | grep cmd /k`, 'the pipe rule reads every cmd word'],
+    [BASH, `echo 'git push' | start "" notepad cmd`, 'every word after start is taken as its title'],
   ] as Array<[ShellDialect, string, string]>)('[%s] allows text piped into cmd when cmd runs one command: %s (reddens if %s)', (dialect, command) => {
     expect(judge(command, dialect).verdict).toBe('allow')
   })
@@ -378,16 +392,46 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     `ssh winhost 'if exist x (echo a) else ( %P% -c "DELETE FROM users" )'`,
     `ssh winhost 'if 1==1 (call %P% -c "DELETE FROM users")'`,
     `ssh winhost 'if,exist x ( %P% -c "DELETE FROM users" )'`,
-  ])('refuses a cmd variable as the program inside an if, do or else block: %s (reddens if such a block is not read as starting a command)', (command) => {
+    `ssh winhost 'if exist,x ( %P% -c "DELETE FROM users" )'`,
+    `ssh winhost 'if exist x ( ( %P% -c "DELETE FROM users" ) )'`,
+    `ssh winhost 'if exist x (( %P% -c "DELETE FROM users" ))'`,
+    `ssh winhost 'for %i in (a) do ( ( %P% -c "DELETE FROM users" ) )'`,
+    `ssh winhost 'echo a & ( %P% -c "DELETE FROM users" )'`,
+    `ssh winhost 'echo "a & ( %P% -c "DELETE FROM users" )'`,
+    `ssh winhost '(echo b) ( %P% -c "DELETE FROM users" )'`,
+  ])('refuses a cmd variable as the program inside a block that starts a command: %s (reddens if such a block is not read as starting a command)', (command) => {
     const v = judge(command, BASH)
     expect(v.verdict === 'deny' && v.reason).toMatch(/a command run from an unquoted variable/)
   })
 
   it.each([
-    `ssh winhost 'for %i in (%LIST%) do echo %i'`,
-    `ssh winhost 'if exist x (echo %DATE%)'`,
-  ])('allows a cmd variable that is not a program: %s (reddens if the item list of for is read as a block of commands)', (command) => {
+    [`ssh winhost 'for %i in (%LIST%) do echo %i'`, 'the item list of for is read as a block of commands'],
+    [`ssh winhost 'if exist x (echo %DATE%)'`, 'the item list of for is read as a block of commands'],
+    [`ssh winhost 'for %f in (*.txt) do echo %f (%~zf bytes)'`, 'a parenthesis after the words of a command is read as a block'],
+    [`ssh winhost 'for /d %d in (*) do echo (%d)'`, 'a parenthesis after the words of a command is read as a block'],
+    [`ssh winhost 'if errorlevel 1 echo (%ERRORLEVEL%)'`, 'a parenthesis after the command of an if is read as a block'],
+    [`ssh winhost 'if not defined X echo X is not set (%X%)'`, 'a parenthesis after the command of an if is read as a block'],
+    [`ssh winhost 'echo "Build done & do (%TIME%)"'`, 'a do that does not follow a for set opens a block'],
+    [`ssh host 'if x; then echo (%PATH%); fi'`, 'a parenthesis after the command of an if is read as a block'],
+    [`ssh winhost 'echo (( %P% -c "DELETE FROM users" ))'`, 'an empty block inside echo text opens a block'],
+  ])('allows a cmd variable that is not a program: %s (reddens if %s)', (command) => {
     expect(judge(command, BASH).verdict).toBe('allow')
+  })
+
+  it.each([
+    [`ssh winhost '@for %a in (push) do git %a'`, PLAIN, 'a for header after @ is not read'],
+    [`ssh winhost '(for %a in (push) do git %a)'`, PLAIN, 'a for header after a parenthesis is not read'],
+    [`ssh winhost 'if 1==1 (for %a in (push) do git %a)'`, PLAIN, 'a for header after a parenthesis is not read'],
+    [`ssh winhost 'for %a in(push) do git %a'`, PLAIN, 'a for set glued to in is not read'],
+    [`ssh winhost 'FOR %a IN (push) DO git %a'`, PLAIN, 'a for header in capitals is not read'],
+    [`ssh winhost 'FOR %a IN (migrate:fresh) DO php artisan %a'`, REAL_DB, 'a for header in capitals is not read'],
+    [`ssh winhost 'for /r %HOME% %a in (migrate:fresh) do php artisan %a'`, REAL_DB, 'a for header is looked for from a percent sign before it'],
+  ])('refuses a for loop whose items make the command, in text whose shell is not known: %s (reddens if %s)', (command, cwd) => {
+    expect(judge(command, BASH, cwd).verdict).toBe('deny')
+  })
+
+  it('allows text with many for words and one for header (reddens if each for word is matched again to the same header)', () => {
+    expect(judge(`ssh winhost 'for for for for for %a in (x) do echo %a'`, BASH).verdict).toBe('allow')
   })
 
   it.each([
