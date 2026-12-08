@@ -160,7 +160,7 @@ const DISTRO_LAUNCHERS = /^(ubuntu[\d.]*|debian|kali|kali-linux|opensuse[\w.-]*|
 const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id', '--parent-console'])
 const WSL_GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/
 const SSH_VALUE_OPTIONS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w', '-B'])
-type CodeFlag = { separate: RegExp; attached: RegExp; switches?: RegExp }
+type CodeFlag = { separate: RegExp; attached: RegExp; switches?: RegExp; values?: RegExp }
 const NODE_CODE_FLAG: CodeFlag = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s }
 const PYTHON_CODE_FLAG: CodeFlag = {
   separate: /^-[bBdEhiIOPqsSuvVxR]*c$/,
@@ -180,7 +180,7 @@ const INTERPRETER_FLAGS: ReadonlyMap<string, CodeFlag> = new Map([
   ['pythonw', PYTHON_CODE_FLAG],
   ['perl', { separate: /^-[acnpstTuUvwWXl0-9fg]*[eE]$/, attached: /^-[acnpstTuUvwWXl0-9fg]*[eE](.+)$/s, switches: /^-[acnpstTuUvwWXl0-9fg]+$/ }],
   ['ruby', { separate: /^-[acdlnpsSvwyU0-9]*e$/, attached: /^-[acdlnpsSvwyU0-9]*e(.+)$/s, switches: /^-[acdlnpsSvwyU0-9]+$/ }],
-  ['php', { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHiqsvw]+$/ }],
+  ['php', { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHiqsvw]+$/, values: /^--(?:define|php-ini|zend-extension)$/ }],
 ])
 const SU_COMMAND_FLAG: CodeFlag = {
   separate: /^(-[a-zA-Z]*c|--command|--session-command)$/,
@@ -1030,7 +1030,7 @@ const RUN_VALUE_OPTIONS: ReadonlySet<string> = new Set(['--with', '--python', '-
 const ENV_CMD_VALUES: ReadonlySet<string> = new Set(['-f', '--file', '-e', '--environments', '--rc-file'])
 const MAX_UNWRAP_DEPTH = 8
 
-type Unwrapped = { name: string; args: Word[]; scriptPath: string | null; tooDeep?: true; dynamic?: Word }
+type Unwrapped = { name: string; args: Word[]; scriptPath: string | null; tooDeep?: true; dynamic?: Word; php?: Word[] }
 
 function scriptPathOf(word: string): string | null {
   return /[\\/]/.test(word) || programName(word) === 'artisan' ? word : null
@@ -1076,7 +1076,7 @@ function dbUnwrap(name: string, args: Word[], scriptPath: string | null, depth =
   const flag = INTERPRETER_FLAGS.get(PYTHON_NAME.test(name) ? 'python' : name)
   const at = PHP_NAME.test(name) ? phpAt : flag !== undefined ? scriptIndex(values, flag) : -1
   const script = programName(values[at] ?? '')
-  if (PHP_NAME.test(name) && (script === 'artisan' || LARAVEL_TEST.has(script))) return enter(at)
+  if (PHP_NAME.test(name) && (script === 'artisan' || LARAVEL_TEST.has(script))) return enter(at).map((u) => ({ ...u, php: [...args.slice(0, at), ...(u.php ?? [])] }))
   if (PYTHON_NAME.test(name) && (script === 'manage.py' || (values[at - 1] === '-m' && PYTHON_MODULES.test(values[at] ?? '')))) return enter(at)
   if (name === 'ruby' && (script === 'rails' || script === 'rake')) return enter(at)
   if (name === 'bundle') {
@@ -1170,7 +1170,7 @@ function unwrappedVerdict(u: Unwrapped, bodies: string[], piped: boolean, ctx: C
   return isDeny(v) ? v : dynamicVerbVerdict(u.name, u.args, ctx)
 }
 
-function knownToolVerdict({ name, args, scriptPath }: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
+function knownToolVerdict({ name, args, scriptPath, php }: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
   const values = args.map((w) => w.value)
   const positional = values.filter((v) => !v.startsWith('-')).map((v) => v.toLowerCase())
 
@@ -1200,7 +1200,7 @@ function knownToolVerdict({ name, args, scriptPath }: Unwrapped, bodies: string[
     if (sub === 'tinker' && allFlagValues(rest, /^(--execute|--command)$/, /^--(?:execute|command)=([\s\S]+)$/).length > 0) {
       return denyDb('`artisan tinker --execute` runs arbitrary code against the database')
     }
-    if (ARTISAN_TESTS.has(sub)) return laravelTestVerdict(ctx, scriptPath, rest, sub)
+    if (ARTISAN_TESTS.has(sub)) return laravelTestVerdict(ctx, scriptPath, rest, sub, args.slice(0, k), php ?? [])
     return replFromPipe('artisan', sub, piped)
   }
   if (DJANGO_NAMES.has(name)) {
@@ -1226,7 +1226,7 @@ function knownToolVerdict({ name, args, scriptPath }: Unwrapped, bodies: string[
     if (sub === 'db' && /^(upgrade|downgrade|stamp)$/.test(action) && !rest.includes('--sql')) return denyDb(`\`flask db ${action}\` changes the database`)
     return replFromPipe('flask', sub, piped)
   }
-  if (LARAVEL_TEST.has(name)) return laravelTestVerdict(ctx, scriptPath, args, null)
+  if (LARAVEL_TEST.has(name)) return laravelTestVerdict(ctx, scriptPath, args, null, [], php ?? [])
   return ALLOW
 }
 
@@ -1309,7 +1309,7 @@ function configOption(args: Word[]): { path: string | null; dynamic: boolean } |
   return null
 }
 
-function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], artisanSub: string | null): TerminalVerdict {
+function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], artisanSub: string | null, artisanGlobals: Word[], php: Word[]): TerminalVerdict {
   if (!ctx.databaseTestGuard) return ALLOW
   if (args.some((w) => NO_TEST_RUN.test(w.value))) return ALLOW
   const here = ctx.folder.current
@@ -1357,6 +1357,8 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
   const urlSet = DB_URL_KEYS.some((k) => !env.forced.has(k) && envFiles.some((t) => new RegExp(`^[ \\t]*(?:export[ \\t]+)?${k}[ \\t]*=[ \\t]*["']?[^\\s"'#]`, 'm').test(t)))
   if (urlSet) reasons.push('DB_URL or DATABASE_URL is set in .env or .env.testing and overrides the database phpunit.xml names')
   if (urlSet || !isDisposableDb(env)) return refuseLaravelTest(project, file, reasons)
+  const added = laravelEnvReason(ctx, { project, file, xml, env, configDir, args, artisanSub, artisanGlobals, php })
+  if (added !== null) ctx.late.verdict ??= refuseLaravelTest(project, file, [added])
   return ALLOW
 }
 
@@ -1367,6 +1369,246 @@ function refuseLaravelTest(dir: string | null, file: string | null, reasons: str
       `Point the tests at a disposable database — add \`<env name="DB_CONNECTION" value="sqlite" force="true"/>\` and \`<env name="DB_DATABASE" value=":memory:" force="true"/>\` to ${file === null ? 'phpunit.xml' : basename(file)} — ` +
       'or the developer runs the tests themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
   )
+}
+
+const LINE_ENV_KEYS = new Set([...DB_ENV_KEYS, 'APP_ENV', 'APP_CONFIG_CACHE', 'PHPRC', 'PHP_INI_SCAN_DIR'])
+const PHP_CONFIG_KEYS = ['APP_CONFIG_CACHE', 'PHPRC', 'PHP_INI_SCAN_DIR']
+const PHP_SAFE_SETTINGS = /^(?:memory_limit|max_execution_time|display_errors|error_reporting|zend\.assertions|(?:xdebug|pcov|opcache)\.[\w.]+)$/i
+const ENV_EXPORTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
+const ENV_SETTERS = new Set(['env', 'cross-env', 'cross-env-shell'])
+const ENV_LOADERS = new Set(['dotenv', 'dotenvx', 'env-cmd'])
+const ENV_ITEM_WRITERS = new Set(['set-item', 'si', 'new-item', 'ni', 'set-content', 'sc', 'add-content', 'ac'])
+const ENV_PATH = /^(?:microsoft\.powershell\.core\\)?env::?\\?/i
+const ENV_VARIABLE = /^\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?(?:(\+?=)([\s\S]*))?$/i
+const SETTING_NAME = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)([\s\S]*)$/
+
+type LineEnv = { writes: Map<string, Array<string | null>>; opaque: string | null; cachesConfig: boolean }
+
+const lineEnvMemo = new WeakMap<ShellUnit, LineEnv>()
+const lineEnvKeys = new WeakMap<readonly ShellUnit[], { env: LineEnv; key: string }>()
+
+function lineEnvKey(units: readonly ShellUnit[]): string {
+  return lineEnvEntry(units).key
+}
+
+function lineEnv(units: readonly ShellUnit[]): LineEnv {
+  return lineEnvEntry(units).env
+}
+
+function lineEnvEntry(units: readonly ShellUnit[]): { env: LineEnv; key: string } {
+  const cached = lineEnvKeys.get(units)
+  if (cached !== undefined) return cached
+  const env = mergeLineEnv(units)
+  const empty = env.writes.size === 0 && env.opaque === null && !env.cachesConfig
+  const entry = { env, key: empty ? '' : JSON.stringify([[...env.writes], env.opaque, env.cachesConfig]) }
+  lineEnvKeys.set(units, entry)
+  return entry
+}
+
+function mergeLineEnv(units: readonly ShellUnit[]): LineEnv {
+  const out: LineEnv = { writes: new Map(), opaque: null, cachesConfig: false }
+  for (const unit of units) {
+    let known = lineEnvMemo.get(unit)
+    if (known === undefined) {
+      known = unitLineEnv(unit)
+      lineEnvMemo.set(unit, known)
+    }
+    if (known.writes.size === 0 && known.opaque === null && !known.cachesConfig) continue
+    out.opaque ??= known.opaque
+    out.cachesConfig ||= known.cachesConfig
+    for (const [key, values] of known.writes) out.writes.set(key, [...(out.writes.get(key) ?? []), ...values])
+  }
+  return out
+}
+
+function unitLineEnv(unit: ShellUnit): LineEnv {
+  const env: LineEnv = { writes: new Map(), opaque: null, cachesConfig: false }
+  const write = (key: string, value: string | null): void => {
+    if (LINE_ENV_KEYS.has(key)) env.writes.set(key, [...(env.writes.get(key) ?? []), value])
+  }
+  const setting = (w: Word, unknown = false): boolean => {
+    const m = SETTING_NAME.exec(w.value)
+    if (m === null) return false
+    write(m[1]!, unknown || isDynamicWord(w) || m[2] === '+=' ? null : m[3]!)
+    return true
+  }
+  const opaque = (why: string): void => {
+    env.opaque ??= why
+  }
+  const powershell = unit.dialect === 'powershell'
+  if (powershell && /setenvironmentvariable/i.test(unit.text)) opaque('[Environment]::SetEnvironmentVariable sets an environment variable the guard does not read')
+  let reads = false
+  let exports = false
+  for (const command of splitCommands(lex(unit.text, unit.dialect).tokens)) {
+    const words = wordsOf(command.tokens)
+    const values = words.map((w) => w.value)
+    const names = values.map(programName)
+    const artisan = names.indexOf('artisan')
+    if (artisan !== -1 && values.slice(artisan + 1).some((x) => /^(?:config:cache|optimize)$/i.test(x))) env.cachesConfig = true
+    const loader = names.find((v) => ENV_LOADERS.has(v))
+    if (loader !== undefined) opaque(`\`${loader}\` loads environment variables from a file the guard does not read`)
+    for (const [j, v] of names.entries()) {
+      if (j > 0 && (v === 'cross-env' || v === 'cross-env-shell')) for (const w of words.slice(j + 1)) if (!setting(w)) break
+    }
+    if (powershell) {
+      const m = ENV_VARIABLE.exec(values[0] ?? '')
+      if (m !== null && m[2] !== undefined) write(m[1]!, m[2] === '+=' || m[3]!.includes('$') ? null : m[3]!)
+      else if (m !== null && POWERSHELL_ASSIGN.test(values[1] ?? '')) write(m[1]!, values[1] === '=' && words.length === 3 && !isDynamicWord(words[2]!) ? values[2]! : null)
+    }
+    let k = 0
+    while (!powershell && k < words.length && setting(words[k]!)) k++
+    if (k >= words.length) continue
+    const name = names[k]!
+    const args = words.slice(k + 1)
+    if (name === 'source' || name === '.') opaque(`\`${values[k]}\` runs a file that can set environment variables the guard does not read`)
+    else if (name === 'eval' || name === 'iex' || name === 'invoke-expression') opaque(`\`${values[k]}\` runs text that can set environment variables the guard does not read`)
+    else if (name === 'direnv' && values[k + 1] === 'exec') opaque('`direnv exec` loads environment variables from a file the guard does not read')
+    else if (name === 'read' || name === 'readarray' || name === 'mapfile' || (name === 'printf' && args.some((w) => /^-[A-Za-z]*v/.test(w.value)))) reads = true
+    if (powershell) {
+      if (POWERSHELL_FOLDER_CHANGES.has(name) && args.some((w) => ENV_PATH.test(w.value))) opaque('a change into the env: drive lets later commands set environment variables by a bare name')
+      if (!ENV_ITEM_WRITERS.has(name)) continue
+      const path = args.findIndex((w) => ENV_PATH.test(w.value))
+      if (path === -1) continue
+      const at = (flag: RegExp): Word | undefined => {
+        const i = args.findIndex((w) => flag.test(w.value))
+        return i === -1 ? undefined : args[i + 1]
+      }
+      const nameWord = args[path]!.value.replace(ENV_PATH, '') === '' ? at(/^-name$/i) : args[path]
+      const key = nameWord === undefined ? '' : nameWord.value.replace(ENV_PATH, '')
+      if (nameWord === undefined || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+        opaque('an environment variable is written through the env: drive under a name the guard cannot read')
+        continue
+      }
+      const value = at(/^-value$/i) ?? args.slice(path + 1).find((w) => !w.value.startsWith('-'))
+      write(key, value === undefined || isDynamicWord(value) ? null : value.value)
+      continue
+    }
+    if (ENV_EXPORTERS.has(name)) {
+      const exported = name === 'export' || args.some((w) => /^-[A-Za-z]*x/.test(w.value))
+      if (exported) exports = true
+      for (const a of args) {
+        if (!isDynamicWord(a) && a.value.startsWith('-')) continue
+        if (setting(a)) continue
+        if (exported && isDynamicWord(a) && a.value.split('=')[0]!.includes('$')) opaque('an exported environment variable is named by a variable or a substitution')
+      }
+    } else if (ENV_SETTERS.has(name)) {
+      for (let j = 0; j < args.length; j++) {
+        const v = args[j]!.value
+        if (/^(?:-[A-Za-z]*S|--split-string)/.test(v)) opaque(`\`${name} -S\` splits a string into environment variables the guard does not read`)
+        else if (v === '-u' || v === '--unset' || v === '-C' || v === '--chdir') j++
+        else if (!v.startsWith('-') && !setting(args[j]!)) break
+      }
+    } else if (name === 'set') {
+      const prompt = args.some((w) => /^\/[ap]$/i.test(w.value))
+      for (let j = 0; j < args.length && args[j]!.value !== '--'; j++) {
+        const v = args[j]!.value
+        if (/^-[A-Za-z]*a/.test(v) || (v === '-o' && args[j + 1]?.value === 'allexport')) opaque('`set -a` exports every variable the command sets, which the guard does not read')
+        else setting(args[j]!, prompt)
+      }
+    }
+  }
+  if (reads && exports) opaque('a variable read from input or `printf -v` and then exported cannot be read')
+  return env
+}
+
+function envFileValues(text: string, key: string): Array<string | null> {
+  const out: Array<string | null> = []
+  for (const m of text.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*)$`, 'gm'))) {
+    const raw = m[1]!.replace(/\r$/, '').trim()
+    const quoted = /^(["'])([\s\S]*)\1/.exec(raw)
+    const value = quoted !== null ? quoted[2]! : raw.replace(/(?:^|[ \t]+)#.*$/, '')
+    out.push(value.includes('${') || (quoted?.[1] !== "'" && value.includes('$')) ? null : value)
+  }
+  return out
+}
+
+type LaravelRun = {
+  project: string
+  file: string
+  xml: string
+  env: PhpunitEnv
+  configDir: string
+  args: Word[]
+  artisanSub: string | null
+  artisanGlobals: Word[]
+  php: Word[]
+}
+
+function phpOptionReason(php: Word[]): string | null {
+  for (let k = 0; k < php.length; k++) {
+    const v = php[k]!.value
+    if (/^(?:-[cz]|--php-ini|--zend-extension)(?:=|$)/.test(v) || /^-[cz]./.test(v)) return `\`php ${v}\` loads a PHP configuration or extension the guard does not read`
+    let setting: Word | undefined
+    if (v === '-d' || v === '--define') setting = php[++k]
+    else if (/^-d./.test(v)) setting = { ...php[k]!, value: v.slice(2) }
+    else if (v.startsWith('--define=')) setting = { ...php[k]!, value: v.slice(9) }
+    else continue
+    const key = setting?.value.split('=')[0] ?? ''
+    if (setting === undefined || !PHP_SAFE_SETTINGS.test(key)) return `\`php -d ${key}\` changes a PHP setting that can load other code or configuration before the tests`
+  }
+  return null
+}
+
+function laravelEnvReason(ctx: Ctx, run: LaravelRun): string | null {
+  const php = phpOptionReason(run.php)
+  if (php !== null) return php
+  const line = lineEnv(ctx.units)
+  if (line.opaque !== null) return line.opaque
+  const config = PHP_CONFIG_KEYS.find((k) => line.writes.has(k))
+  if (config !== undefined) return `the command sets ${config}, which changes the configuration PHP or Laravel loads`
+  const own = /<phpunit\b[^>]*\sbootstrap\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(run.xml)
+  const ownPath = own === null ? undefined : resolveFolder(dirname(run.file), own[1] ?? own[2] ?? '')
+  for (const b of allFlagValues(run.args, /^--bootstrap$/, /^--bootstrap=([\s\S]*)$/)) {
+    const path = resolveFolder(run.configDir, b.text)
+    if (path === undefined || (path !== ownPath && path !== join(run.project, 'vendor', 'autoload.php'))) return '--bootstrap runs a file other than the one the phpunit configuration names, before the tests'
+  }
+  if (line.cachesConfig) return 'the command caches the Laravel configuration (`config:cache` or `optimize`), and a cached configuration ignores the environment phpunit.xml sets'
+  if (ctx.pkg.read(join(run.project, 'bootstrap', 'cache', 'config.php')).kind !== 'missing') {
+    return 'bootstrap/cache/config.php is present, so Laravel loads the cached configuration and ignores the environment phpunit.xml sets — run `php artisan config:clear` first, as its own command'
+  }
+  const overrides = new Map<string, Array<string | null>>()
+  for (const key of DB_ENV_KEYS) if (line.writes.has(key)) overrides.set(key, [...line.writes.get(key)!])
+  const files: string[] = []
+  const named = run.artisanSub === null ? [] : allFlagValues([...run.artisanGlobals, ...run.args], /^--env$/, /^--env=([\s\S]*)$/)
+  for (const n of named) {
+    if (n.dynamic || !/^[\w.-]+$/.test(n.text)) return '--env does not name an environment file the guard can read'
+    const read = ctx.pkg.read(join(run.project, `.env.${n.text}`))
+    if (read.kind === 'missing') return `--env=${n.text} names .env.${n.text}, which does not exist, so Laravel falls back to .env and hands its values to the tests`
+    if (read.kind !== 'text') return `.env.${n.text} could not be read`
+    for (const key of DB_ENV_KEYS) {
+      const values = envFileValues(read.text, key)
+      if (values.length > 0) overrides.set(key, [...(overrides.get(key) ?? []), ...values])
+    }
+  }
+  const appEnvs = [...(line.writes.get('APP_ENV') ?? [])]
+  for (const m of run.xml.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(?:server|env)\s[^>]*\bname\s*=\s*["']APP_ENV["'][^>]*>/g)) {
+    appEnvs.push(/\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(m[0])?.slice(1).find((x) => x !== undefined) ?? '')
+  }
+  for (const a of appEnvs) {
+    if (a === null || (a !== '' && !/^[\w.-]+$/.test(a))) return 'APP_ENV comes from a value the guard cannot read, so it cannot tell which .env file Laravel loads'
+    if (a !== '') files.push(`.env.${a}`)
+  }
+  const texts = ['.env', '.env.testing', ...files, ...named.map((n) => `.env.${n.text}`)].map((f) => readTextAt(ctx, join(run.project, f)) ?? '')
+  if (texts.some((t) => envFileValues(t, 'APP_CONFIG_CACHE').some((v) => v !== ''))) return 'APP_CONFIG_CACHE is set in an environment file, which moves the configuration cache Laravel loads'
+  const urlSet = DB_URL_KEYS.find((k) => !run.env.forced.has(k) && texts.some((t) => envFileValues(t, k).some((v) => v !== '')))
+  if (urlSet !== undefined) return `${urlSet} is set in an environment file Laravel loads for this run and overrides the database phpunit.xml names`
+  if (overrides.size === 0) return null
+  const keys = [...DB_ENV_KEYS]
+  const choices: Array<Array<string | null | undefined>> = keys.map((k) => overrides.get(k) ?? [run.env.forced.get(k)])
+  if (choices.some((c) => c.includes(null))) return `the command sets ${keys.filter((k) => overrides.get(k)?.includes(null)).join(', ')} from a value the guard cannot read, and Laravel reads the process environment before phpunit.xml's forced values`
+  if (choices.reduce((n, c) => n * c.length, 1) > 64) return 'the command sets the database variables too many ways to check'
+  let combos: Array<Array<string | undefined>> = [[]]
+  for (const c of choices) combos = combos.flatMap((prefix) => c.map((v) => [...prefix, v ?? undefined]))
+  for (const combo of combos) {
+    const forced = new Map<string, string>()
+    combo.forEach((v, j) => {
+      if (v !== undefined) forced.set(keys[j]!, v)
+    })
+    if (!isDisposableDb({ forced, unforced: [] })) {
+      return `the command sets ${[...overrides.keys()].join(', ')}, and Laravel reads the process environment before phpunit.xml's forced values, so the run would not use a throwaway database`
+    }
+  }
+  return null
 }
 
 function allFlagValues(args: Word[], flag: RegExp, attached: RegExp): Array<{ text: string; dynamic: boolean }> {
@@ -2907,7 +3149,7 @@ function scriptIndex(rest: string[], flag: CodeFlag): number {
   for (let k = 0; k < rest.length; k++) {
     const x = rest[k]!
     if (x === '-m') return k + 1
-    if (flag.separate.test(x) || INTERPRETER_VALUE_OPTIONS.has(x)) {
+    if (flag.separate.test(x) || INTERPRETER_VALUE_OPTIONS.has(x) || flag.values?.test(x) === true) {
       k++
       continue
     }
@@ -3423,7 +3665,7 @@ function judgeCmdTexts(texts: CmdText[], ctx: Ctx): TerminalVerdict {
 }
 
 function cmdMemoKey(t: CmdText, ctx: Ctx): string {
-  return JSON.stringify(['cmd', t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown, inputKey(ctx)])
+  return JSON.stringify(['cmd', t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown, inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null])
 }
 
 function inputKey(ctx: Ctx): string {
