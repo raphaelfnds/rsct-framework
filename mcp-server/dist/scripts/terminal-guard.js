@@ -754,8 +754,9 @@ function folderLine(name, args) {
   if (name === "popd") return ["popd"];
   if (name === "pushd") {
     if (args.length === 0) return [];
-    if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0].v) || /^(\\\\|\/\/)/.test(args[0].v)) return [FOLDER_UNKNOWN];
-    return [`pushd -- ${q(args[0].v)}`];
+    const host2 = hostFolder(args[0].v);
+    if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0].v) || /^(\\\\|\/\/)/.test(args[0].v) || host2 === null) return [FOLDER_UNKNOWN];
+    return [`pushd -- ${q(host2)}`];
   }
   const targets = args.filter((w) => !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
@@ -764,14 +765,20 @@ function folderLine(name, args) {
   const t = targets[0].v;
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
-  return [`cd -- ${q(t)}`];
+  const host = hostFolder(t);
+  return host === null ? [FOLDER_UNKNOWN] : [`cd -- ${q(host)}`];
 }
-function slashCut(program, rest, redir) {
-  const slash = program.indexOf("/");
+function hostFolder(target, platform = process.platform) {
+  if (platform === "win32") return target;
+  if (/^[a-z]:/i.test(target) || target.startsWith("\\")) return null;
+  return target.replace(/\\/g, "/");
+}
+function slashCut(program2, rest, redir) {
+  const slash = program2.indexOf("/");
   if (slash <= 0) return [];
-  const before = program.slice(0, slash);
+  const before = program2.slice(0, slash);
   if (/[\\:]/.test(before) || /^\.\.?$/.test(before)) return [];
-  return [[q(before), ...rest].join(" ") + redir, [q(before), q(program.slice(slash)), ...rest].join(" ") + redir];
+  return [[q(before), ...rest].join(" ") + redir, [q(before), q(program2.slice(slash)), ...rest].join(" ") + redir];
 }
 function plainLines(words, redir, folderKnown) {
   if (words.length === 0) return [];
@@ -869,6 +876,7 @@ var IF_OPERATORS = /* @__PURE__ */ new Set(["equ", "neq", "lss", "leq", "gtr", "
 var START_VALUE_SWITCHES = /* @__PURE__ */ new Set(["/d", "/node", "/affinity"]);
 var MAX_FOR_HEADERS = 4;
 var MAX_FOR_ITEMS = 8;
+var MAX_CARET_PASSES = 32;
 var DENY_CMD_FOR_F = "`for /f` runs the command in its parentheses and reads its output; the guard does not read that command, so it was refused \u2014 run the command plainly";
 var DENY_LONG = `${STRICT_PREFIX} (an \`if\`, \`else\`, \`call\`, \`start\`, \`do\` or \`for\` line longer than ${MAX_BUILTIN_WORDS} words), so the command was refused \u2014 write the command plainly, without it`;
 var DENY_MANY = `${STRICT_PREFIX} (too many ways to read it), so the command was refused \u2014 write the command plainly`;
@@ -925,7 +933,7 @@ function imitationReadings(text) {
   for (const v of variants) {
     const modes = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]];
     for (const [loose, split] of modes) {
-      const r = translate2(commandsOf2(tokenize2(v, loose, split)));
+      const r = translate2(commandsOf2(tokenize2(v, loose, split)), !loose && (!split || modes.length === 2));
       const key = "deny" in r ? `deny:${r.deny}` : r.lines.join("\n");
       if (seen.has(key)) continue;
       seen.add(key);
@@ -940,7 +948,11 @@ function textVariants(text) {
   const steps = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]];
   for (const step of steps) {
     const next = /* @__PURE__ */ new Set();
-    for (const t of set) for (const x of step(t)) next.add(x);
+    for (const t of set) {
+      const xs = step(t);
+      if (xs === null) return null;
+      for (const x of xs) next.add(x);
+    }
     if (next.size > MAX_VARIANTS) return null;
     set = next;
   }
@@ -984,11 +996,14 @@ function forItems(set) {
 }
 function caretVariants(text) {
   if (!text.includes("^")) return [text];
-  const passes = Math.min(3, (text.match(/\|/g) ?? []).length + (text.includes("!") ? 1 : 0));
+  const passes = (text.match(/\|/g) ?? []).length + (text.includes("!") ? 1 : 0);
   const out = [text];
   let t = text;
   for (let n = 0; n < passes; n++) {
-    t = caretPass(t);
+    const next = caretPass(t);
+    if (next === t) break;
+    if (n === MAX_CARET_PASSES) return null;
+    t = next;
     out.push(t);
   }
   return out;
@@ -1154,6 +1169,9 @@ function q2(s) {
 function quote(w) {
   return w.dyn ? VALUE2 : q2(w.v);
 }
+function program(w, real) {
+  return w.dyn && !real ? `"${VALUE2}"` : quote(w);
+}
 function piece(w, from, to) {
   const raw = w.raw.slice(from, to);
   return { v: w.v.slice(from, to), raw, dyn: raw.includes(UNREADABLE), q: raw.includes('"') };
@@ -1208,8 +1226,9 @@ function folderLine2(name, args) {
     if (args.length === 0) return [];
     if (args.length > 1 || args[0].dyn) return [FOLDER_UNKNOWN2];
     const t2 = args[0].v;
-    if (/^[a-z]:(?![\\/])/i.test(t2) || /^(\\\\|\/\/)/.test(t2)) return [FOLDER_UNKNOWN2];
-    return [`pushd -- ${quote(args[0])}`];
+    const host2 = hostFolder(t2);
+    if (/^[a-z]:(?![\\/])/i.test(t2) || /^(\\\\|\/\/)/.test(t2) || host2 === null) return [FOLDER_UNKNOWN2];
+    return [`pushd -- ${q2(host2)}`];
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
@@ -1218,45 +1237,42 @@ function folderLine2(name, args) {
   const t = targets[0].v;
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN2];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN2];
-  return [`cd -- ${quote(targets[0])}`];
+  const host = hostFolder(t);
+  return host === null ? [FOLDER_UNKNOWN2] : [`cd -- ${q2(host)}`];
 }
 function changesFolder(name) {
   return FOLDER_NAMES2.test(name) || FOLDER_GLUED2.test(name) || /^[a-z]:$/i.test(name);
 }
-function runtimeLine(words, redir) {
+function runtimeLine(words, redir, real) {
   if (!words.some((w) => w.raw.includes('"'))) return null;
   const head = words[0];
-  const program = head.v.replace(/"/g, "");
-  if (!head.dyn && changesFolder(program)) return FOLDER_UNKNOWN2;
+  const name = head.v.replace(/"/g, "");
+  if (!head.dyn && changesFolder(name)) return FOLDER_UNKNOWN2;
   const args = splitWindowsCommandLine(words.slice(1).map((w) => w.raw).join(" "));
-  return [head.dyn ? VALUE2 : q2(program), ...args.map((a) => a.includes(UNREADABLE) ? VALUE2 : q2(a))].join(" ") + redir;
+  return [head.dyn ? program(head, real) : q2(name), ...args.map((a) => a.includes(UNREADABLE) ? VALUE2 : q2(a))].join(" ") + redir;
 }
-function plainLines2(words, redir, folderKnown) {
+function plainLines2(words, redir, folderKnown, real) {
   if (words.length === 0) return [];
   const head = words[0];
   if (!head.dyn && FOLDER_NAMES2.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN2] : folderLine2(head.v.toLowerCase(), words.slice(1));
   if (!head.dyn && (FOLDER_GLUED2.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN2];
   const rest = words.slice(1).map(quote);
-  const lines = [[quote(head), ...rest].join(" ") + redir];
+  const lines = [[program(head, real), ...rest].join(" ") + redir];
   if (!head.dyn && !head.q) lines.push(...slashCut(head.v, rest, redir));
-  const runtime = runtimeLine(words, redir);
+  const runtime = runtimeLine(words, redir, real);
   if (runtime !== null) lines.push(runtime);
   return lines;
 }
 function isForF(w) {
   return /^\/f/.test(lower(w) ?? "");
 }
-function readsCommandSet(words) {
-  return words.some(isForF) && words.some((w) => !w.dyn && /^\(['`]/.test(w.v));
-}
-function commandLines2(words, redirs) {
+function commandLines2(words, redirs, real) {
   const w = normalizeHead2(words);
   const redir = redirText2(redirs);
   if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] };
   const name = lower(w[0]);
-  if (name === null || !RUNNERS2.has(name)) return { lines: plainLines2(w, redir, true) };
+  if (name === null || !RUNNERS2.has(name)) return { lines: plainLines2(w, redir, true, real) };
   const rest = w.slice(1).flatMap(splitDelims2);
-  if ((name === "for" || rest.some((x) => lower(x) === "for")) && readsCommandSet(w)) return { deny: DENY_CMD_FOR_F };
   if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG };
   const conditional = name !== "call" && name !== "do" ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ""));
   const startFolder = (name === "start" || rest.some((x) => lower(x) === "start")) && rest.some((x) => /^\/d/.test(lower(x) ?? ""));
@@ -1265,7 +1281,7 @@ function commandLines2(words, redirs) {
   const lines = /* @__PURE__ */ new Set();
   for (let k = 0; k < rest.length; k++) {
     if (rest[k].dyn && !starts.has(k)) continue;
-    for (const l of plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call")) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
+    for (const l of plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call", real)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
   }
   return { lines: [...lines] };
 }
@@ -1304,19 +1320,20 @@ function firstCommand(name, rest) {
   return out;
 }
 function forReadsCommand(commands, k) {
-  const head = normalizeHead2(commands[k].words);
-  if (lower(head[0]) !== "for" || !head.some(isForF)) return false;
+  const head = normalizeHead2(commands[k].words).flatMap(splitDelims2);
+  const name = lower(head[0]);
+  if (name === null || !RUNNERS2.has(name) || !head.some((x) => lower(x) === "for") || !head.some(isForF)) return false;
   const set = commands[k + 1];
   if (set === void 0 || set.openedBy !== "(") return false;
-  const first = set.words[0];
+  const first = set.words.flatMap(splitDelims2)[0];
   return first !== void 0 && !first.dyn && /^['`]/.test(first.v);
 }
-function translate2(commands) {
+function translate2(commands, real) {
   const lines = [];
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k];
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F };
-    const r = commandLines2(c.words, c.redirs);
+    const r = commandLines2(c.words, c.redirs, real);
     if ("deny" in r) return r;
     if (r.lines.length === 0) continue;
     if (c.piped) {
@@ -2013,6 +2030,7 @@ var START_PROCESS_PARAMS = /* @__PURE__ */ new Map([
   ["confirm", "switch"]
 ]);
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "xargs", "builtin"]);
+var TEXT_PROGRAMS = /* @__PURE__ */ new Set(["echo", "printf", "write-output", "write-host"]);
 var RUNNERS3 = /* @__PURE__ */ new Set([...WRAPPERS, "timeout", "busybox", "stdbuf", "ionice", "chrt", "taskset"]);
 var POWERSHELL_INVOKE = /* @__PURE__ */ new Set(["&", "."]);
 function isRunnerName(name, dialect) {
@@ -2788,12 +2806,12 @@ function splitCommands(tokens, firstPiped = false) {
   }
   return commands.filter((c) => c.tokens.length > 0);
 }
-function programPositions(values, program, dialect) {
+function programPositions(values, program2, dialect) {
   const at = [];
   const xargs = [];
-  if (program === -1) return { at, xargs };
+  if (program2 === -1) return { at, xargs };
   let viaXargs = false;
-  let k = program;
+  let k = program2;
   while (k < values.length) {
     const name = programName(values[k]);
     at[k] = true;
@@ -3290,7 +3308,7 @@ function readerVerdict(name, args, dialect, piped, viaXargs) {
     if (named !== -1) return values[named + 1] === "-" ? denyReader(name) : ALLOW;
     return values.some((v) => !v.startsWith("-")) && !values.includes("-") ? ALLOW : denyReader(name);
   }
-  if (name === "cmd") return piped && !values.some((v) => /^\/[ckCK]$/.test(v)) ? denyReader(name) : ALLOW;
+  if (name === "cmd") return piped && (!values.some((v) => /^\/[ckCK]$/.test(v)) || cmdCommandText(values).bodiesAreCommands) ? denyReader(name) : ALLOW;
   if (dialect === "powershell" && (name === "iex" || name === "invoke-expression")) return piped && values.length === 0 ? denyReader(name) : ALLOW;
   if (INTERPRETER_FLAGS.has(name)) {
     const flag = INTERPRETER_FLAGS.get(name);
@@ -3371,7 +3389,7 @@ function startProcessParam(word) {
 }
 function judgeStartProcess(after, ctx) {
   if (ctx.depth > MAX_DEPTH) return deny2("the command nests shells or substitutions too deeply to be read; write it out plainly");
-  let program = null;
+  let program2 = null;
   const args = [];
   let inArguments = false;
   for (let k = 0; k < after.length; k++) {
@@ -3386,7 +3404,7 @@ function judgeStartProcess(after, ctx) {
       if (p.kind === "switch") continue;
       const value = p.attached !== null ? { value: p.attached, expansion: false } : after[++k];
       if (value === void 0) continue;
-      if (p.kind === "program") program = value;
+      if (p.kind === "program") program2 = value;
       else if (p.kind === "arguments") {
         args.push(value);
         inArguments = true;
@@ -3394,15 +3412,15 @@ function judgeStartProcess(after, ctx) {
       continue;
     }
     inArguments = false;
-    if (program !== null) args.push(w);
-    else program = w;
+    if (program2 !== null) args.push(w);
+    else program2 = w;
   }
-  if (program === null) return ALLOW;
+  if (program2 === null) return ALLOW;
   const toToken = (x) => ({ kind: "word", value: x.value, expansion: x.expansion, ...x.spliced ? { spliced: true } : {} });
-  const v = judgeCommandWords([program, ...splitJoined(args)].map(toToken), "powershell", ctx);
+  const v = judgeCommandWords([program2, ...splitJoined(args)].map(toToken), "powershell", ctx);
   if (isDeny(v)) return v;
   const windows = args.flatMap((w) => !w.expansion && /\s/.test(w.value) ? splitWindowsCommandLine(w.value).map((value) => ({ value, expansion: false })) : [w]);
-  return judgeCommandWords([program, ...windows].map(toToken), "powershell", ctx);
+  return judgeCommandWords([program2, ...windows].map(toToken), "powershell", ctx);
 }
 function bodiesOf(command) {
   return command.filter((t) => t.kind === "body").map((t) => t.text);
@@ -3448,17 +3466,17 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
   const bodies = bodiesOf(command);
   const values = words.map((x) => x.value);
   const dynamic = words.map(isDynamicWord);
-  const program = words.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x.value) && !SHELL_KEYWORDS.has(x.value));
+  const program2 = words.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x.value) && !SHELL_KEYWORDS.has(x.value));
   const runsHere = [];
-  let chain = program !== -1;
+  let chain = program2 !== -1;
   for (let k = 0; k < words.length; k++) {
-    runsHere.push(chain && k >= program);
-    if (k < program) continue;
+    runsHere.push(chain && k >= program2);
+    if (k < program2) continue;
     const x = values[k];
     if (programName(x) === "command" && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? "")) chain = false;
-    else if (!WRAPPERS.has(programName(x)) && !(k > program && x.startsWith("-"))) chain = false;
+    else if (!WRAPPERS.has(programName(x)) && !(k > program2 && x.startsWith("-"))) chain = false;
   }
-  const runner = programPositions(values, program, dialect);
+  const runner = programPositions(values, program2, dialect);
   recordPackageWrites(command, values, bodies, runner.at, ctx);
   for (let i = 0; i < words.length; i++) {
     if (ctx.now() > ctx.workDeadline) return denySlow();
@@ -3509,7 +3527,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx);
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
-    else if (name === "cmd" || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runs, runs ? "switch" : "uncertain");
+    else if (name === "cmd" || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, i > program2 && TEXT_PROGRAMS.has(programName(values[program2])) ? null : "switch");
     else if (name === "wsl") v = judgeWslRunner(rest(), ctx);
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
     else if (name === "ssh") v = judgeSshRunner(rest(), ctx);
@@ -3534,7 +3552,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     }
     if (isDeny(v)) return v;
     if (name !== "cmd" && !isComSpecWord(w) && reachesCmd(w, rest(), runs)) {
-      const cmd = judgeCmdRunner(rest(), bodies, ctx, true, "uncertain");
+      const cmd = judgeCmdRunner(rest(), bodies, ctx, "uncertain");
       if (isDeny(cmd)) return cmd;
     }
   }
@@ -4246,17 +4264,18 @@ function judgePowerShellRunner(args, dynamic, bodies, ctx, bareIsCommand) {
   }
   return ALLOW;
 }
-function judgeCmdRunner(args, bodies, ctx, runs, afterSwitch) {
+function judgeCmdRunner(args, bodies, ctx, source) {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a));
   if (at !== -1) {
     const v = judgeText(args.slice(at + 1).join(" "), "bash", ctx);
     if (isDeny(v)) return v;
   }
+  if (source === null) return ALLOW;
   const found = cmdCommandText(args);
-  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source: afterSwitch }));
-  if (runs && found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text) => ({ text, source: afterSwitch })));
-  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text) => ({ text, source: "uncertain" })));
-  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, source: afterSwitch === "switch" ? "stdin" : afterSwitch })));
+  const texts = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source }));
+  if (found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text) => ({ text, source })));
+  if (found.plain !== null) texts.push(...cmdLines(found.plain).map((text) => ({ text, source: "uncertain" })));
+  if (found.bodiesAreCommands) texts.push(...bodies.map((text) => ({ text, source: source === "switch" ? "stdin" : source })));
   return judgeCmdTexts(texts, ctx);
 }
 var CMD_VALUE = /\$RSCT_CMD_VALUE/g;
