@@ -2153,7 +2153,8 @@ var GIT_BUILTINS = new Set(
 var POSIX_SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "yash", "posh"]);
 var POWERSHELLS = /* @__PURE__ */ new Set(["powershell", "pwsh", "powershell_ise"]);
 var DISTRO_LAUNCHERS = /^(ubuntu[\d.]*|debian|kali|kali-linux|opensuse[\w.-]*|sles[\w.-]*|fedora[\w.-]*|alpine|oraclelinux[\w.-]*|almalinux[\w.-]*)$/;
-var WSL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id"]);
+var WSL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id", "--parent-console"]);
+var WSL_GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
 var SSH_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B"]);
 var NODE_CODE_FLAG = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s };
 var PYTHON_CODE_FLAG = {
@@ -3805,8 +3806,10 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false) {
         v = planted !== null ? deny2(`\`gh repo\` passes '${planted}' to git clone, which can plant hooks or configuration that git then runs inside RSCT's approved git calls; that is the developer's own command, in their own terminal`) : judgePlantingNames("clone", ctx.units);
       }
     } else if (name === "scalar" && rest().includes("clone")) v = judgePlantingNames("clone", ctx.units);
-    else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx);
-    else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
+    else if (POSIX_SHELLS.has(name)) {
+      v = judgeShellRunner(rest(), bodies, ctx);
+      if (!isDeny(v) && dialect === "powershell" && name === "bash" && values[i + 1] === "~") v = judgeShellRunner(rest().slice(1), bodies, remoteCtx(ctx));
+    } else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
     else if (name === "cmd" || isComSpecWord(w)) {
       const source = runs ? "switch" : cmdWordSource(w, values, program2, i, dialect);
@@ -4669,10 +4672,20 @@ function remoteCtx(ctx) {
   return { ...ctx, folder: { start: void 0, current: void 0, stack: [] } };
 }
 function judgeWslRunner(args, ctx) {
+  const today = wslReading(args, ctx, false);
+  if (isDeny(today) || !args.some((a) => a === "~" || WSL_GUID.test(a))) return today;
+  return wslReading(args, ctx, true);
+}
+function wslReading(args, ctx, homeAndGuid) {
   let j = 0;
   let cwdChanged = false;
   while (j < args.length) {
     const a = args[j];
+    if (homeAndGuid && (a === "~" || WSL_GUID.test(a))) {
+      if (a === "~") cwdChanged = true;
+      j++;
+      continue;
+    }
     const inner = cwdChanged ? remoteCtx(ctx) : ctx;
     if (a === "-e" || a === "--exec") return judgeText(joinWords(args.slice(j + 1)), "bash", inner);
     if (a === "--") return judgeText(args.slice(j + 1).join(" "), "bash", inner);
