@@ -920,7 +920,8 @@ function cmdLines(words) {
 }
 function cmdReadings(text, source, expired = () => false) {
   const out = readingsOf(text, source, expired);
-  return text.includes("\r") ? [...out, ...readingsOf(text.replace(/\r/g, ""), source, expired)] : out;
+  if (!text.includes("\r") || out.some((r) => "deny" in r)) return out;
+  return [...out, ...readingsOf(text.replace(/\r/g, ""), source, expired)];
 }
 function readingsOf(text, source, expired) {
   if (source === "switch") return strictReadings(text, "switch");
@@ -942,7 +943,7 @@ function imitationReadings(text, expired) {
       if (seen.has(key)) continue;
       seen.add(key);
       if ("deny" in r) out.push({ deny: r.deny });
-      else if (r.lines.length > 0) out.push({ bash: r.lines.join("\n") });
+      else if (r.lines.length > 0) out.push({ bash: key });
     }
   }
   return out;
@@ -1365,16 +1366,22 @@ function forReadsCommand(commands, k) {
   return first !== void 0 && !first.dyn && /^['`]/.test(first.v);
 }
 function opensBlock(before, closedBlock) {
-  if (before.words.length === 0) return before.openedBy !== ")" || closedBlock;
-  const head = normalizeHead2(before.words);
+  let n = before.words.length;
+  while (n > 0 && /^[@,;=]+$/.test(before.words[n - 1].raw)) n--;
+  return opensAfter(before.words, before.openedBy, closedBlock) || n < before.words.length && opensAfter(before.words.slice(0, n), before.openedBy, closedBlock);
+}
+function opensAfter(words, openedBy, closedBlock) {
+  if (words.length === 0) return openedBy !== ")" || closedBlock;
+  const head = normalizeHead2(words);
   const name = lower(head[0]);
-  if (name === null || !BLOCK_OPENERS.has(name) || name !== "if" && before.openedBy !== ")") return false;
+  if (name === null || !BLOCK_OPENERS.has(name) || name !== "if" && openedBy !== ")") return false;
   const rest = head.slice(1).flatMap(splitDelims2);
   return valueStarts(name, rest).has(rest.length);
 }
 function translate2(commands, real) {
   const lines = [];
   const blocks = [];
+  let open = 0;
   let before = 0;
   let closedBlock = true;
   let opens = null;
@@ -1386,8 +1393,13 @@ function translate2(commands, real) {
     if (c.openedBy === "(") {
       if (opens === null) opens = opensBlock(commands[before], closedBlock);
       block = opens;
+      if (block) open++;
       blocks.push(block);
-    } else if (c.openedBy === ")") closed = blocks.pop() ?? false;
+    } else if (c.openedBy === ")") {
+      const popped = blocks.pop() ?? false;
+      if (popped) open--;
+      closed = popped || open > 0;
+    }
     const r = commandLines2(c.words, c.redirs, real || block);
     if (c.words.length > 0 || c.openedBy !== "(") {
       before = k;
@@ -4381,7 +4393,7 @@ function cmdWordSource(w, values, program2, i, dialect) {
   }
   while (first !== -1 && (programName(values[first] ?? "") === "command" || programName(values[first] ?? "") === "builtin")) first++;
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ""))) return null;
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, program2, i, dialect)) return null;
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, first, i, dialect)) return null;
   return "switch";
 }
 var launchedMemo = /* @__PURE__ */ new WeakMap();
@@ -4410,7 +4422,7 @@ function launchedPositions(values, program2, dialect) {
           if (START_VALUE_SWITCHES.has(x.toLowerCase())) j++;
           continue;
         }
-        found++;
+        if (!x.startsWith("/")) found++;
         if (!seen.has(j)) {
           seen.add(j);
           roots.push(j);
