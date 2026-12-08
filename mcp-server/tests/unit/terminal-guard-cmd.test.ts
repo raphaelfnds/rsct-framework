@@ -208,6 +208,11 @@ describe('terminal guard — Laravel test runs through cmd', () => {
 
   it('follows cd /d into the project it names (reddens if /d is no longer skipped)', () => {
     expect(judge(`cmd /c "cd /d ${REAL_DB} && vendor/bin/phpunit"`, PS, THROWAWAY).verdict).toBe('deny')
+    const parent = dir({ 'composer.json': LARAVEL_COMPOSER, artisan: '', 'phpunit.xml': PHPUNIT('    <env name="DB_CONNECTION" value="mysql"/>'), 'sub/app/composer.json': LARAVEL_COMPOSER, 'sub/app/artisan': '', 'sub/app/phpunit.xml': PHPUNIT('    <env name="DB_CONNECTION" value="sqlite" force="true"/>\n    <env name="DB_DATABASE" value=":memory:" force="true"/>'), 'sub/app/vendor/bin/phpunit': '' })
+    expect(judge(r`cmd /c "cd /d sub\app && vendor/bin/phpunit"`, PS, parent).verdict).toBe('allow')
+  })
+
+  it.runIf(process.platform === 'win32')('on Windows, follows cd /d into a throwaway project named by its full path and allows the test run', () => {
     expect(judge(`cmd /c "cd /d ${THROWAWAY} && vendor/bin/phpunit"`, PS, REAL_DB).verdict).toBe('allow')
   })
 
@@ -248,6 +253,28 @@ describe('terminal guard — Laravel test runs through cmd', () => {
   it.skipIf(process.platform === 'win32')('on Linux and macOS, loses the folder at pushd to a drive in text whose shell is not known (reddens if the imitation follows it)', () => {
     const v = judge(r`cmd pushd C:\proj '&' php artisan test`, PS, THROWAWAY)
     expect(v.verdict === 'deny' && v.reason).toMatch(/lost track of the folder/)
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    [PS, `cmd /c "cd /d ${THROWAWAY} && vendor/bin/phpunit"`],
+    [PS, `cmd /c "cd ${THROWAWAY} & php artisan test"`],
+    [PS, `cmd /c "pushd ${THROWAWAY} & php artisan test"`],
+    [BASH, `cmd <<< "cd ${THROWAWAY} & php artisan test"`],
+    [BASH, `ssh h "cd ${THROWAWAY} & php artisan test"`],
+    [BASH, `ssh h "pushd ${THROWAWAY} & php artisan test"`],
+  ] as Array<[ShellDialect, string]>)('[%s] on Linux and macOS, also reads a cmd folder rooted at / as a folder it does not know: %s (reddens if such a guard only follows it on its own disk)', (dialect, command) => {
+    const v = judge(command, dialect, REAL_DB)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/lost track of the folder/)
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    (bad: string) => `cmd.exe /c "cd /d ${bad} & npm run x"`,
+    (bad: string) => `cmd /c "pushd ${bad} & npm run x"`,
+    (bad: string) => `ssh win "cd /d ${bad} & npm run x"`,
+  ])('on Linux and macOS, still follows a cmd folder rooted at / on its own disk: %s (reddens if the reading of the guard\'s own disk is dropped)', (form) => {
+    const bad = dir({ 'package.json': JSON.stringify({ name: 'bad', scripts: { x: 'git push' } }) })
+    const v = judge(form(bad), BASH, PLAIN)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/package\.json script 'x'/)
   })
 })
 

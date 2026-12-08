@@ -71,7 +71,7 @@ function judgeRow(row: CmdRow): TerminalVerdict {
 
 function title(row: CmdRow): string {
   const [group, mutation, dialect, cwd, command, , , before, expected] = row
-  const outcome = expected === 'allow' ? 'allowed' : before === 'deny' ? 'still refused' : 'refused'
+  const outcome = expected === 'allow' ? 'allowed' : expected === 'allow on Windows' ? 'allowed on Windows and refused elsewhere' : before === 'deny' ? 'still refused' : 'refused'
   const how = expected === 'deny' ? ', the reason depends on the OS' : ''
   const reddens = mutation === '' ? 'pinned: no single mutation reddens it' : `reddens if ${mutation}`
   return `${group} [${dialect}, ${cwd}] ${JSON.stringify(command)} is ${outcome}${how} (${reddens})`
@@ -83,13 +83,13 @@ describe('terminal guard — cmd reading rows', () => {
   it.each(CASES)('$name', ({ row }) => {
     const v = judgeRow(row)
     const expected = row[8]
-    if (expected === 'allow') {
+    if (expected === 'allow' || (expected === 'allow on Windows' && process.platform === 'win32')) {
       expect(v).toEqual({ verdict: 'allow' })
       return
     }
     expect(v.verdict).toBe('deny')
     const reason = v.verdict === 'deny' ? normalize(v.reason) : ''
     expect(reason).not.toContain('$RSCT_CMD_VALUE')
-    if (expected !== 'deny') expect(reason).toBe(expected)
+    if (expected !== 'deny' && expected !== 'allow on Windows') expect(reason).toBe(expected)
   })
 })

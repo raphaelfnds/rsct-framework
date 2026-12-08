@@ -1,6 +1,7 @@
 import type { CmdReading } from './cmd-reading.js'
 
 export type StrictQuote = 'switch' | 'none' | 'both'
+export type RootedFolders = { unknown: boolean; seen: boolean }
 
 const VALUE = '$RSCT_CMD_VALUE'
 const FOLDER_UNKNOWN = `cd -- ${VALUE}`
@@ -200,13 +201,13 @@ function redirText(c: Cmd): string {
     .join('')
 }
 
-function folderLine(name: string, args: W[]): string[] {
+function folderLine(name: string, args: W[], rooted: RootedFolders): string[] {
   if (name === 'popd') return ['popd']
   if (name === 'pushd') {
     if (args.length === 0) return []
     const host = hostFolder(args[0]!.v)
     if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0]!.v) || /^(\\\\|\/\/)/.test(args[0]!.v) || host === null) return [FOLDER_UNKNOWN]
-    return [`pushd -- ${q(host)}`]
+    return [rootedLine(`pushd -- ${q(host)}`, args[0]!.v, rooted)]
   }
   const targets = args.filter((w) => !/^\/d$/i.test(w.v))
   const withD = targets.length !== args.length
@@ -216,7 +217,13 @@ function folderLine(name: string, args: W[]): string[] {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
   const host = hostFolder(t)
-  return host === null ? [FOLDER_UNKNOWN] : [`cd -- ${q(host)}`]
+  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, t, rooted)]
+}
+
+export function rootedLine(line: string, target: string, rooted: RootedFolders, platform: string = process.platform): string {
+  if (platform === 'win32' || !target.startsWith('/')) return line
+  rooted.seen = true
+  return rooted.unknown ? FOLDER_UNKNOWN : line
 }
 
 export function hostFolder(target: string, platform: string = process.platform): string | null {
@@ -233,16 +240,16 @@ export function slashCut(program: string, rest: string[], redir: string): string
   return [[q(before), ...rest].join(' ') + redir, [q(before), q(program.slice(slash)), ...rest].join(' ') + redir]
 }
 
-function plainLines(words: W[], redir: string, folderKnown: boolean): string[] {
+function plainLines(words: W[], redir: string, folderKnown: boolean, rooted: RootedFolders): string[] {
   if (words.length === 0) return []
   const head = words[0]!
-  if (FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1))
+  if (FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1), rooted)
   if (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v)) return [FOLDER_UNKNOWN]
   const rest = words.slice(1).map((w) => q(w.v))
   return [[q(head.v), ...rest].join(' ') + redir, ...(head.q ? [] : slashCut(head.v, rest, redir))]
 }
 
-function commandLines(c: Cmd): string[] | string {
+function commandLines(c: Cmd, rooted: RootedFolders): string[] | string {
   const words = normalizeHead(c.words)
   const redir = redirText(c)
   if (words.length === 0) return c.redirs.some((r) => r.target !== null) ? [`':'${redir}`] : []
@@ -250,7 +257,7 @@ function commandLines(c: Cmd): string[] | string {
   if (GLUED.test(head.raw)) return 'a cmd builtin glued to a symbol'
   const name = head.q ? null : head.v.toLowerCase()
   if (name === 'for') return '`for`'
-  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true)
+  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true, rooted)
   const rest = words.slice(1).flatMap(splitDelims)
   if (rest.length > MAX_BUILTIN_WORDS) return `an \`if\`, \`else\`, \`call\`, \`start\` or \`do\` line longer than ${MAX_BUILTIN_WORDS} words`
   if (rest.some((w) => !w.q && /^for$/i.test(w.v))) return '`for`'
@@ -259,15 +266,15 @@ function commandLines(c: Cmd): string[] | string {
   const startFolder = started && rest.some((w) => /^\/d/i.test(w.v))
   const lines = new Set<string>()
   for (let k = 0; k < rest.length; k++) {
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call')) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
+    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
   }
   return [...lines]
 }
 
-function translate(text: string, loose: boolean, split: boolean): string[] | string {
+function translate(text: string, loose: boolean, split: boolean, rooted: RootedFolders): string[] | string {
   const lines: string[] = []
   for (const c of commandsOf(tokenize(text, loose, split))) {
-    const r = commandLines(c)
+    const r = commandLines(c, rooted)
     if (typeof r === 'string') return r
     if (r.length === 0) continue
     if (c.piped) {
@@ -302,15 +309,20 @@ export function strictReadings(text: string, quote: StrictQuote): CmdReading[] {
     if (qc !== null) return [deny(qc)]
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]]
     for (const [loose, split] of modes) {
-      const r = translate(v, loose, split)
+      const rooted = { unknown: false, seen: false }
+      const r = translate(v, loose, split, rooted)
       if (typeof r === 'string') {
         if (loose || split) continue
         return [deny(r)]
       }
-      const key = r.join('\n')
-      if (r.length === 0 || seen.has(key)) continue
-      seen.add(key)
-      out.push({ bash: key })
+      const results = rooted.seen ? [r, translate(v, loose, split, { unknown: true, seen: false })] : [r]
+      for (const x of results) {
+        if (typeof x === 'string') continue
+        const key = x.join('\n')
+        if (x.length === 0 || seen.has(key)) continue
+        seen.add(key)
+        out.push({ bash: key })
+      }
     }
   }
   return out

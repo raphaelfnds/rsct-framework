@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, slashCut, strictConstruct, strictReadings, type StrictQuote } from '../../src/lib/cmd-strict.js'
+import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, rootedLine, slashCut, strictConstruct, strictReadings, type StrictQuote } from '../../src/lib/cmd-strict.js'
 
 const r = String.raw
 const bashOf = (text: string, quote: StrictQuote = 'none'): string[] => strictReadings(text, quote).flatMap((x) => ('bash' in x ? [x.bash] : []))
@@ -165,6 +165,13 @@ describe('strictReadings — folder changes', () => {
     expect(anyHas(text, UNKNOWN)).toBe(true)
   })
 
+  it.each([
+    ['cd //s/h & x', 'a network path written with slashes is followed'],
+    [r`cd /dC:\w & x`, 'a target starting with /d is followed'],
+  ])('reads %s only as a folder it does not know, on every OS (reddens if %s)', (text) => {
+    expect(bashOf(text)).toEqual([`${UNKNOWN}\n'x'`])
+  })
+
   it('runs a command started with start /d in a folder it does not know (reddens if the strict reading drops the folder of start /d)', () => {
     expect(anyHas(r`start /d C:\w x`, `( ${UNKNOWN} && 'x' )`)).toBe(true)
   })
@@ -184,5 +191,41 @@ describe('hostFolder — a cmd folder on the machine that runs the guard', () =>
     expect(hostFolder(r`sub\w`, 'linux')).toBe('sub/w')
     expect(hostFolder(r`..\real`, 'darwin')).toBe('../real')
     expect(hostFolder('/tmp/x', 'linux')).toBe('/tmp/x')
+  })
+})
+
+describe('rootedLine — a cmd folder rooted at / on a guard outside Windows', () => {
+  it('keeps the folder line on Windows, where cmd and the guard read / against the same drive', () => {
+    const rooted = { unknown: true, seen: false }
+    expect(rootedLine("cd -- '/w'", '/w', rooted, 'win32')).toBe("cd -- '/w'")
+    expect(rooted.seen).toBe(false)
+  })
+
+  it('marks the folder and gives the line of the guard\'s own disk in the first reading (reddens if that reading is dropped)', () => {
+    const rooted = { unknown: false, seen: false }
+    expect(rootedLine("cd -- '/w'", '/w', rooted, 'linux')).toBe("cd -- '/w'")
+    expect(rooted.seen).toBe(true)
+  })
+
+  it('gives a folder it does not know in the second reading (reddens if a Linux or macOS guard only follows / on its own disk)', () => {
+    for (const platform of ['linux', 'darwin']) expect(rootedLine("pushd -- '/w'", '/w', { unknown: true, seen: false }, platform)).toBe(UNKNOWN)
+  })
+
+  it('leaves a folder that is not rooted at / alone', () => {
+    const rooted = { unknown: true, seen: false }
+    expect(rootedLine("cd -- 'sub/w'", 'sub/w', rooted, 'linux')).toBe("cd -- 'sub/w'")
+    expect(rooted.seen).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')('reads cd and pushd to a folder rooted at / both ways (reddens if either reading is dropped)', () => {
+    for (const quote of ['switch', 'none', 'both'] as StrictQuote[]) {
+      expect(bashOf('cd /w & x', quote)).toEqual(["cd -- '/w'\n'x'", `${UNKNOWN}\n'x'`])
+      expect(bashOf('cd /d /w & x', quote)).toEqual(["cd -- '/w'\n'x'", `${UNKNOWN}\n'x'`])
+      expect(bashOf('pushd /w & x', quote)).toEqual(["pushd -- '/w'\n'x'", `${UNKNOWN}\n'x'`])
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('reads a folder rooted at / one way on Windows', () => {
+    expect(bashOf('cd /w & x')).toEqual(["cd -- '/w'\n'x'"])
   })
 })

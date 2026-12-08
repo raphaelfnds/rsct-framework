@@ -1,4 +1,4 @@
-import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, slashCut, strictReadings } from './cmd-strict.js'
+import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, rootedLine, slashCut, strictReadings, type RootedFolders } from './cmd-strict.js'
 
 export type CmdReading = { bash: string } | { deny: string }
 export type CmdSource = 'switch' | 'stdin' | 'script' | 'uncertain'
@@ -104,12 +104,17 @@ function imitationReadings(text: string, expired: () => boolean): CmdReading[] {
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]]
     for (const [loose, split] of modes) {
       if (expired()) return [{ deny: DENY_SLOW }]
-      const r = translate(commandsOf(tokenize(v, loose, split)), !loose && (!split || modes.length === 2))
-      const key = 'deny' in r ? `deny:${r.deny}` : r.lines.join('\n')
-      if (seen.has(key)) continue
-      seen.add(key)
-      if ('deny' in r) out.push({ deny: r.deny })
-      else if (r.lines.length > 0) out.push({ bash: key })
+      const commands = commandsOf(tokenize(v, loose, split))
+      const real = !loose && (!split || modes.length === 2)
+      const rooted = { unknown: false, seen: false }
+      const first = translate(commands, real, rooted)
+      for (const r of rooted.seen ? [first, translate(commands, real, { unknown: true, seen: false })] : [first]) {
+        const key = 'deny' in r ? `deny:${r.deny}` : r.lines.join('\n')
+        if (seen.has(key)) continue
+        seen.add(key)
+        if ('deny' in r) out.push({ deny: r.deny })
+        else if (r.lines.length > 0) out.push({ bash: key })
+      }
     }
   }
   return out
@@ -441,7 +446,7 @@ function redirText(redirs: Redir[]): string {
     .join('')
 }
 
-function folderLine(name: string, args: CmdWord[]): string[] {
+function folderLine(name: string, args: CmdWord[], rooted: RootedFolders): string[] {
   if (name === 'popd') return ['popd']
   if (name === 'pushd') {
     if (args.length === 0) return []
@@ -449,7 +454,7 @@ function folderLine(name: string, args: CmdWord[]): string[] {
     const t = args[0]!.v
     const host = hostFolder(t)
     if (/^[a-z]:(?![\\/])/i.test(t) || /^(\\\\|\/\/)/.test(t) || host === null) return [FOLDER_UNKNOWN]
-    return [`pushd -- ${q(host)}`]
+    return [rootedLine(`pushd -- ${q(host)}`, t, rooted)]
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v))
   const withD = targets.length !== args.length
@@ -459,7 +464,7 @@ function folderLine(name: string, args: CmdWord[]): string[] {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
   const host = hostFolder(t)
-  return host === null ? [FOLDER_UNKNOWN] : [`cd -- ${q(host)}`]
+  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, t, rooted)]
 }
 
 function changesFolder(name: string): boolean {
@@ -475,10 +480,10 @@ function runtimeLine(words: CmdWord[], redir: string, real: boolean): string | n
   return [head.dyn ? program(head, real) : q(name), ...args.map((a) => (a.includes(UNREADABLE) ? VALUE : q(a)))].join(' ') + redir
 }
 
-function plainLines(words: CmdWord[], redir: string, folderKnown: boolean, real: boolean): string[] {
+function plainLines(words: CmdWord[], redir: string, folderKnown: boolean, real: boolean, rooted: RootedFolders): string[] {
   if (words.length === 0) return []
   const head = words[0]!
-  if (!head.dyn && FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1))
+  if (!head.dyn && FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1), rooted)
   if (!head.dyn && (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN]
   const rest = words.slice(1).map(quote)
   const lines = [[program(head, real), ...rest].join(' ') + redir]
@@ -492,12 +497,12 @@ function isForF(w: CmdWord): boolean {
   return /^\/f/.test(lower(w) ?? '')
 }
 
-function commandLines(words: CmdWord[], redirs: Redir[], real: boolean): Lines {
+function commandLines(words: CmdWord[], redirs: Redir[], real: boolean, rooted: RootedFolders): Lines {
   const w = normalizeHead(words)
   const redir = redirText(redirs)
   if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] }
   const name = lower(w[0])
-  if (name === null || !RUNNERS.has(name)) return { lines: plainLines(w, redir, true, real) }
+  if (name === null || !RUNNERS.has(name)) return { lines: plainLines(w, redir, true, real, rooted) }
   const rest = w.slice(1).flatMap(splitDelims)
   if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG }
   const conditional = name !== 'call' && name !== 'do' ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ''))
@@ -507,7 +512,7 @@ function commandLines(words: CmdWord[], redirs: Redir[], real: boolean): Lines {
   const lines = new Set<string>()
   for (let k = 0; k < rest.length; k++) {
     if (rest[k]!.dyn && !starts.has(k)) continue
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', real)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
+    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', real, rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
   }
   return { lines: [...lines] }
 }
@@ -573,7 +578,7 @@ function opensAfter(words: CmdWord[], openedBy: CmdCommand['openedBy'], closedBl
   return valueStarts(name, rest).has(rest.length)
 }
 
-function translate(commands: CmdCommand[], real: boolean): Lines {
+function translate(commands: CmdCommand[], real: boolean, rooted: RootedFolders): Lines {
   const lines: string[] = []
   const blocks: boolean[] = []
   let open = 0
@@ -595,7 +600,7 @@ function translate(commands: CmdCommand[], real: boolean): Lines {
       if (popped) open--
       closed = popped || open > 0
     }
-    const r = commandLines(c.words, c.redirs, real || block)
+    const r = commandLines(c.words, c.redirs, real || block, rooted)
     if (c.words.length > 0 || c.openedBy !== '(') {
       before = k
       closedBlock = closed
