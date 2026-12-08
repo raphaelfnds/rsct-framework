@@ -1340,13 +1340,16 @@ backslash is literal, `&`, `|` and parentheses separate commands, `call`,
 `start` and `if` run the command after them, `cd /d` changes the folder, and a
 construct the guard does not model is refused (`^`, two or more `%` or `!`,
 `\"`, an unpaired quote, `""` inside a word, a builtin glued to a symbol,
-`for`). A `cmd` word that `echo`, `printf`, `Write-Output` or `Write-Host` only
-prints is not read this way. Text whose shell is not known — the remote text of
+`for`). Where the guard does not see it run, a `cmd` word that a program which
+only prints or searches text receives (`echo`, `grep`, `Write-Output` and the
+others the guard lists) is not read this way, nor is a `cmd` written as a
+relative path (`./cmd`). Text whose shell is not known — the remote text of
 `ssh`, the words of `cmd` without a switch, and a switch after a program the
 guard cannot read (`$X /c …`, next to that program's own reading) — is read
 imitating cmd: `^` escapes, `%VAR%` and `!VAR!` are values the guard cannot
 read, `for … do` runs its command, and a `for /f` that runs a command is
-refused. Text piped into `cmd /k` is refused. On Linux and macOS a cmd folder
+refused. Text piped into `cmd /k` is refused, also behind `winpty`, `start`,
+PowerShell's `&` or `ComSpec`. On Linux and macOS a cmd folder
 on a drive or rooted at a backslash counts as unknown. Package scripts and
 `ssh` text are also read as PowerShell, and a `Start-Process` argument string
 is also split by Windows rules. The bash reading above still runs first; a

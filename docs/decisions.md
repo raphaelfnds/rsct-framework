@@ -3481,10 +3481,15 @@ they describe are unchanged and still run first.
    the remote text of `ssh`; and Start-Process, whose argument string is also split by Windows
    command-line rules (a backslash is literal unless it comes before `"`). Every `cmd` word is read
    as a `cmd` that runs — also after `$r =`, `winpty`, `start` or `find -exec`, where the guard does
-   not see it run — except one that `echo`, `printf`, `Write-Output` or `Write-Host` only prints,
-   which keeps only the 2.27.0 reading. Text piped into `cmd /k` is refused like text piped into
-   `cmd` without a switch (ADR-036's reader rule): cmd runs it as commands. Package scripts and
-   `ssh` text are also read as PowerShell.
+   not see it run — except, where the guard does not see it run, a `cmd` word given as an argument
+   to a program on the guard's list of programs that only print or search text (`echo`, `printf`,
+   `grep`, `rg`, `cat`, `Write-Output`, `Select-String` and the others of ADR-036), also after a
+   PowerShell assignment (`$x = Write-Output cmd …`) or after `command` or `builtin`, and a `cmd`
+   written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd); those
+   keep only the 2.27.0 reading. Text piped into a `cmd` that reads commands from it — without a
+   switch, or with `/k` as its first switch — is refused like text piped into `cmd` in ADR-036's
+   reader rule, also when that `cmd` follows `winpty`, `start` (with any title or switches) or
+   PowerShell's `&`, alone or with wrappers such as `env`, and when it is reached through ComSpec. Package scripts and `ssh` text are also read as PowerShell.
 3. Text that is certainly cmd gets the strict reading (`mcp-server/src/lib/cmd-strict.ts`): text
    after a switch of a `cmd` word, with cmd's `/c` quote rule; here-document and here-string lines
    fed to it, as written; package scripts and `npx -c` code both ways (how the manager wrapped them
@@ -3505,11 +3510,13 @@ they describe are unchanged and still run first.
    own split of a command that holds quotes; both quote readings. A cmd variable starts a command
    only where cmd starts one — after `call`, `do` or `else`, after an `if` condition, at `start`'s
    program, after `for … do` — and only in the reading that follows cmd's own quote and parenthesis
-   rules; in the two extra readings of decision 5 it is read as a quoted value. It **refuses** a
+   rules; in the two extra readings of decision 5 it is read as a quoted value, except in a block
+   that `(` opens after an `if` condition, `do` or `else`, where it starts a command in every reading
+   (the `(` after `for … in` opens the item list, not a block). It **refuses** a
    `for /f` whose set holds a command, also behind another builtin, with a space, `,`, `;` or `=`
    before the set, and with options glued to the switch (`/f"delims="`); a line longer than 64 words
-   after `if`, `else`, `call`, `start`, `do` or `for`; text that needs more than 32 caret passes;
-   and text with more than 128 variants once its quote, `for`, caret, `%` and `!` readings are
+   after `if`, `else`, `call`, `start`, `do` or `for`; text with more than four `for` headers; text
+   that needs more than 32 caret passes; and text with more than 128 variants once its quote, `for`, caret, `%` and `!` readings are
    combined (each variant is then split in up to three ways, decision 5).
 5. Both readers: operators by cmd's quote state, plus a reading where quotes do not protect them and
    one that splits at every parenthesis (in the strict reading, a construct only those two readings
@@ -3536,12 +3543,17 @@ read). New refusals: in text that is certainly cmd, every construct of decision 
 `cmd /c echo %PATH%`, `cmd /c if %ERRORLEVEL%==0 echo ok`, `cmd /c "echo a ^& b"` and the package
 scripts `echo %npm_package_version%`, `mocha --grep "^unit"`, `date +%Y%m%d` and
 `echo 'Done!' && echo 'Ready!'`, on every OS; in other text, a `for /f` that runs a command,
-`for %s in (lint test) do npm run %s` (bash's equivalent was already refused), a long builtin line
-and text with too many variants or caret passes; a command whose program holds a cmd variable
+`for %s in (lint test) do npm run %s` (bash's equivalent was already refused), a long builtin line,
+more than four `for` loops and text with too many variants or caret passes; a command whose program holds a cmd variable
 (`%TOOLS%\x.exe`, `C:\tools\%VER%\x.exe`), like a command run from a variable in bash — also after a
 program word the guard cannot read followed by an absolute path, since cmd takes the `/k` inside
 `/home/me/kit` as its switch (a here-document line `%HOME% is set` there is refused); text piped
-into `cmd /k`; on Linux and macOS, a Laravel test run after a cmd folder on a drive.
+into `cmd /k`, and into a `cmd` behind `winpty`, `start`, PowerShell's `&` or ComSpec without a
+switch or with `/k` (`echo x | winpty cmd`); on Linux and macOS, a Laravel test run after a cmd
+folder on a drive. A `cmd` word the guard does not see run, after a program that is not on the
+print-or-search list, is still read as a `cmd` that runs, so some such commands are refused — for
+example `git log --grep cmd --grep "git push"` (git can run a command: `git bisect run cmd /c …`)
+and a command with nine or more bare `cmd` words (`ls cmd cmd …`, which nests too deeply).
 
 **Alternatives considered**:
 - A third dialect `cmd` inside the lexer and the judge — it touches every dialect branch and risks
@@ -3573,7 +3585,8 @@ readers), `tests/unit/terminal-guard-cmd.test.ts` (forms through each launcher, 
 scripts, one hook-level PowerShell call) and `tests/unit/terminal-guard-cmd-rows.test.ts` (829 rows:
 each names the code change that turns it red, or is pinned; refusal reasons compared in full, except
 one row whose reason depends on the OS the tests run on, where only the refusal is compared), plus
-rows in `tests/unit/terminal-guard-limits.test.ts` that keep nested cmd text under the time bound.
+rows in `tests/unit/terminal-guard-limits.test.ts` that keep nested cmd text, long runs of slashes
+after `cmd` and thousands of unclosed `for` headers under the time bound.
 The guard is a hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
 
 ## Anti-decisions (tried, rejected, do not retry)
