@@ -16,19 +16,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **The terminal guard also reads `cmd` text with cmd's own rules** (ADR-050). Text that cmd
   certainly reads — after `cmd /c`, `/k` or `/r`, here-document and here-string lines fed to `cmd`,
-  package scripts and `npx -c` / `npm exec -c` code — is read strictly: backslashes, `&`, `|`, parentheses, `call`,
-  `start`, `if` and `cd /d` are read the way cmd reads them, and a construct the guard does not model
-  is refused (`^`, two or more `%` or `!`, `\"`, an unpaired quote, `""` inside a word, a builtin
-  glued to a symbol, `for`, a builtin line over 64 words). Package scripts get this reading on every
-  OS. Text whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch,
-  a `cmd /c …` that is only an argument (`echo cmd /c …`), and a switch after a program the guard
-  cannot read (`$X /c …`) — is read imitating cmd every way it may read it; there a `for /f` that
-  runs a command, a builtin line over 64 words and text with too many variants are refused. Package scripts and `ssh` text are
-  also read as PowerShell, and a `Start-Process` argument string is also split by Windows rules. A
-  command is refused if any reading refuses it; nothing refused before passes now. New refusals
-  include `cmd /c echo %PATH%` and package scripts such as `echo %npm_package_version%` or
-  `mocha --grep "^unit"`. A project gets the new guard when `/rsct-setup` refreshes
-  `.rsct/scripts/`.
+  package scripts and `npx -c` / `npm exec -c` code — is read strictly: backslashes, `&`, `|`,
+  parentheses, `call`, `start`, `if` and `cd /d` are read the way cmd reads them, and a construct
+  the guard does not model is refused (`^`, two or more `%` or `!`, `\"`, an unpaired quote, `""`
+  inside a word, a builtin glued to a symbol, `for`, a builtin line over 64 words). Every `cmd` word
+  gets this reading — also after `$r =`, `winpty`, `start` or `find -exec` — except one that `echo`,
+  `printf`, `Write-Output` or `Write-Host` only prints. Package scripts get it on every OS. Text
+  whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch, and a
+  switch after a program the guard cannot read (`$X /c …`) — is read imitating cmd every way it may
+  read it; there a `for /f` that runs a command, a builtin line over 64 words, text with too many
+  variants or caret passes, and a command whose program holds a cmd variable where cmd starts a
+  command are refused. Text piped into `cmd /k` is refused, as it is for `cmd` without a switch. On
+  Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown. Package
+  scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
+  split by Windows rules. A command is refused if any reading refuses it; nothing refused before
+  passes now. New refusals include `cmd /c echo %PATH%` and package scripts such as
+  `echo %npm_package_version%` or `mocha --grep "^unit"`. A project gets the new guard when
+  `/rsct-setup` refreshes `.rsct/scripts/`.
 
 ## [2.27.0] - 2026-11-16
 
