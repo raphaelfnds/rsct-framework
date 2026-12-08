@@ -230,11 +230,13 @@ describe('cmdReadings — folder changes in the imitation', () => {
     expect(anyHas('pushd sub & popd', "pushd -- 'sub'\npopd")).toBe(true)
   })
 
-  it.skipIf(process.platform === 'win32')('reads cd and pushd to a folder rooted at / both ways on Linux and macOS (reddens if either reading is dropped)', () => {
-    for (const text of ['cd /w & x', 'cd /d /w & x', 'pushd /w & x']) {
-      expect(bashOf(text).some((b) => /^(cd|pushd) -- '\/w'\n'x'$/.test(b))).toBe(true)
+  it.skipIf(process.platform === 'win32')('reads cd and pushd to a folder rooted at / both ways on Linux and macOS, a pushd still keeping the folder it leaves (reddens if either reading is dropped or the second one loses the folder stack)', () => {
+    for (const text of ['cd /w & x', 'cd /d /w & x']) {
+      expect(bashOf(text)).toContain("cd -- '/w'\n'x'")
       expect(bashOf(text)).toContain(`${UNKNOWN}\n'x'`)
     }
+    expect(bashOf('pushd /w & x')).toContain("pushd -- '/w'\n'x'")
+    expect(bashOf('pushd /w & x')).toContain(`pushd -- ${VALUE}\n'x'`)
   })
 
   it.runIf(process.platform === 'win32')('reads a folder rooted at / only as written on Windows', () => {

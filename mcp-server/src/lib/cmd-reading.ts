@@ -1,4 +1,4 @@
-import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, rootedLine, slashCut, strictReadings, type RootedFolders } from './cmd-strict.js'
+import { MAX_BUILTIN_WORDS, PUSHD_UNKNOWN, STRICT_PREFIX, hostFolder, quoteVariants, rootedLine, slashCut, strictReadings, type RootedFolders } from './cmd-strict.js'
 
 export type CmdReading = { bash: string } | { deny: string }
 export type CmdSource = 'switch' | 'stdin' | 'script' | 'uncertain'
@@ -454,7 +454,7 @@ function folderLine(name: string, args: CmdWord[], rooted: RootedFolders): strin
     const t = args[0]!.v
     const host = hostFolder(t)
     if (/^[a-z]:(?![\\/])/i.test(t) || /^(\\\\|\/\/)/.test(t) || host === null) return [FOLDER_UNKNOWN]
-    return [rootedLine(`pushd -- ${q(host)}`, t, rooted)]
+    return [rootedLine(`pushd -- ${q(host)}`, PUSHD_UNKNOWN, t, rooted)]
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v))
   const withD = targets.length !== args.length
@@ -464,7 +464,7 @@ function folderLine(name: string, args: CmdWord[], rooted: RootedFolders): strin
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
   const host = hostFolder(t)
-  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, t, rooted)]
+  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, FOLDER_UNKNOWN, t, rooted)]
 }
 
 function changesFolder(name: string): boolean {

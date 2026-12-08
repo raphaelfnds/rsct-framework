@@ -5,6 +5,7 @@ export type RootedFolders = { unknown: boolean; seen: boolean }
 
 const VALUE = '$RSCT_CMD_VALUE'
 const FOLDER_UNKNOWN = `cd -- ${VALUE}`
+export const PUSHD_UNKNOWN = `pushd -- ${VALUE}`
 export const MAX_BUILTIN_WORDS = 64
 export const STRICT_PREFIX = 'cmd would read this text by rules the guard does not model'
 
@@ -207,7 +208,7 @@ function folderLine(name: string, args: W[], rooted: RootedFolders): string[] {
     if (args.length === 0) return []
     const host = hostFolder(args[0]!.v)
     if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0]!.v) || /^(\\\\|\/\/)/.test(args[0]!.v) || host === null) return [FOLDER_UNKNOWN]
-    return [rootedLine(`pushd -- ${q(host)}`, args[0]!.v, rooted)]
+    return [rootedLine(`pushd -- ${q(host)}`, PUSHD_UNKNOWN, args[0]!.v, rooted)]
   }
   const targets = args.filter((w) => !/^\/d$/i.test(w.v))
   const withD = targets.length !== args.length
@@ -217,13 +218,13 @@ function folderLine(name: string, args: W[], rooted: RootedFolders): string[] {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
   const host = hostFolder(t)
-  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, t, rooted)]
+  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, FOLDER_UNKNOWN, t, rooted)]
 }
 
-export function rootedLine(line: string, target: string, rooted: RootedFolders, platform: string = process.platform): string {
+export function rootedLine(line: string, unknownLine: string, target: string, rooted: RootedFolders, platform: string = process.platform): string {
   if (platform === 'win32' || !target.startsWith('/')) return line
   rooted.seen = true
-  return rooted.unknown ? FOLDER_UNKNOWN : line
+  return rooted.unknown ? unknownLine : line
 }
 
 export function hostFolder(target: string, platform: string = process.platform): string | null {
