@@ -2165,14 +2165,25 @@ function gluedName(text: string): string | undefined {
   return (GLUED_PREFIX.exec(text) ?? GLUED_SUFFIX.exec(text))?.[0]
 }
 
-function plantingFact(units: readonly ShellUnit[]): { variable: string } | { glued: string } | null {
+type PlantingFact = { variable: string } | { glued: string } | null
+
+const plantingMemo = new WeakMap<readonly ShellUnit[], PlantingFact>()
+
+function plantingFact(units: readonly ShellUnit[]): PlantingFact {
+  const known = plantingMemo.get(units)
+  if (known !== undefined) return known
+  let fact: PlantingFact = null
   for (const unit of units) {
     const variable = plantingName(unit)
-    if (variable !== undefined) return { variable }
-    const glued = unit.dialect === 'bash' ? gluedName(unit.text) : undefined
-    if (glued !== undefined) return { glued }
+    if (variable !== undefined) fact = { variable }
+    else {
+      const glued = unit.dialect === 'bash' ? gluedName(unit.text) : undefined
+      if (glued !== undefined) fact = { glued }
+    }
+    if (fact !== null) break
   }
-  return null
+  plantingMemo.set(units, fact)
+  return fact
 }
 
 function judgePlantingNames(verb: string, units: readonly ShellUnit[]): TerminalVerdict {

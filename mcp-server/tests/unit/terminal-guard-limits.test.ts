@@ -93,6 +93,12 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     expect(r.ms).toBeLessThan(BOUND_MS / 3)
   })
 
+  it('reads many cmd texts in one command in linear time (reddens if each cmd text scans the whole command again)', () => {
+    const r = timed('cmd x ; '.repeat(7000), 'powershell')
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS / 3)
+  })
+
   it('refuses when judging runs past its time budget', () => {
     let t = 0
     const now = () => (t += 1000)

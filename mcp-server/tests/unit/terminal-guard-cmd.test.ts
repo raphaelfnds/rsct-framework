@@ -448,9 +448,17 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [`ssh winhost 'echo a & ;( %P% -c "DELETE FROM users" )'`, 'a cmd delimiter before the parenthesis hides the block'],
     [`ssh winhost 'echo a & ,( %P% -c "DELETE FROM users" )'`, 'a cmd delimiter before the parenthesis hides the block'],
     [`ssh winhost 'echo a & =( %P% -c "DELETE FROM users" )'`, 'a cmd delimiter before the parenthesis hides the block'],
-    [`ssh winhost 'for %i in (a) do , @( %P% -c "DELETE FROM users" )'`, 'only the last word made of @ , ; or = is skipped'],
+    [`ssh winhost 'for %i in (a) do , @( %P% -c "DELETE FROM users" )'`, 'an @ before the parenthesis hides the block'],
+    [`ssh winhost 'for %i in (a) do @ @( %P% -c "DELETE FROM users" )'`, 'only the last word made of @ , ; or = is skipped'],
+    [`ssh winhost 'if exist x @ @( %P% -c "DELETE FROM users" )'`, 'only the last word made of @ , ; or = is skipped'],
+    [`ssh winhost 'echo a & @ @( %P% -c "DELETE FROM users" )'`, 'only the last word made of @ , ; or = is skipped'],
     [`ssh winhost '@ if exist x ( %P% -c "DELETE FROM users" )'`, 'a lone @ word before the program is not skipped'],
     [`ssh winhost '@ %P% -c "DELETE FROM users"'`, 'a lone @ word before the program is not skipped'],
+    [`ssh winhost '@ @ %P% -c "DELETE FROM users"'`, 'only the first lone @ word before the program is skipped'],
+    [`ssh winhost '@ @ if exist x ( %P% -c "DELETE FROM users" )'`, 'only the first lone @ word before the program is skipped'],
+    [`ssh winhost ', %P% -c "DELETE FROM users"'`, 'a lone cmd delimiter before the program is not skipped'],
+    [`ssh winhost '; %P% -c "DELETE FROM users"'`, 'a lone cmd delimiter before the program is not skipped'],
+    [`ssh winhost '= %P% -c "DELETE FROM users"'`, 'a lone cmd delimiter before the program is not skipped'],
   ])('refuses a cmd variable as the program inside a block behind a text parenthesis or an @: %s (reddens if %s)', (command) => {
     const v = judge(command, BASH)
     expect(v.verdict === 'deny' && v.reason).toMatch(/a command run from an unquoted variable/)
