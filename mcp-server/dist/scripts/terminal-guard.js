@@ -750,13 +750,13 @@ function normalizeHead(words) {
 function redirText(c) {
   return c.redirs.filter((r) => r.target !== null).map((r) => ` ${r.op} ${q(r.target.v)}`).join("");
 }
-function folderLine(name, args) {
+function folderLine(name, args, rooted) {
   if (name === "popd") return ["popd"];
   if (name === "pushd") {
     if (args.length === 0) return [];
     const host2 = hostFolder(args[0].v);
     if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0].v) || /^(\\\\|\/\/)/.test(args[0].v) || host2 === null) return [FOLDER_UNKNOWN];
-    return [`pushd -- ${q(host2)}`];
+    return [rootedLine(`pushd -- ${q(host2)}`, args[0].v, rooted)];
   }
   const targets = args.filter((w) => !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
@@ -766,7 +766,12 @@ function folderLine(name, args) {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
   const host = hostFolder(t);
-  return host === null ? [FOLDER_UNKNOWN] : [`cd -- ${q(host)}`];
+  return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, t, rooted)];
+}
+function rootedLine(line, target, rooted, platform = process.platform) {
+  if (platform === "win32" || !target.startsWith("/")) return line;
+  rooted.seen = true;
+  return rooted.unknown ? FOLDER_UNKNOWN : line;
 }
 function hostFolder(target, platform = process.platform) {
   if (platform === "win32") return target;
@@ -780,15 +785,15 @@ function slashCut(program2, rest, redir) {
   if (/[\\:]/.test(before) || /^\.\.?$/.test(before)) return [];
   return [[q(before), ...rest].join(" ") + redir, [q(before), q(program2.slice(slash)), ...rest].join(" ") + redir];
 }
-function plainLines(words, redir, folderKnown) {
+function plainLines(words, redir, folderKnown, rooted) {
   if (words.length === 0) return [];
   const head = words[0];
-  if (FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1));
+  if (FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1), rooted);
   if (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v)) return [FOLDER_UNKNOWN];
   const rest = words.slice(1).map((w) => q(w.v));
   return [[q(head.v), ...rest].join(" ") + redir, ...head.q ? [] : slashCut(head.v, rest, redir)];
 }
-function commandLines(c) {
+function commandLines(c, rooted) {
   const words = normalizeHead(c.words);
   const redir = redirText(c);
   if (words.length === 0) return c.redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [];
@@ -796,7 +801,7 @@ function commandLines(c) {
   if (GLUED.test(head.raw)) return "a cmd builtin glued to a symbol";
   const name = head.q ? null : head.v.toLowerCase();
   if (name === "for") return "`for`";
-  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true);
+  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true, rooted);
   const rest = words.slice(1).flatMap(splitDelims);
   if (rest.length > MAX_BUILTIN_WORDS) return `an \`if\`, \`else\`, \`call\`, \`start\` or \`do\` line longer than ${MAX_BUILTIN_WORDS} words`;
   if (rest.some((w) => !w.q && /^for$/i.test(w.v))) return "`for`";
@@ -805,14 +810,14 @@ function commandLines(c) {
   const startFolder = started && rest.some((w) => /^\/d/i.test(w.v));
   const lines = /* @__PURE__ */ new Set();
   for (let k = 0; k < rest.length; k++) {
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === "call")) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l);
+    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === "call", rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l);
   }
   return [...lines];
 }
-function translate(text, loose, split) {
+function translate(text, loose, split, rooted) {
   const lines = [];
   for (const c of commandsOf(tokenize(text, loose, split))) {
-    const r = commandLines(c);
+    const r = commandLines(c, rooted);
     if (typeof r === "string") return r;
     if (r.length === 0) continue;
     if (c.piped) {
@@ -845,15 +850,20 @@ function strictReadings(text, quote2) {
     if (qc !== null) return [deny(qc)];
     const modes = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]];
     for (const [loose, split] of modes) {
-      const r = translate(v, loose, split);
+      const rooted = { unknown: false, seen: false };
+      const r = translate(v, loose, split, rooted);
       if (typeof r === "string") {
         if (loose || split) continue;
         return [deny(r)];
       }
-      const key = r.join("\n");
-      if (r.length === 0 || seen.has(key)) continue;
-      seen.add(key);
-      out.push({ bash: key });
+      const results = rooted.seen ? [r, translate(v, loose, split, { unknown: true, seen: false })] : [r];
+      for (const x of results) {
+        if (typeof x === "string") continue;
+        const key = x.join("\n");
+        if (x.length === 0 || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ bash: key });
+      }
     }
   }
   return out;
@@ -938,12 +948,17 @@ function imitationReadings(text, expired) {
     const modes = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]];
     for (const [loose, split] of modes) {
       if (expired()) return [{ deny: DENY_SLOW }];
-      const r = translate2(commandsOf2(tokenize2(v, loose, split)), !loose && (!split || modes.length === 2));
-      const key = "deny" in r ? `deny:${r.deny}` : r.lines.join("\n");
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if ("deny" in r) out.push({ deny: r.deny });
-      else if (r.lines.length > 0) out.push({ bash: key });
+      const commands = commandsOf2(tokenize2(v, loose, split));
+      const real = !loose && (!split || modes.length === 2);
+      const rooted = { unknown: false, seen: false };
+      const first = translate2(commands, real, rooted);
+      for (const r of rooted.seen ? [first, translate2(commands, real, { unknown: true, seen: false })] : [first]) {
+        const key = "deny" in r ? `deny:${r.deny}` : r.lines.join("\n");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if ("deny" in r) out.push({ deny: r.deny });
+        else if (r.lines.length > 0) out.push({ bash: key });
+      }
     }
   }
   return out;
@@ -1253,7 +1268,7 @@ function lower(w) {
 function redirText2(redirs) {
   return redirs.filter((r) => r.target !== null).map((r) => ` ${r.op} ${quote(r.target)}`).join("");
 }
-function folderLine2(name, args) {
+function folderLine2(name, args, rooted) {
   if (name === "popd") return ["popd"];
   if (name === "pushd") {
     if (args.length === 0) return [];
@@ -1261,7 +1276,7 @@ function folderLine2(name, args) {
     const t2 = args[0].v;
     const host2 = hostFolder(t2);
     if (/^[a-z]:(?![\\/])/i.test(t2) || /^(\\\\|\/\/)/.test(t2) || host2 === null) return [FOLDER_UNKNOWN2];
-    return [`pushd -- ${q2(host2)}`];
+    return [rootedLine(`pushd -- ${q2(host2)}`, t2, rooted)];
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v));
   const withD = targets.length !== args.length;
@@ -1271,7 +1286,7 @@ function folderLine2(name, args) {
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN2];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN2];
   const host = hostFolder(t);
-  return host === null ? [FOLDER_UNKNOWN2] : [`cd -- ${q2(host)}`];
+  return host === null ? [FOLDER_UNKNOWN2] : [rootedLine(`cd -- ${q2(host)}`, t, rooted)];
 }
 function changesFolder(name) {
   return FOLDER_NAMES2.test(name) || FOLDER_GLUED2.test(name) || /^[a-z]:$/i.test(name);
@@ -1284,10 +1299,10 @@ function runtimeLine(words, redir, real) {
   const args = splitWindowsCommandLine(words.slice(1).map((w) => w.raw).join(" "));
   return [head.dyn ? program(head, real) : q2(name), ...args.map((a) => a.includes(UNREADABLE) ? VALUE2 : q2(a))].join(" ") + redir;
 }
-function plainLines2(words, redir, folderKnown, real) {
+function plainLines2(words, redir, folderKnown, real, rooted) {
   if (words.length === 0) return [];
   const head = words[0];
-  if (!head.dyn && FOLDER_NAMES2.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN2] : folderLine2(head.v.toLowerCase(), words.slice(1));
+  if (!head.dyn && FOLDER_NAMES2.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN2] : folderLine2(head.v.toLowerCase(), words.slice(1), rooted);
   if (!head.dyn && (FOLDER_GLUED2.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN2];
   const rest = words.slice(1).map(quote);
   const lines = [[program(head, real), ...rest].join(" ") + redir];
@@ -1299,12 +1314,12 @@ function plainLines2(words, redir, folderKnown, real) {
 function isForF(w) {
   return /^\/f/.test(lower(w) ?? "");
 }
-function commandLines2(words, redirs, real) {
+function commandLines2(words, redirs, real, rooted) {
   const w = normalizeHead2(words);
   const redir = redirText2(redirs);
   if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] };
   const name = lower(w[0]);
-  if (name === null || !RUNNERS2.has(name)) return { lines: plainLines2(w, redir, true, real) };
+  if (name === null || !RUNNERS2.has(name)) return { lines: plainLines2(w, redir, true, real, rooted) };
   const rest = w.slice(1).flatMap(splitDelims2);
   if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG };
   const conditional = name !== "call" && name !== "do" ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ""));
@@ -1314,7 +1329,7 @@ function commandLines2(words, redirs, real) {
   const lines = /* @__PURE__ */ new Set();
   for (let k = 0; k < rest.length; k++) {
     if (rest[k].dyn && !starts.has(k)) continue;
-    for (const l of plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call", real)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
+    for (const l of plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call", real, rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
   }
   return { lines: [...lines] };
 }
@@ -1374,7 +1389,7 @@ function opensAfter(words, openedBy, closedBlock) {
   const rest = head.slice(1).flatMap(splitDelims2);
   return valueStarts(name, rest).has(rest.length);
 }
-function translate2(commands, real) {
+function translate2(commands, real, rooted) {
   const lines = [];
   const blocks = [];
   let open = 0;
@@ -1396,7 +1411,7 @@ function translate2(commands, real) {
       if (popped) open--;
       closed = popped || open > 0;
     }
-    const r = commandLines2(c.words, c.redirs, real || block);
+    const r = commandLines2(c.words, c.redirs, real || block, rooted);
     if (c.words.length > 0 || c.openedBy !== "(") {
       before = k;
       closedBlock = closed;
