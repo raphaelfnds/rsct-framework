@@ -3463,11 +3463,13 @@ they describe are unchanged and still run first.
   `tests/unit/terminal-guard-cmd-rows.test.ts` (the guard only decides; nothing runs): of 829 rows,
   every row 2.27.0 refused is still refused, and 32 of the 287 everyday rows (20 `cmd` one-liners,
   12 package scripts) that 2.27.0 allowed are refused.
-- MEASURED 2026-12-08 on Linux, the compiled guard: reading a cmd folder rooted at `/` on both
-  sides (decision 6) refuses 32 of 300 everyday `ssh`, WSL `cmd.exe` and `cmd /c` rows that end
-  in a Laravel test run after `cd /…`, and none of the 3,875 package scripts of the corpus.
-  Reading it only as an unknown folder would have let 372 rows pass that the guard refused,
-  because a package script run after `cd /d /…` would then be looked up in the starting folder.
+- MEASURED 2026-12-08 on Linux, the compiled guard, for a cmd folder rooted at `/` read both ways
+  (decision 6): of 300 everyday rows (`ssh`, WSL `cmd.exe` and `cmd /c` text that runs one of 30
+  common commands after `cd /…`), 32 are newly refused, the Laravel test runs; none of the 3,875
+  package scripts of the corpus is. Reading such a target only as an unknown folder would have let
+  pass 372 of 990 generated commands the guard refused (a `cd` or `pushd` into a project whose
+  script is refused, then a script run, through `cmd.exe /c`, `cmd /k` or `ssh`), since a script
+  run after a folder the guard does not know is looked up in the starting folder.
 
 **Decision**:
 1. A cmd reading runs after the existing readings, and a command is refused if any reading refuses.
@@ -3567,7 +3569,9 @@ they describe are unchanged and still run first.
    backslashes are read as separators (`sub\app` as `sub/app`). There a target rooted at `/`
    (`cd /var/www/app`, `pushd /x`) is read both ways, as that folder on the guard's own disk and
    as a folder the guard does not know, since cmd places it on its current drive
-   (`C:\var\www\app`); the command is refused if either reading refuses.
+   (`C:\var\www\app`); the command is refused if either reading refuses. In the second reading
+   `pushd` still keeps the folder it leaves, so a later `popd` returns there. A `cd` target
+   starting with `/d`, and any target starting with `//`, stays unknown only, as above.
 7. Redirections keep ADR-036's write tracking (a `> package.json` before a script run is refused),
    and the `disableAllHooks` and switch-key mention checks run on every reading. The readings of one
    command are memoized; the key holds the text, its source, the depth, the folder, the
@@ -3598,8 +3602,11 @@ a `)` after a text `(` (`if exist x ( echo (a) ( %P% … ) )`); `&` or `|` insid
 and a cmd variable (`echo "Build done & (%DATE%)"`), since the extra readings of decision 5 split
 there and the `(` then opens a block; on Linux and macOS, a Laravel test run after a cmd
 folder on a drive or rooted at `/` (`ssh srv "cd /var/www/app && php artisan test"`,
-`cmd.exe /c "cd /mnt/c/proj & php artisan test"`, also from a project on a disposable database).
-A `cmd` word the guard does not see run, after a program that is not on the
+`cmd.exe /c "cd /mnt/c/proj & php artisan test"`, also from a project on a disposable database),
+and after a cmd folder rooted at `/` a script run that the starting folder's package.json refuses
+(`cmd /c "cd /srv/app && npm run x"`) or that follows a write to a package file
+(`cmd /c cd /x '&' echo > package.json '&' npm run x`), since the second reading looks the script
+up in the starting folder. A `cmd` word the guard does not see run, after a program that is not on the
 print-or-search list, is still read as a `cmd` that runs, so some such commands are refused — for
 example `git log --grep cmd --grep "git push"` (git can run a command: `git bisect run cmd /c …`)
 and a command with nine or more bare `cmd` words (`ls cmd cmd …`, which nests too deeply).

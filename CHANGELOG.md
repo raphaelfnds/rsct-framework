@@ -39,11 +39,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PowerShell's `&` or ComSpec. The imitation checks the guard's 5-second budget between its
   readings and refuses once it runs out. On
   Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown, and one
-  rooted at `/` is read both as that folder and as an unknown one. Package
+  rooted at `/` is read both as that folder and as an unknown one (a `cd` target starting with
+  `/d`, and any target starting with `//`, stays unknown on every OS). Package
   scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
   split by Windows rules. A command is refused if any reading refuses it; nothing refused before
   passes now. New refusals include `cmd /c echo %PATH%` and package scripts such as
-  `echo %npm_package_version%` or `mocha --grep "^unit"`. A project gets the new guard when
+  `echo %npm_package_version%` or `mocha --grep "^unit"`, and on Linux and macOS a Laravel test
+  run or package script after `cd /…` in cmd text. A project gets the new guard when
   `/rsct-setup` refreshes `.rsct/scripts/`.
 
 ## [2.27.0] - 2026-11-16
