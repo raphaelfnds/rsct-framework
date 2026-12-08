@@ -38,7 +38,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `start` (after a title and its switches, and through the program it runs), `env -S CMD`,
   PowerShell's `&` or ComSpec. The imitation checks the guard's 5-second budget between its
   readings and refuses once it runs out. On
-  Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown. Package
+  Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown, and one
+  rooted at `/` is read both as that folder and as an unknown one. Package
   scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
   split by Windows rules. A command is refused if any reading refuses it; nothing refused before
   passes now. New refusals include `cmd /c echo %PATH%` and package scripts such as

@@ -3463,6 +3463,11 @@ they describe are unchanged and still run first.
   `tests/unit/terminal-guard-cmd-rows.test.ts` (the guard only decides; nothing runs): of 829 rows,
   every row 2.27.0 refused is still refused, and 32 of the 287 everyday rows (20 `cmd` one-liners,
   12 package scripts) that 2.27.0 allowed are refused.
+- MEASURED 2026-12-08 on Linux, the compiled guard: reading a cmd folder rooted at `/` on both
+  sides (decision 6) refuses 32 of 300 everyday `ssh`, WSL `cmd.exe` and `cmd /c` rows that end
+  in a Laravel test run after `cd /…`, and none of the 3,875 package scripts of the corpus.
+  Reading it only as an unknown folder would have let 372 rows pass that the guard refused,
+  because a package script run after `cd /d /…` would then be looked up in the starting folder.
 
 **Decision**:
 1. A cmd reading runs after the existing readings, and a command is refused if any reading refuses.
@@ -3559,7 +3564,10 @@ they describe are unchanged and still run first.
    a quoted `"cd"`, a `cd` after `do` or `if` or at a later word (only `call cd X` is followed), and
    for the command `start /d` starts. On Linux and macOS (also in WSL) a target on a drive (`C:\x`)
    or rooted at a backslash (`\x`) is unknown too, since that guard cannot place it, and other
-   backslashes are read as separators (`sub\app` as `sub/app`).
+   backslashes are read as separators (`sub\app` as `sub/app`). There a target rooted at `/`
+   (`cd /var/www/app`, `pushd /x`) is read both ways, as that folder on the guard's own disk and
+   as a folder the guard does not know, since cmd places it on its current drive
+   (`C:\var\www\app`); the command is refused if either reading refuses.
 7. Redirections keep ADR-036's write tracking (a `> package.json` before a script run is refused),
    and the `disableAllHooks` and switch-key mention checks run on every reading. The readings of one
    command are memoized; the key holds the text, its source, the depth, the folder, the
@@ -3589,7 +3597,9 @@ whose shell is not known, a cmd variable as the program in a block behind `@`, `
 a `)` after a text `(` (`if exist x ( echo (a) ( %P% … ) )`); `&` or `|` inside quotes followed by `(`
 and a cmd variable (`echo "Build done & (%DATE%)"`), since the extra readings of decision 5 split
 there and the `(` then opens a block; on Linux and macOS, a Laravel test run after a cmd
-folder on a drive. A `cmd` word the guard does not see run, after a program that is not on the
+folder on a drive or rooted at `/` (`ssh srv "cd /var/www/app && php artisan test"`,
+`cmd.exe /c "cd /mnt/c/proj & php artisan test"`, also from a project on a disposable database).
+A `cmd` word the guard does not see run, after a program that is not on the
 print-or-search list, is still read as a `cmd` that runs, so some such commands are refused — for
 example `git log --grep cmd --grep "git push"` (git can run a command: `git bisect run cmd /c …`)
 and a command with nine or more bare `cmd` words (`ls cmd cmd …`, which nests too deeply).

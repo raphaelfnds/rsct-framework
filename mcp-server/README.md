@@ -1359,7 +1359,8 @@ switches, and through the program it runs), `env -S CMD`, PowerShell's `&` or
 `ComSpec`.
 The imitation also checks those 5 s between its readings and refuses once they
 run out. On Linux and macOS a cmd folder
-on a drive or rooted at a backslash counts as unknown. Package scripts and
+on a drive or rooted at a backslash counts as unknown, and one rooted at `/`
+is read both as that folder and as an unknown one. Package scripts and
 `ssh` text are also read as PowerShell, and a `Start-Process` argument string
 is also split by Windows rules. The bash reading above still runs first; a
 command is refused if any reading refuses it.
