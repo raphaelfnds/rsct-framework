@@ -3487,9 +3487,9 @@ they describe are unchanged and still run first.
    PowerShell assignment (`$x = Write-Output cmd …`) or after `command` or `builtin`, and a `cmd`
    written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd) unless the
    path goes through `System32`, `SysWOW64` or `Sysnative` (`Windows/System32/cmd.exe` is the system
-   cmd when run from `C:\`) or a launcher or wrapper runs it, also after a PowerShell assignment
-   (`winpty ./cmd.exe`, `start ./cmd.exe` and `env -S ./cmd` run the system cmd from
-   `C:\Windows\System32`; `timeout 60 ./cmd` and `$r = winpty .\cmd.exe` are read the same way);
+   cmd when run from `C:\`) or a launcher or wrapper runs it (`winpty ./cmd.exe`, `start ./cmd.exe`
+   and `env -S ./cmd` run the system cmd from `C:\Windows\System32`; `timeout 60 ./cmd`,
+   `command -p winpty ./cmd.exe` and `$r = winpty .\cmd.exe` are read the same way);
    those keep only the 2.27.0
    reading. Text piped into a `cmd` that reads commands
    from it — without a switch, or with `/k` as its first switch — is refused like text piped into
@@ -3536,8 +3536,8 @@ they describe are unchanged and still run first.
    `(` after a group that was text, as in `echo (a) (%X%)`, or after a `)` with nothing open, which
    cmd reads as text). While a block is open, a `)` counts as closing a block even when it closes a
    text group, since cmd does not count a `(` that is text: in `if exist x ( echo (a) ( %P% … ) )`
-   the second group comes after a closed block. An `@`, `,`, `;` or `=` right before the `(` does not change where it opens a block
-   (`do @(`, `if exist x @(`). The imitation checks the guard's time budget (5 s) between readings,
+   the second group comes after a closed block. An `@`, `,`, `;` or `=` right before the `(` does
+   not change where it opens a block (`do @(`, `if exist x @(`). The imitation checks the guard's time budget (5 s) between readings,
    also in the reading without CR characters of decision 5, and refuses once it runs out, so a long
    text does not keep the hook running; that reading is skipped once the first one refused. It
    **refuses** a
@@ -3579,12 +3579,13 @@ program word the guard cannot read followed by an absolute path, since cmd takes
 into `cmd /k`, and into a `cmd` behind `winpty`, `start`, PowerShell's `&` or ComSpec without a
 switch or with `/k` (`echo x | winpty cmd`, `echo x | nice -n 5 winpty cmd`); a relative `cmd`
 path through `System32`, `SysWOW64` or `Sysnative`, or run by a launcher or wrapper
-(`winpty ./cmd.exe`, `start ./cmd.exe`, `env -S ./cmd`, `timeout 60 ./cmd`, also after a
-PowerShell assignment), read as the system cmd; text piped into a `cmd` that `start`
+(`winpty ./cmd.exe`, `start ./cmd.exe`, `env -S ./cmd`, `timeout 60 ./cmd`,
+`$r = winpty .\cmd.exe`), read as the system cmd; text piped into a `cmd` that `start`
 or `env -S` runs, also through another launcher (`echo x | start "" winpty cmd`,
-`echo x | env -S CMD`), also after a `start` folder glued to its switch
-(`echo x | start "" /DC:/x cmd`); in text whose shell is not known, a cmd variable as the program
-in a block behind `@` (`for %i in (a) do @( %P% … )`) or in a group that follows a block closed by
+`echo x | env -S CMD`), also after a `start` folder glued to its switch or a program written as a
+POSIX path (`echo x | start "" /DC:/x cmd`, `echo x | start "" /c/tools/app.exe cmd`); in text
+whose shell is not known, a cmd variable as the program in a block behind `@`, `,`, `;` or `=`
+(`for %i in (a) do @( %P% … )`) or in a group that follows a block closed by
 a `)` after a text `(` (`if exist x ( echo (a) ( %P% … ) )`); `&` or `|` inside quotes followed by `(`
 and a cmd variable (`echo "Build done & (%DATE%)"`), since the extra readings of decision 5 split
 there and the `(` then opens a block; on Linux and macOS, a Laravel test run after a cmd
