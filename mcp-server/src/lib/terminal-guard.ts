@@ -156,7 +156,8 @@ const GIT_BUILTINS = new Set(
 const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish', 'csh', 'tcsh', 'yash', 'posh'])
 const POWERSHELLS = new Set(['powershell', 'pwsh', 'powershell_ise'])
 const DISTRO_LAUNCHERS = /^(ubuntu[\d.]*|debian|kali|kali-linux|opensuse[\w.-]*|sles[\w.-]*|fedora[\w.-]*|alpine|oraclelinux[\w.-]*|almalinux[\w.-]*)$/
-const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id'])
+const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id', '--parent-console'])
+const WSL_GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/
 const SSH_VALUE_OPTIONS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w', '-B'])
 type CodeFlag = { separate: RegExp; attached: RegExp; switches?: RegExp }
 const NODE_CODE_FLAG: CodeFlag = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s }
@@ -1909,7 +1910,10 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
       }
     }
     else if (name === 'scalar' && rest().includes('clone')) v = judgePlantingNames('clone', ctx.units)
-    else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx)
+    else if (POSIX_SHELLS.has(name)) {
+      v = judgeShellRunner(rest(), bodies, ctx)
+      if (!isDeny(v) && dialect === 'powershell' && name === 'bash' && values[i + 1] === '~') v = judgeShellRunner(rest().slice(1), bodies, remoteCtx(ctx))
+    }
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
     else if (name === 'cmd' || isComSpecWord(w)) {
@@ -2807,10 +2811,21 @@ function remoteCtx(ctx: Ctx): Ctx {
 }
 
 function judgeWslRunner(args: string[], ctx: Ctx): TerminalVerdict {
+  const today = wslReading(args, ctx, false)
+  if (isDeny(today) || !args.some((a) => a === '~' || WSL_GUID.test(a))) return today
+  return wslReading(args, ctx, true)
+}
+
+function wslReading(args: string[], ctx: Ctx, homeAndGuid: boolean): TerminalVerdict {
   let j = 0
   let cwdChanged = false
   while (j < args.length) {
     const a = args[j]!
+    if (homeAndGuid && (a === '~' || WSL_GUID.test(a))) {
+      if (a === '~') cwdChanged = true
+      j++
+      continue
+    }
     const inner = cwdChanged ? remoteCtx(ctx) : ctx
     if (a === '-e' || a === '--exec') return judgeText(joinWords(args.slice(j + 1), 'bash'), 'bash', inner)
     if (a === '--') return judgeText(args.slice(j + 1).join(' '), 'bash', inner)
