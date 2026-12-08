@@ -5377,19 +5377,33 @@ function judgeGit(args, ctx, inlineAliases, dynamic = []) {
   if (isDeny(planting)) return planting;
   if (GIT_BUILTINS.has(verb)) return ALLOW;
   if (ctx.aliasDepth >= MAX_ALIAS_DEPTH) return deny2(`the git alias '${verbWord}' expands through too many other aliases to be read; run the full git command`);
-  let value = aliases[verb];
-  if (value === void 0) {
-    const left = ctx.deadline - ctx.now();
-    if (left <= 0) return deny2(`the git alias '${verbWord}' could not be resolved in time; the command was refused \u2014 run the full git command`);
-    const found = ctx.resolveAlias(verbWord, gitDir, ctx.cwd, left);
-    if ("error" in found) return deny2(`the git alias '${verbWord}' could not be resolved (${found.error}); the command was refused \u2014 run the full git command`);
-    if (!found.found) return ALLOW;
-    value = found.value;
+  const judgeAlias = (value) => {
+    const deeper = { ...ctx, aliasDepth: ctx.aliasDepth + 1 };
+    if (value.trimStart().startsWith("!")) return judgeText(value.trimStart().slice(1), "bash", deeper);
+    const expanded = wordsOf(lex(value, "bash").tokens).map((w) => w.value);
+    return judgeGit([...args.slice(0, j), ...expanded, ...rest], deeper, aliases, [...flags.slice(0, j), ...expanded.map(() => false), ...flags.slice(j + 1)]);
+  };
+  const inline = aliases[verb];
+  if (inline !== void 0) return judgeAlias(inline);
+  const left = ctx.deadline - ctx.now();
+  if (left <= 0) return deny2(`the git alias '${verbWord}' could not be resolved in time; the command was refused \u2014 run the full git command`);
+  const found = ctx.resolveAlias(verbWord, gitDir, ctx.cwd, left);
+  if ("error" in found) return deny2(`the git alias '${verbWord}' could not be resolved (${found.error}); the command was refused \u2014 run the full git command`);
+  const today = found.found ? judgeAlias(found.value) : ALLOW;
+  if (isDeny(today)) return today;
+  const here = ctx.folder.current;
+  if (here !== void 0 && here !== ctx.cwd) {
+    const late = reachedAliasVerdict(verbWord, gitDir, here, judgeAlias, ctx);
+    if (isDeny(late)) ctx.late.verdict ??= late;
   }
-  const deeper = { ...ctx, aliasDepth: ctx.aliasDepth + 1 };
-  if (value.trimStart().startsWith("!")) return judgeText(value.trimStart().slice(1), "bash", deeper);
-  const expanded = wordsOf(lex(value, "bash").tokens).map((w) => w.value);
-  return judgeGit([...args.slice(0, j), ...expanded, ...rest], deeper, aliases, [...flags.slice(0, j), ...expanded.map(() => false), ...flags.slice(j + 1)]);
+  return ALLOW;
+}
+function reachedAliasVerdict(verbWord, gitDir, here, judgeAlias, ctx) {
+  const left = ctx.deadline - ctx.now();
+  if (left <= 0) return deny2(`the git alias '${verbWord}' could not be resolved in time in ${here}, the folder this command reaches; the command was refused \u2014 run the full git command`);
+  const there = ctx.resolveAlias(verbWord, gitDir, here, left);
+  if ("error" in there) return deny2(`the git alias '${verbWord}' could not be resolved in ${here}, the folder this command reaches (${there.error}); the command was refused \u2014 run the full git command`);
+  return there.found ? judgeAlias(there.value) : ALLOW;
 }
 function judgeGh(args, dynamic = []) {
   const flags = args.map((_, k) => dynamic[k] === true);
