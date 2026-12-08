@@ -1708,12 +1708,217 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
   }
   const v = judgeCommandList(commands, dialect, inner, nestedAt, here)
   if (isDeny(v) || dialect !== 'powershell') return v
+  const launched = launchCallsVerdict(text, inner)
+  if (isDeny(launched)) ctx.late.verdict ??= launched
   const stripped = commands.map((c) => {
     const tokens = withoutPowerShellPrefix(c.tokens)
     return tokens === null ? c : { ...c, tokens }
   })
   if (stripped.every((c, k) => c === commands[k])) return ALLOW
   return judgeCommandList(stripped, dialect, { ...inner, folder: { start: here, current: here, stack: [] } }, nestedAt, here)
+}
+
+const LAUNCH_METHOD = /(\.|::)\s*(start|run|exec|shellexecute|invokescript|newscriptblock|addscript|addcommand|addargument|addparameter|create|expandstring)\s*\(/gi
+const LAUNCHER_TYPE = /^\[\s*(?:system\.)?(?:diagnostics\.process(?:startinfo)?|(?:management\.automation\.)?(?:powershell|scriptblock|runspaces\.runspace(?:factory)?)|runspacefactory|wmiclass|management\.managementclass)\s*\]$/i
+const LAUNCHER_MAKER = /new-object\s+(?:-comobject\s+|-typename\s+)?['"]?(?:wscript\.shell|shell\.application|(?:system\.)?diagnostics\.process(?:startinfo)?)\b|\[\s*(?:system\.)?diagnostics\.process(?:startinfo)?\s*\]::new|\[\s*(?:system\.management\.automation\.)?powershell\s*\]::create|\[\s*wmiclass\s*\]\s*['"]?\s*win32_process|get-(?:wmiobject|ciminstance|cimclass)\b[^;|\n]*win32_process|\[\s*(?:system\.management\.automation\.)?scriptblock\s*\]::create|runspacefactory\s*\]::createrunspace/i
+const SCRIPT_METHODS = new Set(['addscript', 'invokescript', 'newscriptblock'])
+const COMMAND_METHODS = new Set(['addcommand', 'addargument', 'addparameter'])
+
+type LaunchCall = { method: string; receiver: string; launcher: boolean; args: string; close: number; chain: number }
+
+function denyLaunchArgument(): TerminalVerdict {
+  return deny('a .NET, COM or WMI launcher here is given a command the guard cannot tie to text written in this command, so it was refused — write the command out')
+}
+
+function matchBack(text: string, close: number, open: string, shut: string): number {
+  let depth = 0
+  for (let j = close; j >= 0; j--) {
+    if (text[j] === shut) depth++
+    else if (text[j] === open && --depth === 0) return j
+  }
+  return -1
+}
+
+function matchForward(text: string, open: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let j = open; j < text.length; j++) {
+    const ch = text[j]!
+    if (quote !== null) {
+      if (ch === '`' && quote === '"') j++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') quote = ch
+    else if (ch === '(') depth++
+    else if (ch === ')' && --depth === 0) return j
+  }
+  return -1
+}
+
+function splitLaunchArgs(s: string): string[] {
+  const out: string[] = []
+  let quote: string | null = null
+  let start = 0
+  for (let j = 0; j < s.length; j++) {
+    const ch = s[j]!
+    if (quote !== null) {
+      if (ch === '`' && quote === '"') j++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') quote = ch
+    else if (ch === ',') {
+      out.push(s.slice(start, j).trim())
+      start = j + 1
+    }
+  }
+  const last = s.slice(start).trim()
+  if (last !== '' || out.length > 0) out.push(last)
+  return out
+}
+
+function launchLiteral(arg: string): { text: string } | 'other' | null {
+  const single = /^'((?:[^']|'')*)'$/.exec(arg)
+  if (single) return { text: single[1]!.replace(/''/g, "'") }
+  const double = /^"((?:[^"`$]|`.)*)"$/.exec(arg)
+  if (double) return { text: double[1]!.replace(/`(.)/g, '$1') }
+  if (/^(?:-?\d+|\$true|\$false|\$null)$/i.test(arg)) return 'other'
+  return null
+}
+
+function startInfoParts(text: string, name: string): { parts: string[]; unread: boolean } {
+  const parts: string[] = []
+  let unread = false
+  const v = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const ctor = new RegExp(`\\$${v}\\s*=\\s*(?:new-object\\s+(?:-typename\\s+)?['"]?(?:system\\.)?diagnostics\\.processstartinfo['"]?|\\[\\s*(?:system\\.)?diagnostics\\.processstartinfo\\s*\\]::new)\\s*\\(`, 'gi')
+  for (const m of text.matchAll(ctor)) {
+    const close = matchForward(text, m.index + m[0].length - 1)
+    if (close === -1) return { parts, unread: true }
+    for (const a of splitLaunchArgs(text.slice(m.index + m[0].length, close))) {
+      const lit = launchLiteral(a)
+      if (lit === null) unread = true
+      else if (lit !== 'other') parts.push(lit.text)
+    }
+  }
+  const set = new RegExp(`\\$${v}(?:\\.startinfo)?\\.(?:filename|arguments)\\s*=\\s*('(?:[^']|'')*'|"(?:[^"\`]|\`.)*"|[^;\\n|]+)`, 'gi')
+  for (const m of text.matchAll(set)) {
+    const lit = launchLiteral(m[1]!.trim())
+    if (lit === null || lit === 'other') unread = true
+    else parts.push(lit.text)
+  }
+  const add = new RegExp(`\\$${v}(?:\\.startinfo)?\\.argumentlist\\.add\\s*\\(`, 'gi')
+  for (const m of text.matchAll(add)) {
+    const close = matchForward(text, m.index + m[0].length - 1)
+    const lit = close === -1 ? null : launchLiteral(text.slice(m.index + m[0].length, close).trim())
+    if (lit === null || lit === 'other') unread = true
+    else parts.push(lit.text)
+  }
+  if (new RegExp(`\\$${v}(?:\\.startinfo)?\\s*=\\s*\\$`, 'i').test(text)) unread = true
+  if (!new RegExp(`\\$${v}\\b(?:\\.startinfo)?\\s*=|\\$${v}(?:\\.startinfo)?\\.(?:filename|arguments|argumentlist)\\b`, 'i').test(text)) unread = true
+  return { parts, unread }
+}
+
+function launchCalls(text: string): LaunchCall[] {
+  const renamed = /using\s+namespace|typeaccelerators/i.test(text)
+  const vars = new Set<string>()
+  for (const m of text.matchAll(/\$(\w+)\s*=\s*([^;\n|]*)/g)) if (LAUNCHER_MAKER.test(m[2]!)) vars.add(m[1]!.toLowerCase())
+  const calls: LaunchCall[] = []
+  for (const m of text.matchAll(LAUNCH_METHOD)) {
+    const open = m.index + m[0].length - 1
+    const close = matchForward(text, open)
+    if (close === -1) continue
+    let j = m.index - 1
+    while (j >= 0 && /\s/.test(text[j]!)) j--
+    let receiver = ''
+    let launcher = false
+    let chain = -1
+    if (text[j] === ']') {
+      const start = matchBack(text, j, '[', ']')
+      receiver = start === -1 ? '' : text.slice(start, j + 1)
+      launcher = LAUNCHER_TYPE.test(receiver) || (renamed && receiver !== '')
+    } else if (text[j] === ')') {
+      const start = matchBack(text, j, '(', ')')
+      const previous = calls.find((c) => c.close === j)
+      if (previous !== undefined) {
+        receiver = previous.receiver
+        launcher = previous.launcher
+        chain = previous.chain === -1 ? calls.indexOf(previous) : previous.chain
+      } else if (start !== -1) {
+        receiver = text.slice(start, j + 1)
+        launcher = LAUNCHER_MAKER.test(receiver)
+      }
+    } else {
+      let start = j
+      while (start >= 0 && /[\w.$:{}]/.test(text[start]!)) start--
+      receiver = text.slice(start + 1, j + 1)
+      const lower = receiver.toLowerCase()
+      launcher = lower.startsWith('$executioncontext') || vars.has(lower.replace(/^\$\{?/, '').split(/[.}]/)[0]!)
+    }
+    calls.push({ method: m[2]!.toLowerCase(), receiver, launcher, args: text.slice(open + 1, close), close, chain })
+  }
+  return calls
+}
+
+function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
+  if (!/\(/.test(text) && !/win32_process/i.test(text)) return ALLOW
+  const lines: Array<{ text: string; dialect: 'line' | 'powershell' }> = []
+  const chains = new Map<number, string[]>()
+  const calls = launchCalls(text)
+  for (const [k, c] of calls.entries()) {
+    if (!c.launcher) continue
+    const args = c.args.trim() === '' ? [] : splitLaunchArgs(c.args)
+    const strings: string[] = []
+    for (const a of args) {
+      const lit = launchLiteral(a)
+      if (lit === 'other') continue
+      if (lit !== null) {
+        strings.push(lit.text)
+        continue
+      }
+      const variable = /^\$(\w+)$/.exec(a)
+      if (variable === null || c.method !== 'start') return denyLaunchArgument()
+      const info = startInfoParts(text, variable[1]!)
+      if (info.unread) return denyLaunchArgument()
+      strings.push(...info.parts)
+    }
+    if (args.length === 0 && (c.method === 'start' || c.method === 'run' || c.method === 'exec')) {
+      const base = /^\$\{?(\w+)/.exec(c.receiver)
+      if (base !== null) {
+        const info = startInfoParts(text, base[1]!)
+        if (info.unread) return denyLaunchArgument()
+        strings.push(...info.parts)
+      }
+    }
+    if (strings.length === 0) continue
+    if (COMMAND_METHODS.has(c.method)) {
+      const id = c.chain === -1 ? k : c.chain
+      chains.set(id, [...(chains.get(id) ?? []), ...strings])
+    } else if (SCRIPT_METHODS.has(c.method) || (c.method === 'create' && /scriptblock/i.test(c.receiver))) lines.push({ text: strings.join('\n'), dialect: 'powershell' })
+    else if (c.method === 'expandstring') lines.push({ text: `"${strings.join('')}"`, dialect: 'powershell' })
+    else lines.push({ text: strings.join(' '), dialect: 'line' })
+  }
+  for (const words of chains.values()) lines.push({ text: words.join(' '), dialect: 'line' })
+  if (/invoke-(?:wmi|cim)method\b[^;\n|]*win32_process|win32_process[^;\n|]*invoke-(?:wmi|cim)method/i.test(text)) {
+    for (const m of text.matchAll(/commandline\s*=\s*('(?:[^']|'')*'|"(?:[^"`]|`.)*"|[^;}\n]+)/gi)) {
+      const lit = launchLiteral(m[1]!.trim())
+      if (lit === null || lit === 'other') return denyLaunchArgument()
+      lines.push({ text: lit.text, dialect: 'line' })
+    }
+    for (const m of text.matchAll(/-argumentlist\s+(\S+)/gi)) {
+      const lit = launchLiteral(m[1]!.trim())
+      if (lit === null && !/^['"]/.test(m[1]!)) return denyLaunchArgument()
+    }
+  }
+  for (const l of lines) {
+    if (ctx.now() > ctx.workDeadline) return denySlow()
+    const v =
+      l.dialect === 'powershell'
+        ? judgeText(l.text, 'powershell', ctx)
+        : [judgeText(l.text, 'bash', ctx), judgeCmdTexts([{ text: l.text, source: 'uncertain' }], ctx), judgeText(l.text, 'powershell', ctx)].find(isDeny) ?? ALLOW
+    if (isDeny(v)) return v
+  }
+  return ALLOW
 }
 
 function commandAt(commands: Command[], at: number): number {
@@ -1961,9 +2166,93 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
     }
   }
   if (pending !== null) return pending
-  const habit = habitVerdict(words, main, dialect, ctx, priorUnit)
-  if (isDeny(habit)) ctx.late.verdict ??= habit
+  const late = definitionVerdict(words, main, dialect)
+  const habit = isDeny(late) ? late : habitVerdict(words, main, dialect, ctx, priorUnit)
+  const raw = isDeny(habit) || dialect !== 'powershell' ? habit : stopParsingVerdict(words, ctx)
+  if (isDeny(raw)) ctx.late.verdict ??= raw
   return ALLOW
+}
+
+const ALIAS_SETTERS = new Set(['set-alias', 'new-alias', 'sal', 'nal', 'import-alias', 'ipal'])
+const ITEM_WRITERS = new Set(['set-item', 'new-item', 'set-content', 'add-content', 'copy-item', 'move-item', 'rename-item', 'si', 'ni', 'sc', 'ac', 'cpi', 'copy', 'cp', 'mi', 'move', 'mv', 'rni', 'ren'])
+const ITEM_CREATORS = new Set(['set-item', 'new-item', 'si', 'ni'])
+const DRIVE_MOUNTERS = new Set(['new-psdrive', 'ndr', 'mount'])
+const DECLARE_NAMES = new Set(['declare', 'typeset', 'local', 'export', 'readonly'])
+const ALIAS_DRIVE = /^(?:(?:microsoft\.powershell\.core\\)?alias::|alias:)/i
+const FUNCTION_DRIVE = /^(?:(?:microsoft\.powershell\.core\\)?function::|function:)/i
+const DRIVE_VARIABLE = /^\$\{?(alias|function):/i
+const GUARDED_NAMES: ReadonlySet<string> = new Set([
+  'git', 'gh', 'corepack', 'artisan', 'rails', 'rake', 'flask', 'manage.py', 'django-admin',
+  ...MANAGERS.keys(), ...EXEC_RUNNERS, ...DB_CLIENTS.keys(), ...WRITE_PROGRAMS, ...MIGRATION_TOOLS.keys(), ...LARAVEL_TEST,
+])
+
+function mentionsGuarded(text: string): boolean {
+  return text.split(/[\s{}()[\];|&'"`,=@]+/).some((t) => t !== '' && GUARDED_NAMES.has(programName(t)))
+}
+
+function denyAlias(): TerminalVerdict {
+  return deny('defining an alias is refused from the terminal: the guard reads each command by the name written in it, and an alias makes a later name run another program — write the command out')
+}
+
+function denyRebind(what: string): TerminalVerdict {
+  return deny(`${what} binds a name to another program, so a later command would run something other than its name; the guard reads commands by their written names, so it was refused — write the program out`)
+}
+
+function denyFunctionDrive(): TerminalVerdict {
+  return deny('a PowerShell function defined through the function drive with git, a package manager or a database tool in it is refused: the guard reads commands by their written names — write the command out')
+}
+
+function denyDynamicName(): TerminalVerdict {
+  return deny('a variable named by a variable or a substitution cannot be read (it can rewrite the alias or command table), so the command was refused — write the name out')
+}
+
+function definitionVerdict(words: Word[], main: number, dialect: ShellDialect): TerminalVerdict {
+  const values = words.map((w) => w.value)
+  const name = main === -1 ? '' : programName(values[main]!)
+  const args = main === -1 ? [] : words.slice(main + 1)
+  if (dialect === 'bash') {
+    const printsOnly = TEXT_ONLY_PROGRAMS.has(name) && !(name === 'printf' && args.some((w) => /^-[A-Za-z]*v/.test(w.value)))
+    if (!printsOnly && values.some((v) => /BASH_ALIASES/.test(v))) return denyAlias()
+    if (!printsOnly && values.some((v) => /BASH_CMDS/.test(v))) return denyRebind('`BASH_CMDS`')
+    if (values.some((v, k) => (main === -1 || k <= main) && /^aliases(?:\[[^\]]*\])?\+?=/.test(v))) return denyAlias()
+    if (name === 'alias' && args.some((w) => w.value.includes('='))) return denyAlias()
+    if (name === 'hash' && args.some((w) => /^-[A-Za-z]*p/.test(w.value))) return denyRebind('`hash -p`')
+    if (DECLARE_NAMES.has(name) && args.some((w) => isDynamicWord(w) && w.value.includes('=') && w.value.split('=')[0]!.includes('$'))) return denyDynamicName()
+    if (name === 'printf') {
+      const at = args.findIndex((w) => w.value === '-v')
+      if (at !== -1 && args[at + 1] !== undefined && isDynamicWord(args[at + 1]!)) return denyDynamicName()
+    }
+    return ALLOW
+  }
+  if (ALIAS_SETTERS.has(name)) return denyAlias()
+  const rest = args.map((w) => w.value).join(' ')
+  if (ITEM_WRITERS.has(name)) {
+    if (args.some((w) => ALIAS_DRIVE.test(w.value))) return denyAlias()
+    if (args.some((w) => FUNCTION_DRIVE.test(w.value)) && mentionsGuarded(rest)) return denyFunctionDrive()
+    const literal = args.filter((w) => !isDynamicWord(w)).map((w) => w.value).join(' ')
+    if (ITEM_CREATORS.has(name) && args.some((w) => isDynamicWord(w)) && mentionsGuarded(literal)) return denyAlias()
+  }
+  if (POWERSHELL_FOLDER_CHANGES.has(name) && args.some((w) => ALIAS_DRIVE.test(w.value) || FUNCTION_DRIVE.test(w.value))) return denyAlias()
+  if (DRIVE_MOUNTERS.has(name) && args.some((w) => /^(?:alias|function)$/i.test(w.value))) return denyAlias()
+  const target = words.findIndex((w) => DRIVE_VARIABLE.test(w.value))
+  if (target !== -1) {
+    const word = values[target]!
+    const glued = word.indexOf('=')
+    if (glued !== -1 || POWERSHELL_ASSIGN.test(values[target + 1] ?? '')) {
+      if (DRIVE_VARIABLE.exec(word)![1]!.toLowerCase() === 'alias') return denyAlias()
+      const value = glued !== -1 ? [word.slice(glued + 1), ...values.slice(target + 1)] : values.slice(target + 2)
+      if (mentionsGuarded(value.join(' '))) return denyFunctionDrive()
+    }
+  }
+  return ALLOW
+}
+
+function stopParsingVerdict(words: Word[], ctx: Ctx): TerminalVerdict {
+  const at = words.findIndex((w) => w.value === '--%')
+  if (at === -1 || ctx.depth >= MAX_DEPTH) return ALLOW
+  const raw = [...words.slice(0, at), ...words.slice(at + 1).map((w): Word => (/%[A-Za-z_][A-Za-z0-9_]*%/.test(w.value) ? { value: w.value, expansion: true } : w))]
+  if (raw.length === 0) return ALLOW
+  return judgeCommandWords(raw.map(wordToken), 'powershell', { ...ctx, depth: ctx.depth + 1 })
 }
 
 const EVERY_WORD_SKIP = new Set(['which', 'whereis', 'type', 'man', 'tldr', 'info', 'whatis', 'apropos', 'help', 'read', 'read-host', 'command', 'find', '~'])
@@ -2161,7 +2450,8 @@ function launcherVerdict(name: string, args: Word[], dialect: ShellDialect, ctx:
     if (p === 'file') return deny('`parallel` here runs commands it reads from a file; the guard cannot read them, so the command was refused — write the commands out')
     if (p === 'reads') return ctx.input?.pipe === true || ctx.input?.file === true ? denyReader('parallel') : ALLOW
     launch = p
-  } else launch = specLaunch(name, args)
+  } else if (name === 'wmic') launch = wmicLaunch(args)
+  else launch = specLaunch(name, args)
   if (launch === null || (launch.at.length === 0 && launch.texts.length === 0)) return ALLOW
   if (ctx.depth >= MAX_DEPTH) return deny('the command nests shells or substitutions too deeply to be read; write it out plainly')
   const base = ctx.folder.current ?? ctx.folder.start
@@ -2228,6 +2518,13 @@ function specLaunch(name: string, args: Word[]): Launch | null {
     if (spec.candidates === 2 && !dashed && k + 1 < args.length) launch.at.push(k + 1)
   }
   return launch
+}
+
+function wmicLaunch(args: Word[]): Launch | null {
+  const lower = args.map((w) => w.value.toLowerCase())
+  const call = lower.indexOf('call')
+  if (call === -1 || lower[call + 1] !== 'create' || args[call + 2] === undefined) return null
+  return { at: [], texts: [args[call + 2]!] }
 }
 
 function watchLaunch(args: Word[]): Launch {
