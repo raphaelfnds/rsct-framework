@@ -3603,10 +3603,11 @@ and a cmd variable (`echo "Build done & (%DATE%)"`), since the extra readings of
 there and the `(` then opens a block; on Linux and macOS, a Laravel test run after a cmd
 folder on a drive or rooted at `/` (`ssh srv "cd /var/www/app && php artisan test"`,
 `cmd.exe /c "cd /mnt/c/proj & php artisan test"`, also from a project on a disposable database),
-and after a cmd folder rooted at `/` a script run that the starting folder's package.json refuses
-(`cmd /c "cd /srv/app && npm run x"`) or that follows a write to a package file
-(`cmd /c cd /x '&' echo > package.json '&' npm run x`), since the second reading looks the script
-up in the starting folder. A `cmd` word the guard does not see run, after a program that is not on the
+and after a cmd folder rooted at `/` a script run that the starting folder's `package.json` or
+`composer.json` refuses (`cmd /c "cd /srv/app && npm run x"`), since the second reading looks the
+script up in the starting folder, and every later script run in the command after a write to a
+package file there (`cmd /c cd /x '&' echo > package.json '&' npm run x`), since that reading
+cannot tell which package file was written. A `cmd` word the guard does not see run, after a program that is not on the
 print-or-search list, is still read as a `cmd` that runs, so some such commands are refused — for
 example `git log --grep cmd --grep "git push"` (git can run a command: `git bisect run cmd /c …`)
 and a command with nine or more bare `cmd` words (`ls cmd cmd …`, which nests too deeply).

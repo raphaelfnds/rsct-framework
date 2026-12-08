@@ -44,8 +44,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
   split by Windows rules. A command is refused if any reading refuses it; nothing refused before
   passes now. New refusals include `cmd /c echo %PATH%` and package scripts such as
-  `echo %npm_package_version%` or `mocha --grep "^unit"`, and on Linux and macOS a Laravel test
-  run or package script after `cd /…` in cmd text. A project gets the new guard when
+  `echo %npm_package_version%` or `mocha --grep "^unit"`, and on Linux and macOS, after `cd /…` or
+  `pushd /…` in cmd text, a Laravel test run, a script the starting folder refuses, or a script
+  run after a write to a package file. A project gets the new guard when
   `/rsct-setup` refreshes `.rsct/scripts/`.
 
 ## [2.27.0] - 2026-11-16
