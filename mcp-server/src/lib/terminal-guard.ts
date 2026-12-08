@@ -19,6 +19,7 @@ import {
   type Manager,
   type ManagerPlan,
   type PackageLister,
+  type PackageListing,
   type PackageReader,
 } from './package-scripts.js'
 import {
@@ -264,6 +265,7 @@ interface PackageState {
   read: PackageReader
   list: PackageLister
   memo: Map<string, TerminalVerdict | null>
+  lists: Map<string, PackageListing>
   bytes: number
 }
 
@@ -282,6 +284,7 @@ interface Ctx {
   databaseTestGuard: boolean
   units: readonly ShellUnit[]
   input?: Input
+  late: { verdict: TerminalVerdict | null }
 }
 
 interface Input {
@@ -1850,6 +1853,8 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
     else if (!WRAPPERS.has(programName(x)) && !(k > program && x.startsWith('-'))) chain = false
   }
   const runner = programPositions(values, program, dialect)
+  const main = runner.at.lastIndexOf(true)
+  const priorUnit: ScriptUnit = main !== -1 && programName(values[main]!) === 'find' ? { wrote: new Set(ctx.unit.wrote), wroteUnknown: ctx.unit.wroteUnknown } : ctx.unit
   recordPackageWrites(command, values, bodies, runner.at, ctx)
   let pending: TerminalVerdict | null = null
   for (let i = 0; i < words.length; i++) {
@@ -1955,7 +1960,355 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
       if (isDeny(cmd)) return cmd
     }
   }
-  return pending ?? ALLOW
+  if (pending !== null) return pending
+  const habit = habitVerdict(words, main, dialect, ctx, priorUnit)
+  if (isDeny(habit)) ctx.late.verdict ??= habit
+  return ALLOW
+}
+
+const EVERY_WORD_SKIP = new Set(['which', 'whereis', 'type', 'man', 'tldr', 'info', 'whatis', 'apropos', 'help', 'read', 'read-host', 'command', 'find', '~'])
+const ARGUMENT_DB_SKIP = new Set(['migrate'])
+const MYSQL_CLIENTS = new Set(['mysql', 'mariadb', 'mysqlsh'])
+const RUN_ALL_PROGRAMS = new Set(['npm-run-all', 'npm-run-all2', 'run-s', 'run-p'])
+const CONCURRENT_SCRIPT = /^(npm|yarn|pnpm|bun):([\s\S]+)$/
+
+type LaunchSpec = {
+  sub?: ReadonlySet<string>
+  values?: ReadonlySet<string>
+  text?: ReadonlySet<string>
+  positionals?: number
+  afterDash?: true
+  dir?: true
+  candidates?: 2
+}
+type Launch = { at: number[]; texts: Word[]; dir?: Word }
+
+const LAUNCHERS: ReadonlyMap<string, LaunchSpec> = new Map<string, LaunchSpec>([
+  ['setsid', {}],
+  ['flock', { values: new Set(['-w', '--timeout', '-E', '--conflict-exit-code']), text: new Set(['-c', '--command']), positionals: 1 }],
+  ['unbuffer', {}],
+  ['caffeinate', { values: new Set(['-t', '-w']) }],
+  ['chronic', {}],
+  ['pkexec', { values: new Set(['--user']) }],
+  ['runuser', { values: new Set(['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-w', '--whitelist-environment']), text: new Set(['-c', '--command', '--session-command']) }],
+  ['firejail', {}],
+  ['faketime', { values: new Set(['--date-prog', '-p']), positionals: 1 }],
+  ['nvm', { sub: new Set(['exec']), candidates: 2 }],
+  ['mise', { sub: new Set(['exec', 'x']), values: new Set(['-j', '--jobs', '-C', '--cd', '-E', '--env']), text: new Set(['-c', '--command']), afterDash: true }],
+  ['op', { sub: new Set(['run']), values: new Set(['--env-file', '--account', '--config', '--encoding', '--session']) }],
+  ['direnv', { sub: new Set(['exec']), positionals: 1, dir: true }],
+  ['aws-vault', { sub: new Set(['exec']), values: new Set(['-d', '--duration', '-t', '--mfa-token', '-r', '--region', '--prompt', '--backend']), positionals: 1 }],
+])
+const WATCH_VALUES = new Set(['-n', '--interval', '-q', '--equexit'])
+const PARALLEL_VALUES = new Set([
+  '-j', '--jobs', '-P', '-S', '--sshlogin', '--sshloginfile', '--slf', '-a', '--arg-file', '--colsep', '-C', '-d', '--delimiter',
+  '-E', '-I', '--joblog', '--results', '--res', '--tmpdir', '--tempdir', '-n', '--max-args', '-N', '-L', '--max-lines', '-l',
+  '--timeout', '--delay', '--retries', '--memfree', '--load', '--halt', '--halt-on-error', '--env', '--workdir', '--wd',
+  '--basefile', '--bf', '--return', '--transferfile', '--tf', '--tagstring', '--tag-string', '--rpl', '--block', '--block-size',
+  '--nice', '--profile', '-J', '--header', '--limit', '--ssh',
+])
+const PARALLEL_SOURCES = new Set([':::', '::::', ':::+', '::::+'])
+
+function habitVerdict(words: Word[], main: number, dialect: ShellDialect, ctx: Ctx, priorUnit: ScriptUnit): TerminalVerdict {
+  if (main === -1) return ALLOW
+  if (isDynamicWord(words[main]!)) return ALLOW
+  const plain = wordCtx(ctx)
+  const name = programName(words[main]!.value)
+  const after = words.slice(main + 1)
+  const launched = launcherVerdict(name, after, dialect, ctx)
+  if (isDeny(launched)) return launched
+  if (name === 'find') return findVerdict(after, dialect, { ...ctx, unit: priorUnit })
+  const reader = scriptReaderVerdict(name, after, ctx)
+  if (isDeny(reader)) return reader
+  if (TEXT_ONLY_PROGRAMS.has(name) || SELF_JUDGED_PROGRAMS.has(name) || SHELL_BUILTINS.has(name) || DISTRO_LAUNCHERS.test(name) || EVERY_WORD_SKIP.has(name)) return ALLOW
+  if (managerCall(name, after) !== null) return ALLOW
+  if (dialect === 'powershell' && name.startsWith('write-')) return ALLOW
+  if (name === 'git') return gitConfigCommands(after).map((c) => judgeText(c, 'bash', plain)).find(isDeny) ?? ALLOW
+  return everyWordVerdict(words, main, plain)
+}
+
+function wordCtx(ctx: Ctx): Ctx {
+  const plain: Ctx = {
+    ...ctx,
+    folder: { ...ctx.folder, stack: [...ctx.folder.stack] },
+    unit: { wrote: new Set(ctx.unit.wrote), wroteUnknown: ctx.unit.wroteUnknown },
+  }
+  delete plain.input
+  return plain
+}
+
+function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdict {
+  for (let k = main + 1; k < words.length; k++) {
+    if (ctx.now() > ctx.workDeadline) return denySlow()
+    const w = words[k]!
+    if (isDynamicWord(w)) continue
+    const name = programName(w.value)
+    const after = words.slice(k + 1)
+    const reader = scriptReaderVerdict(name, after, ctx)
+    if (isDeny(reader)) return reader
+    const call = managerCall(name, after)
+    if (call !== null) {
+      const v = judgeManager(call, ctx, false)
+      if (isDeny(v)) return v
+    }
+    if (ctx.database && !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name)) {
+      const v = wordDatabaseVerdict(name, MYSQL_CLIENTS.has(name) ? after.filter(isMysqlStatementWord) : after, ctx, w.value)
+      if (isDeny(v)) return v
+    }
+    if (/\s/.test(w.value)) {
+      const v = argumentLineVerdict(w.value, ctx)
+      if (isDeny(v)) return v
+    }
+  }
+  return ALLOW
+}
+
+function argumentLineVerdict(text: string, ctx: Ctx): TerminalVerdict {
+  for (const c of splitCommands(lex(text, 'bash').tokens)) {
+    const words = wordsOf(c.tokens)
+    const program = words.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x.value) && !SHELL_KEYWORDS.has(x.value))
+    if (program === -1) continue
+    const main = programPositions(words.map((w) => w.value), program, 'bash').at.lastIndexOf(true)
+    for (let k = main; k < words.length; k++) {
+      if (ctx.now() > ctx.workDeadline) return denySlow()
+      const w = words[k]!
+      if (isDynamicWord(w)) continue
+      const name = programName(w.value)
+      const after = words.slice(k + 1)
+      const reader = scriptReaderVerdict(name, after, ctx)
+      if (isDeny(reader)) return reader
+      const call = managerCall(name, after)
+      if (call !== null) {
+        const v = judgeManager(call, ctx, false)
+        if (isDeny(v)) return v
+      }
+      if (ctx.database && (k === main || (!isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name)))) {
+        const v = wordDatabaseVerdict(name, k > main && MYSQL_CLIENTS.has(name) ? after.filter(isMysqlStatementWord) : after, ctx, w.value)
+        if (isDeny(v)) return v
+      }
+    }
+  }
+  return ALLOW
+}
+
+function isOptionValue(words: Word[], k: number, main: number): boolean {
+  const prev = words[k - 1]
+  return k - 1 > main && prev !== undefined && !isDynamicWord(prev) && /^-./.test(prev.value) && prev.value !== '--' && !prev.value.includes('=')
+}
+
+function isMysqlStatementWord(w: Word): boolean {
+  return isDynamicWord(w) || !w.value.startsWith('--') || /^--(?:execute|init-command)(?:=|$)/.test(w.value)
+}
+
+function wordDatabaseVerdict(name: string, args: Word[], ctx: Ctx, programWord: string): TerminalVerdict {
+  for (const u of dbUnwrap(name, args, scriptPathOf(programWord))) {
+    if (u.tooDeep === true || u.dynamic !== undefined) continue
+    const v = knownToolVerdict(u, [], false, ctx)
+    if (isDeny(v)) return v
+  }
+  return ALLOW
+}
+
+function gitConfigCommands(args: Word[]): string[] {
+  const values = args.map((w) => w.value)
+  const out: string[] = []
+  for (let k = 0; k < args.length; k++) {
+    if (isDynamicWord(args[k]!)) continue
+    if (values[k] === '-c' && args[k + 1] !== undefined && !isDynamicWord(args[k + 1]!)) out.push(values[k + 1]!.replace(/^[^=]*=/, ''))
+    else if (/^-c./.test(values[k]!)) out.push(values[k]!.slice(2).replace(/^[^=]*=/, ''))
+  }
+  const at = gitGlobalEnd(values)
+  if (values[at]?.toLowerCase() === 'config') out.push(...args.slice(at + 1).filter((w) => !isDynamicWord(w) && !w.value.startsWith('-')).map((w) => w.value))
+  return out.map((v) => v.replace(/^!/, ''))
+}
+
+function scriptReaderVerdict(name: string, args: Word[], ctx: Ctx): TerminalVerdict {
+  const named: Array<{ manager: Manager; word: Word; script: string }> = []
+  if (RUN_ALL_PROGRAMS.has(name)) {
+    for (const w of args) {
+      if (!isDynamicWord(w)) {
+        if (w.value === '--') break
+        if (w.value.startsWith('-')) continue
+      }
+      named.push({ manager: 'npm', word: w, script: w.value })
+    }
+  } else if (name === 'concurrently') {
+    for (const w of args) {
+      const m = CONCURRENT_SCRIPT.exec(w.value)
+      if (m !== null) named.push({ manager: m[1] as Manager, word: w, script: m[2]! })
+    }
+  }
+  for (const n of named) {
+    if (isDynamicWord(n.word) && !isLiteralGlob(n.word)) return deny('a package script named by a variable or a substitution cannot be read, so the command was refused — write the script name out')
+    const script = n.script.trim().split(/\s+/)[0] ?? ''
+    if (script === '') continue
+    const call: ManagerCall = { manager: n.manager, args: [{ value: 'run', expansion: false }, { value: script, expansion: false }], exec: false, globs: true }
+    const v = judgeManager(call, ctx, false)
+    if (isDeny(v)) return v
+  }
+  return ALLOW
+}
+
+function isLiteralGlob(w: Word): boolean {
+  return (w.glob === true || w.value.includes('{')) && w.spliced !== true && !/[$`]/.test(w.value)
+}
+
+function launcherVerdict(name: string, args: Word[], dialect: ShellDialect, ctx: Ctx): TerminalVerdict {
+  let launch: Launch | null
+  if (name === 'watch') launch = watchLaunch(args)
+  else if (name === 'parallel') {
+    const p = parallelLaunch(args)
+    if (p === 'file') return deny('`parallel` here runs commands it reads from a file; the guard cannot read them, so the command was refused — write the commands out')
+    if (p === 'reads') return ctx.input?.pipe === true || ctx.input?.file === true ? denyReader('parallel') : ALLOW
+    launch = p
+  } else launch = specLaunch(name, args)
+  if (launch === null || (launch.at.length === 0 && launch.texts.length === 0)) return ALLOW
+  if (ctx.depth >= MAX_DEPTH) return deny('the command nests shells or substitutions too deeply to be read; write it out plainly')
+  const base = ctx.folder.current ?? ctx.folder.start
+  const folder: Folder =
+    launch.dir === undefined
+      ? { ...ctx.folder, stack: [...ctx.folder.stack] }
+      : { start: ctx.folder.start, current: isDynamicWord(launch.dir) ? undefined : resolveFolder(base, launch.dir.value), stack: [] }
+  const inner: Ctx = { ...ctx, depth: ctx.depth + 1, folder }
+  for (const t of launch.texts) {
+    if (isDynamicWord(t)) return deny(`a command passed to ${name} from a variable or a substitution cannot be read, so the command was refused — write the command out`)
+    const v = judgeText(t.value, 'bash', inner)
+    if (isDeny(v)) return v
+  }
+  for (const p of launch.at) {
+    if (p >= args.length) continue
+    const v = judgeCommandWords(args.slice(p).map(wordToken), dialect, inner)
+    if (isDeny(v)) return v
+  }
+  return ALLOW
+}
+
+function specLaunch(name: string, args: Word[]): Launch | null {
+  const spec = LAUNCHERS.get(name)
+  if (spec === undefined) return null
+  let k = 0
+  if (spec.sub !== undefined) {
+    while (k < args.length && !isDynamicWord(args[k]!) && args[k]!.value.startsWith('-')) k++
+    if (k >= args.length || isDynamicWord(args[k]!) || !spec.sub.has(args[k]!.value)) return null
+    k++
+  }
+  const launch: Launch = { at: [], texts: [] }
+  for (let j = k; j < args.length && spec.text !== undefined; j++) {
+    const w = args[j]!
+    if (isDynamicWord(w) && !w.value.startsWith('-')) continue
+    const eq = w.value.indexOf('=')
+    if (eq > 0 && spec.text.has(w.value.slice(0, eq))) launch.texts.push({ value: w.value.slice(eq + 1), expansion: w.expansion })
+    else if (spec.text.has(w.value) && args[j + 1] !== undefined) launch.texts.push(args[++j]!)
+  }
+  let positionals = spec.positionals ?? 0
+  let dashed = false
+  for (; k < args.length; k++) {
+    const w = args[k]!
+    if (!isDynamicWord(w)) {
+      if (w.value === '--') {
+        dashed = true
+        k++
+        break
+      }
+      if (w.value.startsWith('-') && w.value !== '-') {
+        if (!w.value.includes('=') && (spec.values?.has(w.value) === true || spec.text?.has(w.value) === true)) k++
+        continue
+      }
+    }
+    if (spec.afterDash === true) continue
+    if (positionals > 0) {
+      if (spec.dir === true && launch.dir === undefined) launch.dir = w
+      positionals--
+      continue
+    }
+    break
+  }
+  if (k < args.length) {
+    launch.at.push(k)
+    if (spec.candidates === 2 && !dashed && k + 1 < args.length) launch.at.push(k + 1)
+  }
+  return launch
+}
+
+function watchLaunch(args: Word[]): Launch {
+  let k = 0
+  for (; k < args.length; k++) {
+    const w = args[k]!
+    if (isDynamicWord(w) || !w.value.startsWith('-') || w.value === '-') break
+    if (w.value === '--') {
+      k++
+      break
+    }
+    if (WATCH_VALUES.has(w.value)) k++
+  }
+  if (k >= args.length) return { at: [], texts: [] }
+  return { at: [k], texts: [{ value: args.slice(k).map((w) => w.value).join(' '), expansion: false }] }
+}
+
+function parallelLaunch(args: Word[]): Launch | 'reads' | 'file' {
+  let k = 0
+  for (; k < args.length; k++) {
+    const w = args[k]!
+    if (isDynamicWord(w) || !w.value.startsWith('-') || w.value === '-') break
+    if (w.value === '--') {
+      k++
+      break
+    }
+    if (PARALLEL_VALUES.has(w.value)) k++
+  }
+  const isSource = (w: Word): boolean => !isDynamicWord(w) && PARALLEL_SOURCES.has(w.value)
+  let end = k
+  while (end < args.length && !isSource(args[end]!)) end++
+  const command = args.slice(k, end).map((w) => w.value).join(' ')
+  const sources: Word[] = []
+  let fromFile = false
+  for (let j = end; j < args.length; j++) {
+    const w = args[j]!
+    if (isSource(w)) {
+      fromFile = w.value.startsWith('::::')
+      continue
+    }
+    if (!fromFile) sources.push(w)
+  }
+  if (command === '') {
+    if (end >= args.length) return 'reads'
+    if (args.slice(end).some((w) => isSource(w) && w.value.startsWith('::::'))) return 'file'
+    return { at: [], texts: sources }
+  }
+  const texts: Word[] = [{ value: command, expansion: false }]
+  for (const s of sources) {
+    const filled = command.includes('{}') ? command.split('{}').join(s.value) : `${command} ${s.value}`
+    texts.push({ value: filled, expansion: false })
+  }
+  return { at: [], texts }
+}
+
+function findVerdict(args: Word[], dialect: ShellDialect, ctx: Ctx): TerminalVerdict {
+  if (ctx.depth >= MAX_DEPTH) return deny('the command nests shells or substitutions too deeply to be read; write it out plainly')
+  const values = args.map((a) => a.value)
+  let k = 0
+  while (k < args.length && !isDynamicWord(args[k]!) && /^-(?:[HLP]+|D|O\d*)$/.test(values[k]!)) k += values[k] === '-D' ? 2 : 1
+  const roots: Word[] = []
+  while (k < args.length && (isDynamicWord(args[k]!) || !/^[-(!),]/.test(values[k]!))) roots.push(args[k++]!)
+  if (roots.length === 0) roots.push({ value: '.', expansion: false })
+  const base = ctx.folder.current ?? ctx.folder.start
+  for (; k < args.length; k++) {
+    if (isDynamicWord(args[k]!) || !FIND_EXEC.has(values[k]!)) continue
+    let end = k + 1
+    while (end < args.length && (isDynamicWord(args[end]!) || (values[end] !== ';' && values[end] !== '+'))) end++
+    const span = args.slice(k + 1, end).map(wordToken)
+    if (span.length > 0) {
+      const folders: Folder[] = values[k]!.endsWith('dir')
+        ? roots.map((r) => ({ start: isDynamicWord(r) ? ctx.folder.start : resolveFolder(base, r.value), current: undefined, stack: [] }))
+        : [{ ...ctx.folder, stack: [...ctx.folder.stack] }]
+      for (const folder of folders) {
+        const v = judgeCommandWords(span, dialect, { ...ctx, depth: ctx.depth + 1, folder })
+        if (isDeny(v)) return v
+      }
+    }
+    k = end
+  }
+  return ALLOW
 }
 
 function changeFolder(name: string, args: Word[], dialect: ShellDialect, folder: Folder): void {
@@ -2029,7 +2382,8 @@ function wroteInto(ctx: Ctx, folder: string): boolean {
   return ctx.unit.wroteUnknown || ctx.unit.wrote.has(folder)
 }
 
-type ManagerCall = { manager: Manager; args: Word[]; exec: boolean }
+type ManagerCall = { manager: Manager; args: Word[]; exec: boolean; globs?: true }
+type ScriptPlan = ManagerPlan & { globs?: true }
 
 function managerCall(name: string, after: Word[]): ManagerCall | null {
   const manager = MANAGERS.get(name)
@@ -2060,7 +2414,8 @@ function wordToken(w: Word): Token {
 
 function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerdict {
   const values = call.args.map((w) => w.value)
-  const plan: ManagerPlan | null = call.exec ? null : planManager(call.manager, values)
+  const planned = call.exec ? null : planManager(call.manager, values)
+  const plan: ScriptPlan | null = planned !== null && call.globs === true ? { ...planned, globs: true } : planned
   const exec = plan ?? planExecRunner(values)
   for (const code of exec.execCode) {
     if (isDynamicWord(call.args[code.at]!)) return deny('code passed to a package manager from a variable or a substitution cannot be read, so the command was refused — write the code out')
@@ -2096,10 +2451,54 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
     const v = judgePackageScripts(call.manager, plan, dir, ctx)
     if (isDeny(v)) return v
   }
+  if (ctx.folder.current === undefined && ctx.folder.start !== undefined) {
+    const v = judgePackagesUnder(call.manager, plan, ctx.folder.start, ctx)
+    if (isDeny(v)) ctx.late.verdict ??= v
+  }
   return ALLOW
 }
 
-function judgePackageScripts(manager: Manager, plan: ManagerPlan, dir: string, ctx: Ctx): TerminalVerdict {
+function judgePackagesUnder(manager: Manager, plan: ScriptPlan, root: string, ctx: Ctx): TerminalVerdict {
+  const key = `${root}\u0000${plan.file}`
+  let listing = ctx.pkg.lists.get(key)
+  if (listing === undefined) {
+    listing = ctx.pkg.list(root, plan.file)
+    ctx.pkg.lists.set(key, listing)
+  }
+  if (!listing.complete) {
+    return deny(`this command runs a package script in a folder the guard cannot tell, and ${root} holds more package files than the guard reads, so it was refused — change into the package folder by name, or the developer runs it`)
+  }
+  const flat: ScriptPlan = { ...plan, workspaces: false }
+  for (const path of listing.files) {
+    if (ctx.now() > ctx.workDeadline) return denySlow()
+    const v = judgePackageScripts(manager, flat, dirname(path), ctx)
+    if (isDeny(v)) return v
+  }
+  return ALLOW
+}
+
+function scriptsLike(json: Record<string, unknown>, pattern: string): string[] {
+  const scripts = json.scripts
+  if (scripts === null || typeof scripts !== 'object') return []
+  let source = ''
+  for (const ch of pattern) {
+    if (ch === '*') source += '.*'
+    else if (ch === '?') source += '.'
+    else if (ch === '{') source += '(?:'
+    else if (ch === '}') source += ')'
+    else if (ch === ',') source += '|'
+    else source += ch.replace(/[.+^$()|[\]\\]/g, '\\$&')
+  }
+  let like: RegExp
+  try {
+    like = new RegExp(`^${source}$`, 's')
+  } catch {
+    return Object.keys(scripts)
+  }
+  return Object.keys(scripts).filter((k) => like.test(k))
+}
+
+function judgePackageScripts(manager: Manager, plan: ScriptPlan, dir: string, ctx: Ctx): TerminalVerdict {
   if (ctx.now() > ctx.workDeadline) return denySlow()
   if (wroteInto(ctx, resolve(dir))) return denyWriteThenRun()
   const found = findUp(dir, plan.file, ctx.pkg.read)
@@ -2126,8 +2525,10 @@ function judgePackageScripts(manager: Manager, plan: ManagerPlan, dir: string, c
   }
   for (const f of files) {
     for (const name of plan.names) {
-      const v = judgeScriptName(manager, f.path, f.json, name, ctx)
-      if (isDeny(v)) return v
+      for (const each of plan.globs === true && /[*?{]/.test(name) ? scriptsLike(f.json, name) : [name]) {
+        const v = judgeScriptName(manager, f.path, f.json, each, ctx)
+        if (isDeny(v)) return v
+      }
     }
   }
   return ALLOW
@@ -2141,7 +2542,10 @@ function judgeScriptName(manager: Manager, path: string, json: Record<string, un
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames('init or clone', ctx.units) : ALLOW
   if (texts.length === 0) return ALLOW
   ctx.pkg.memo.set(running, null)
+  const lateBefore = ctx.late.verdict
   const v = judgeScriptTexts(texts, dirname(path), ctx)
+  const late = ctx.late.verdict
+  if (lateBefore === null && late !== null && isDeny(late)) ctx.late.verdict = deny(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${late.reason}`)
   ctx.pkg.memo.delete(running)
   const verdict = isDeny(v) ? deny(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${v.reason}`) : ALLOW
   ctx.pkg.memo.set(key, verdict)
@@ -2905,13 +3309,16 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
       read: options.readPackage ?? defaultPackageReader,
       list: options.listPackages ?? defaultPackageLister,
       memo: new Map(),
+      lists: new Map(),
       bytes: Buffer.byteLength(text, 'utf8'),
     },
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
     units: [],
+    late: { verdict: null },
   }
-  return judgeText(text, options.dialect ?? 'bash', ctx)
+  const v = judgeText(text, options.dialect ?? 'bash', ctx)
+  return isDeny(v) ? v : (ctx.late.verdict ?? ALLOW)
 }
 
 function denySlow(): TerminalVerdict {
