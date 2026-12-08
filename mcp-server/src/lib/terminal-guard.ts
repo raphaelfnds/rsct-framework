@@ -932,13 +932,17 @@ function splitCommands(tokens: Token[], firstPiped = false): Command[] {
 
 type Word = { value: string; expansion: boolean; glob?: true; spliced?: true; quoted?: true; listed?: true; procsub?: true }
 
-function programPositions(values: string[], program: number, dialect: ShellDialect, launchers = false): { at: boolean[]; xargs: boolean[] } {
+function programPositions(values: string[], program: number, dialect: ShellDialect, launchers = false, walked?: Set<number>): { at: boolean[]; xargs: boolean[] } {
   const at: boolean[] = []
   const xargs: boolean[] = []
   if (program === -1) return { at, xargs }
   let viaXargs = false
   let k = program
   while (k < values.length) {
+    if (walked !== undefined) {
+      if (walked.has(k)) break
+      walked.add(k)
+    }
     const name = programName(values[k]!)
     at[k] = true
     xargs[k] = viaXargs
@@ -2501,7 +2505,7 @@ function cmdWordSource(w: Word, values: string[], program: number, i: number, di
   }
   while (first !== -1 && (programName(values[first] ?? '') === 'command' || programName(values[first] ?? '') === 'builtin')) first++
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ''))) return null
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, first, i, dialect)) return null
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, program, i, dialect) && !followsCmdLauncher(values, first, i, dialect)) return null
   return 'switch'
 }
 
@@ -2521,8 +2525,9 @@ function launchedPositions(values: string[], program: number, dialect: ShellDial
   const out = new Set<number>()
   const roots = [program]
   const seen = new Set(roots)
-  while (roots.length > 0) {
-    programPositions(values, roots.pop()!, dialect, true).at.forEach((at, k) => {
+  const walked = new Set<number>()
+  for (let q = 0; q < roots.length; q++) {
+    programPositions(values, roots[q]!, dialect, true, walked).at.forEach((at, k) => {
       if (!at) return
       out.add(k)
       if (programName(values[k]!) !== 'start') return

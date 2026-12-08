@@ -349,6 +349,8 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [BASH, 'bin/cmd.exe /c "echo %PATH%"', 'a relative cmd path that runs counts as a relative path'],
     [PS, r`cd C:\Windows\System32; $r = winpty .\cmd.exe /c 'g^it push'`, 'the launcher walk starts at a PowerShell assignment instead of the program after it'],
     [BASH, `start /DC:/Windows/System32 "" ./cmd.exe /c 'g^it push'`, 'a glued start folder written with forward slashes takes the place of the program start runs'],
+    [BASH, `command -p winpty ./cmd.exe /c 'g^it push'`, 'the launcher walk starts only after the options of command'],
+    [BASH, `command -- start ./cmd.exe /c 'g^it push'`, 'the launcher walk starts only after the options of command'],
   ] as Array<[ShellDialect, string, string]>)('[%s] still reads a cmd word that may run: %s (reddens if %s)', (dialect, command) => {
     expect(judge(command, dialect).verdict).toBe('deny')
   })
@@ -444,6 +446,11 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [`ssh winhost 'if exist x @(echo a) ( %P% -c "DELETE FROM users" )'`, 'an @ before the parenthesis hides the block'],
     [`ssh winhost 'echo "a & if exist @( %P% -c "DELETE FROM users" )"'`, 'only the words before an @ are asked whether a block opens'],
     [`ssh winhost 'echo a & ;( %P% -c "DELETE FROM users" )'`, 'a cmd delimiter before the parenthesis hides the block'],
+    [`ssh winhost 'echo a & ,( %P% -c "DELETE FROM users" )'`, 'a cmd delimiter before the parenthesis hides the block'],
+    [`ssh winhost 'echo a & =( %P% -c "DELETE FROM users" )'`, 'a cmd delimiter before the parenthesis hides the block'],
+    [`ssh winhost 'for %i in (a) do , @( %P% -c "DELETE FROM users" )'`, 'only the last word made of @ , ; or = is skipped'],
+    [`ssh winhost '@ if exist x ( %P% -c "DELETE FROM users" )'`, 'a lone @ word before the program is not skipped'],
+    [`ssh winhost '@ %P% -c "DELETE FROM users"'`, 'a lone @ word before the program is not skipped'],
   ])('refuses a cmd variable as the program inside a block behind a text parenthesis or an @: %s (reddens if %s)', (command) => {
     const v = judge(command, BASH)
     expect(v.verdict === 'deny' && v.reason).toMatch(/a command run from an unquoted variable/)
@@ -470,6 +477,8 @@ describe('terminal guard — which cmd words are read with cmd rules', () => {
     [`ssh winhost 'echo (a & (b) ) (%X%)'`, 'a closing parenthesis leaves the block it closes on the stack'],
     [`ssh winhost 'echo a @(%X%)'`, 'the words before an @ are dropped too'],
     [`ssh winhost '(echo b) & echo (a) (%X%)'`, 'a block that closed still counts as open'],
+    [`ssh winhost 'if exist x a=b (%X%)'`, 'a word that holds @ , ; or = among other characters is skipped'],
+    [`ssh winhost 'for %i in (a) do @echo (%X%)'`, 'a word that starts with @ is skipped'],
   ])('allows a cmd variable that is not a program: %s (reddens if %s)', (command) => {
     expect(judge(command, BASH).verdict).toBe('allow')
   })

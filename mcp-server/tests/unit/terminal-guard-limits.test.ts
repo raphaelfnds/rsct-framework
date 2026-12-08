@@ -86,6 +86,13 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     expect(v.verdict === 'deny' && v.reason).toMatch(/could not finish judging this command in time/)
   })
 
+  it('follows start through a long run of path words in linear time (reddens if each path word walks the rest of the chain again)', () => {
+    const one = `start ${'/x/env '.repeat(2035)}x/cmd`
+    const r = timed([one, one, one, one].join(' ; '))
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS / 3)
+  })
+
   it('refuses when judging runs past its time budget', () => {
     let t = 0
     const now = () => (t += 1000)

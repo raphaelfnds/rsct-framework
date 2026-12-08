@@ -395,26 +395,22 @@ function piece(w: CmdWord, from: number, to?: number): CmdWord {
 }
 
 function normalizeHead(words: CmdWord[]): CmdWord[] {
-  const out = [...words]
-  while (out.length > 0) {
-    const head = out[0]!
-    const lead = /^[@,;=]+/.exec(head.raw)?.[0].length ?? 0
-    if (lead === head.raw.length) {
-      out.shift()
-      continue
-    }
-    const w = lead > 0 ? piece(head, lead) : head
-    const quoteAt = w.raw.indexOf('"')
-    const prefix = quoteAt === -1 ? w.raw : w.raw.slice(0, quoteAt)
-    const cuts = [prefix.search(/[,;=]/), GLUED.exec(w.raw)?.[1]!.length ?? -1].filter((n) => n > 0)
-    const at = cuts.length === 0 ? -1 : Math.min(...cuts)
-    if (at === -1) out[0] = w
-    else {
-      const rest = piece(w, at).raw.replace(/^[,;=+[\]]+/, '')
-      const tail = rest.length > 0 ? [piece(w, w.raw.length - rest.length)] : []
-      out.splice(0, 1, piece(w, 0, at), ...tail)
-    }
-    return out
+  let first = 0
+  while (first < words.length && /^[@,;=]*$/.test(words[first]!.raw)) first++
+  const out = words.slice(first)
+  if (out.length === 0) return out
+  const head = out[0]!
+  const lead = /^[@,;=]+/.exec(head.raw)?.[0].length ?? 0
+  const w = lead > 0 ? piece(head, lead) : head
+  const quoteAt = w.raw.indexOf('"')
+  const prefix = quoteAt === -1 ? w.raw : w.raw.slice(0, quoteAt)
+  const cuts = [prefix.search(/[,;=]/), GLUED.exec(w.raw)?.[1]!.length ?? -1].filter((n) => n > 0)
+  const at = cuts.length === 0 ? -1 : Math.min(...cuts)
+  if (at === -1) out[0] = w
+  else {
+    const rest = piece(w, at).raw.replace(/^[,;=+[\]]+/, '')
+    const tail = rest.length > 0 ? [piece(w, w.raw.length - rest.length)] : []
+    out.splice(0, 1, piece(w, 0, at), ...tail)
   }
   return out
 }
