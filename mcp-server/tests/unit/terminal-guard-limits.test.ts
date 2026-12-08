@@ -77,12 +77,12 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     expect(judgeCommand(`echo ${'a'.repeat(MAX_COMMAND_BYTES - 1024)}`, { resolveAlias: NO_ALIASES }).verdict).toBe('allow')
   })
 
-  it('stops reading cmd text once its time budget runs out (reddens if the readings do not check the budget)', () => {
+  it('stops reading cmd text once its time budget runs out, well inside the hook bound (reddens if the readings do not check the budget)', () => {
     const pre = '"q" ' + '^'.repeat(64) + 'x ' + '| '.repeat(8) + '& if %a%==!b! ' + 'for '.repeat(60)
     const command = `cmd '${pre}${'('.repeat(MAX_COMMAND_BYTES - 1024 - pre.length)}' ; git push`
     const start = performance.now()
     const v = judgeCommand(command, { resolveAlias: NO_ALIASES, workBudgetMs: 50 })
-    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+    expect(performance.now() - start).toBeLessThan(BOUND_MS / 3)
     expect(v.verdict === 'deny' && v.reason).toMatch(/could not finish judging this command in time/)
   })
 

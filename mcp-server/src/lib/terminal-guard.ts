@@ -2501,7 +2501,7 @@ function cmdWordSource(w: Word, values: string[], program: number, i: number, di
   }
   while (first !== -1 && (programName(values[first] ?? '') === 'command' || programName(values[first] ?? '') === 'builtin')) first++
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ''))) return null
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, program, i, dialect)) return null
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, first, i, dialect)) return null
   return 'switch'
 }
 
@@ -2533,7 +2533,7 @@ function launchedPositions(values: string[], program: number, dialect: ShellDial
           if (START_VALUE_SWITCHES.has(x.toLowerCase())) j++
           continue
         }
-        found++
+        if (!x.startsWith('/')) found++
         if (!seen.has(j)) {
           seen.add(j)
           roots.push(j)

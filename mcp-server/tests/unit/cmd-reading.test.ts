@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, DENY_CMD_FOR_F, type CmdSource } from '../../src/lib/cmd-reading.js'
+import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, DENY_CMD_FOR_F, DENY_SLOW, type CmdSource } from '../../src/lib/cmd-reading.js'
 import { STRICT_PREFIX } from '../../src/lib/cmd-strict.js'
 
 const r = String.raw
@@ -80,6 +80,20 @@ describe('cmdReadings — the reading depends on where the text comes from', () 
 
   it('reads every source also without its CR characters (reddens if the reading without CR characters is dropped)', () => {
     for (const source of ['switch', 'stdin', 'script', 'uncertain'] as const) expect(anyHas('gi\rt push', "'git' 'push'", source)).toBe(true)
+  })
+
+  it('checks the time budget also in the reading without CR characters (reddens if that reading ignores the budget)', () => {
+    let checks = 0
+    cmdReadings('echo a b', 'uncertain', () => {
+      checks++
+      return false
+    })
+    let calls = 0
+    expect(cmdReadings('echo a\r b', 'uncertain', () => calls++ >= checks)).toContainEqual({ deny: DENY_SLOW })
+  })
+
+  it('skips the reading without CR characters once the first reading refuses (reddens if it still runs)', () => {
+    expect(deniesOf("for /f %i in ('x') do y\r")).toEqual([DENY_CMD_FOR_F])
   })
 })
 

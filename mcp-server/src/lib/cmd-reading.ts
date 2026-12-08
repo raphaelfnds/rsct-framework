@@ -84,7 +84,8 @@ export function cmdLines(words: string[]): string[] {
 
 export function cmdReadings(text: string, source: CmdSource, expired: () => boolean = () => false): CmdReading[] {
   const out = readingsOf(text, source, expired)
-  return text.includes('\r') ? [...out, ...readingsOf(text.replace(/\r/g, ''), source, expired)] : out
+  if (!text.includes('\r') || out.some((r) => 'deny' in r)) return out
+  return [...out, ...readingsOf(text.replace(/\r/g, ''), source, expired)]
 }
 
 function readingsOf(text: string, source: CmdSource, expired: () => boolean): CmdReading[] {
@@ -108,7 +109,7 @@ function imitationReadings(text: string, expired: () => boolean): CmdReading[] {
       if (seen.has(key)) continue
       seen.add(key)
       if ('deny' in r) out.push({ deny: r.deny })
-      else if (r.lines.length > 0) out.push({ bash: r.lines.join('\n') })
+      else if (r.lines.length > 0) out.push({ bash: key })
     }
   }
   return out
@@ -562,10 +563,16 @@ function forReadsCommand(commands: CmdCommand[], k: number): boolean {
 }
 
 function opensBlock(before: CmdCommand, closedBlock: boolean): boolean {
-  if (before.words.length === 0) return before.openedBy !== ')' || closedBlock
-  const head = normalizeHead(before.words)
+  let n = before.words.length
+  while (n > 0 && /^[@,;=]+$/.test(before.words[n - 1]!.raw)) n--
+  return opensAfter(before.words, before.openedBy, closedBlock) || (n < before.words.length && opensAfter(before.words.slice(0, n), before.openedBy, closedBlock))
+}
+
+function opensAfter(words: CmdWord[], openedBy: CmdCommand['openedBy'], closedBlock: boolean): boolean {
+  if (words.length === 0) return openedBy !== ')' || closedBlock
+  const head = normalizeHead(words)
   const name = lower(head[0])
-  if (name === null || !BLOCK_OPENERS.has(name) || (name !== 'if' && before.openedBy !== ')')) return false
+  if (name === null || !BLOCK_OPENERS.has(name) || (name !== 'if' && openedBy !== ')')) return false
   const rest = head.slice(1).flatMap(splitDelims)
   return valueStarts(name, rest).has(rest.length)
 }
@@ -573,6 +580,7 @@ function opensBlock(before: CmdCommand, closedBlock: boolean): boolean {
 function translate(commands: CmdCommand[], real: boolean): Lines {
   const lines: string[] = []
   const blocks: boolean[] = []
+  let open = 0
   let before = 0
   let closedBlock = true
   let opens: boolean | null = null
@@ -584,8 +592,13 @@ function translate(commands: CmdCommand[], real: boolean): Lines {
     if (c.openedBy === '(') {
       if (opens === null) opens = opensBlock(commands[before]!, closedBlock)
       block = opens
+      if (block) open++
       blocks.push(block)
-    } else if (c.openedBy === ')') closed = blocks.pop() ?? false
+    } else if (c.openedBy === ')') {
+      const popped = blocks.pop() ?? false
+      if (popped) open--
+      closed = popped || open > 0
+    }
     const r = commandLines(c.words, c.redirs, real || block)
     if (c.words.length > 0 || c.openedBy !== '(') {
       before = k
