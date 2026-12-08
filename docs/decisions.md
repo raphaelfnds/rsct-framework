@@ -3484,8 +3484,8 @@ they describe are unchanged and still run first.
    not see it run — except, where the guard does not see it run, a `cmd` word given as an argument
    to a program on the guard's list of programs that only print or search text (`echo`, `printf`,
    `grep`, `rg`, `cat`, `Write-Output`, `Select-String` and the others of ADR-036), also after a
-   PowerShell assignment (`$x = Write-Output cmd …`) or after `command` or `builtin`, and a `cmd`
-   written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd) unless the
+   PowerShell assignment (`$x = Write-Output cmd …`) or after `command` or `builtin` without options,
+   and a `cmd` written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd) unless the
    path goes through `System32`, `SysWOW64` or `Sysnative` (`Windows/System32/cmd.exe` is the system
    cmd when run from `C:\`) or a launcher or wrapper runs it (`winpty ./cmd.exe`, `start ./cmd.exe`
    and `env -S ./cmd` run the system cmd from `C:\Windows\System32`; `timeout 60 ./cmd`,
