@@ -24,10 +24,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not see it run, one that a program which only prints or searches text receives (`echo`,
   `printf`, `grep`, `rg`, `Write-Output` and the others the guard lists), also after a PowerShell
   assignment or `command` or `builtin` without options, and a `cmd` written as a relative path
-  (`./cmd`) that does not go
-  through `System32`, `SysWOW64` or `Sysnative` and that no launcher or wrapper (`winpty`, `start`,
-  `env -S`, `timeout`, …) runs. Package scripts get it
-  on every OS. Text
+  (`./cmd`) that does not go through `System32`, `SysWOW64` or `Sysnative` and that no launcher
+  or wrapper (`winpty`, `start`, `env -S`, `timeout`, …) runs. Package scripts get it on every OS.
+  Text
   whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch, and a
   switch after a program the guard cannot read (`$X /c …`) — is read imitating cmd every way it may
   read it; there a `for /f` that runs a command, a builtin line over 64 words, more than four
