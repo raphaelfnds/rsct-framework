@@ -94,6 +94,11 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     ['bash', 'ssh text with four for loops, carets and pipes', `ssh winhost '${'for %i in (a b c d e f g h) do echo ^^%i | '.repeat(4)}more !x'`, 'allow'],
     ['powershell', 'eight nested cmd with carets and variables', `${'cmd /c '.repeat(8)}start "" start "" echo ^ "x" %A%`, 'deny'],
     ['bash', 'ssh text with too many ways to read it', `ssh winhost '${'for %i in (a b c d e f g h) do (echo ^^x | p%i !a! %b% %c% ^| git %i) '.repeat(3)}'`, 'deny'],
+    ['bash', 'a long run of slashes after cmd', `cmd ${'/'.repeat(5000)}x & git push`, 'deny'],
+    ['bash', 'a long run of slashes after a cmd word that grep searches for', `grep -n cmd ${'/'.repeat(5000)}x ; git push`, 'deny'],
+    ['powershell', 'a long run of slashes inside a word after cmd', `cmd a${'/'.repeat(5000)}x; git push`, 'deny'],
+    ['bash', 'ssh text with thousands of for headers and no closing parenthesis', `ssh winhost '${'for\u00a0%a\u00a0in\u00a0('.repeat(4500)}' ; git push`, 'deny'],
+    ['bash', 'the same for headers after a cmd word that grep searches for', `grep -n cmd '${'for\u00a0%a\u00a0in\u00a0('.repeat(1600)}' ; git push`, 'deny'],
   ] as Array<[ShellDialect, string, string, string]>)('cmd readings: %s — %s, judged within the time bound', (dialect, _name, command, verdict) => {
     const r = timed(command, dialect)
     expect(r.verdict).toBe(verdict)

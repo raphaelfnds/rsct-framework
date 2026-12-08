@@ -107,7 +107,6 @@ const START_PROCESS_PARAMS: ReadonlyMap<string, 'program' | 'arguments' | 'value
   ['confirm', 'switch'],
 ])
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'xargs', 'builtin'])
-const TEXT_PROGRAMS = new Set(['echo', 'printf', 'write-output', 'write-host'])
 const RUNNERS = new Set([...WRAPPERS, 'timeout', 'busybox', 'stdbuf', 'ionice', 'chrt', 'taskset'])
 const POWERSHELL_INVOKE = new Set(['&', '.'])
 
@@ -1448,7 +1447,7 @@ function readerVerdict(name: string, args: Word[], dialect: ShellDialect, piped:
     if (named !== -1) return values[named + 1] === '-' ? denyReader(name) : ALLOW
     return values.some((v) => !v.startsWith('-')) && !values.includes('-') ? ALLOW : denyReader(name)
   }
-  if (name === 'cmd') return piped && (!values.some((v) => /^\/[ckCK]$/.test(v)) || cmdCommandText(values).bodiesAreCommands) ? denyReader(name) : ALLOW
+  if (name === 'cmd') return piped && cmdReadsPipe(values) ? denyReader(name) : ALLOW
   if (dialect === 'powershell' && (name === 'iex' || name === 'invoke-expression')) return piped && values.length === 0 ? denyReader(name) : ALLOW
   if (INTERPRETER_FLAGS.has(name)) {
     const flag = INTERPRETER_FLAGS.get(name)!
@@ -1685,7 +1684,11 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx)
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
-    else if (name === 'cmd' || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, i > program && TEXT_PROGRAMS.has(programName(values[program]!)) ? null : 'switch')
+    else if (name === 'cmd' || isComSpecWord(w)) {
+      const source = runs ? 'switch' : cmdWordSource(w, values, program, i, dialect)
+      v = judgeCmdRunner(rest(), bodies, ctx, source)
+      if (!isDeny(v) && piped && (runs || followsCmdLauncher(words, program, i, dialect)) && cmdReadsPipe(rest())) v = denyReader('cmd')
+    }
     else if (name === 'wsl') v = judgeWslRunner(rest(), ctx)
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', ctx)
     else if (name === 'ssh') v = judgeSshRunner(rest(), ctx)
@@ -2484,6 +2487,33 @@ function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {
     if (isDeny(v)) return deny(v.reason.replace(CMD_VALUE, 'a cmd variable (`%…%` or `!…!`)'))
   }
   return ALLOW
+}
+
+function cmdReadsPipe(args: string[]): boolean {
+  return !args.some((v) => /^\/[ckCK]$/.test(v)) || cmdCommandText(args).bodiesAreCommands
+}
+
+function cmdWordSource(w: Word, values: string[], program: number, i: number, dialect: ShellDialect): CmdSource | null {
+  let first = program
+  if (dialect === 'powershell') {
+    while (first !== -1 && /^(?:\[[^\]]*\])*\$/.test(values[first] ?? '') && /^(?:\?\?|[-+*/%])?=$/.test(values[first + 1] ?? '')) first += 2
+  }
+  while (first !== -1 && (programName(values[first] ?? '') === 'command' || programName(values[first] ?? '') === 'builtin')) first++
+  if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ''))) return null
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value)) return null
+  return 'switch'
+}
+
+function followsCmdLauncher(words: Word[], program: number, i: number, dialect: ShellDialect): boolean {
+  if (program === -1 || i <= program) return false
+  for (let k = program; k < i; k++) {
+    const value = words[k]!.value
+    const name = programName(value)
+    if (name === 'start') return true
+    if (k === program && dialect === 'powershell' && POWERSHELL_INVOKE.has(value)) continue
+    if (name !== 'winpty' && !WRAPPERS.has(name) && !/^[-/]/.test(value) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return false
+  }
+  return true
 }
 
 function isComSpecWord(w: Word): boolean {

@@ -19,7 +19,7 @@ type Redir = { op: string; target: CmdWord | null }
 type CmdCommand = { words: CmdWord[]; redirs: Redir[]; piped: boolean; openedBy: string | null }
 type Lines = { lines: string[] } | { deny: string }
 
-const SWITCH = /^\/\/?(?:[^/]*\/\/?)*?([ckr])(.*)$/is
+const SWITCH = /^\/(?:[^/]*\/)*?([ckr])(.*)$/is
 const UNREADABLE = '\ue000'
 const VALUE = '$RSCT_CMD_VALUE'
 const PERCENT_SPAN = /%[^%\r\n]+%/g
@@ -28,8 +28,10 @@ const FOLDER_UNKNOWN = `cd -- ${VALUE}`
 const FOLDER_NAMES = /^(cd|chdir|pushd|popd)$/i
 const FOLDER_GLUED = /^(cd|chdir|pushd|popd)[^a-z0-9]/i
 const RUNNERS = new Set(['if', 'else', 'call', 'start', 'do', 'for'])
+const BLOCK_OPENERS = new Set(['if', 'else', 'do'])
 const GLUED = /^(for|if|else|call|start|do)(?=[/+[\]().:\\"])/i
-const FOR_HEADER = /(?:^|[\s&|()@])for\s[^\n]*?%%?(\S)\s+in\s*\(([^)]*)\)/gi
+const FOR_START = /(?:^|[\s&|()@])for\s/gi
+const FOR_IN = /%%?(\S)\s+in\s*\(/iy
 const MAX_VARIANTS = 128
 const IF_OPERATORS = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq'])
 const START_VALUE_SWITCHES = new Set(['/d', '/node', '/affinity'])
@@ -126,11 +128,44 @@ function textVariants(text: string): string[] | null {
   return [...set]
 }
 
-function forVariants(text: string): string[] {
-  const headers = [...text.matchAll(FOR_HEADER)].slice(0, MAX_FOR_HEADERS).map((m) => {
-    const name = m[1]!
+function forHeaders(text: string): Array<{ end: number; name: string; set: string }> {
+  const sets: Array<{ at: number; name: string; open: number; close: number }> = []
+  let close = -1
+  for (let p = text.indexOf('%'); p !== -1; p = text.indexOf('%', p + 1)) {
+    FOR_IN.lastIndex = p
+    const m = FOR_IN.exec(text)
+    if (m === null) continue
+    const open = p + m[0].length
+    if (close < open) close = text.indexOf(')', open)
+    if (close === -1) break
+    sets.push({ at: p, name: m[1]!, open, close })
+  }
+  const out: Array<{ end: number; name: string; set: string }> = []
+  let k = 0
+  let newline = -2
+  FOR_START.lastIndex = 0
+  while (out.length <= MAX_FOR_HEADERS) {
+    const start = FOR_START.exec(text)
+    if (start === null) break
+    const from = start.index + start[0].length
+    while (k < sets.length && sets[k]!.at < from) k++
+    if (newline !== -1 && newline < from) newline = text.indexOf('\n', from)
+    const set = sets[k]
+    if (set !== undefined && (newline === -1 || newline >= set.at)) {
+      out.push({ end: set.close + 1, name: set.name, set: text.slice(set.open, set.close) })
+      FOR_START.lastIndex = set.close + 1
+    } else FOR_START.lastIndex = start.index + 1
+  }
+  return out
+}
+
+function forVariants(text: string): string[] | null {
+  const found = forHeaders(text)
+  if (found.length > MAX_FOR_HEADERS) return null
+  const headers = found.map((h) => {
+    const name = h.name
     const letter = /[a-z]/i.test(name) ? `[${name.toLowerCase()}${name.toUpperCase()}]` : name.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
-    return { end: m.index + m[0].length, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, 'g'), items: forItems(m[2]!).slice(0, MAX_FOR_ITEMS) }
+    return { end: h.end, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, 'g'), items: forItems(h.set).slice(0, MAX_FOR_ITEMS) }
   })
   if (headers.length === 0) return [text]
   const apply = (pick: (n: number) => string): string => {
@@ -524,12 +559,18 @@ function forReadsCommand(commands: CmdCommand[], k: number): boolean {
   return first !== undefined && !first.dyn && /^['`]/.test(first.v)
 }
 
+function opensBlock(commands: CmdCommand[], k: number): boolean {
+  if (k === 0 || commands[k]!.openedBy !== '(') return false
+  const name = lower(normalizeHead(commands[k - 1]!.words)[0])
+  return name !== null && BLOCK_OPENERS.has(name)
+}
+
 function translate(commands: CmdCommand[], real: boolean): Lines {
   const lines: string[] = []
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k]!
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F }
-    const r = commandLines(c.words, c.redirs, real)
+    const r = commandLines(c.words, c.redirs, real || opensBlock(commands, k))
     if ('deny' in r) return r
     if (r.lines.length === 0) continue
     if (c.piped) {

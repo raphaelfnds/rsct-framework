@@ -185,6 +185,22 @@ describe('cmdReadings — the imitation of cmd', () => {
     expect(deniesOf(text)).toEqual([`${STRICT_PREFIX} (too many ways to read it), so the command was refused — write the command plainly`])
   })
 
+  it('reads a for header only within one line (reddens if the header may span lines)', () => {
+    expect(anyHas('for x %a in (push) do git %a', "'git' 'push'")).toBe(true)
+    expect(anyHas('for x\n%a in (push) do git %a', "'git' 'push'")).toBe(false)
+  })
+
+  it('reads four for headers and refuses a fifth (reddens if headers past the fourth are dropped instead of refused)', () => {
+    const loops = (n: number): string => 'for %a in (1) do for %b in (1) do for %c in (1) do for %d in (1) do for %e in (push) do git %e'.split(' do ').slice(5 - n).join(' do ')
+    expect(deniesOf(loops(4))).toEqual([])
+    expect(deniesOf(loops(5))).toEqual([`${STRICT_PREFIX} (too many ways to read it), so the command was refused — write the command plainly`])
+  })
+
+  it('reads text that needs exactly 32 caret passes and refuses text that needs 33 (reddens if the ceiling moves)', () => {
+    expect(deniesOf('x' + '|x'.repeat(40) + ' ' + '^^^""'.repeat(15) + '^^y')).toEqual([])
+    expect(deniesOf('x' + '|x'.repeat(40) + ' ' + '^^^""'.repeat(15) + '^^^^y')).toEqual([`${STRICT_PREFIX} (too many ways to read it), so the command was refused — write the command plainly`])
+  })
+
   it('refuses a command whose program is a cmd variable only where cmd starts a command', () => {
     expect(bashOf("x 'Report (%DATE%)'").some((b) => b.split('\n').some((l) => l.startsWith(VALUE)))).toBe(false)
     expect(anyHas("x 'Report (%DATE%)'", `"${VALUE}"`)).toBe(true)
