@@ -4081,14 +4081,22 @@ function plantingName(unit) {
 function gluedName(text) {
   return (GLUED_PREFIX.exec(text) ?? GLUED_SUFFIX.exec(text))?.[0];
 }
+var plantingMemo = /* @__PURE__ */ new WeakMap();
 function plantingFact(units) {
+  const known = plantingMemo.get(units);
+  if (known !== void 0) return known;
+  let fact = null;
   for (const unit of units) {
     const variable = plantingName(unit);
-    if (variable !== void 0) return { variable };
-    const glued = unit.dialect === "bash" ? gluedName(unit.text) : void 0;
-    if (glued !== void 0) return { glued };
+    if (variable !== void 0) fact = { variable };
+    else {
+      const glued = unit.dialect === "bash" ? gluedName(unit.text) : void 0;
+      if (glued !== void 0) fact = { glued };
+    }
+    if (fact !== null) break;
   }
-  return null;
+  plantingMemo.set(units, fact);
+  return fact;
 }
 function judgePlantingNames(verb, units) {
   const fact = plantingFact(units);
