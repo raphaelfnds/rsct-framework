@@ -34,7 +34,7 @@ const FOR_START = /(?:^|[\s&|()@])for\s/gi
 const FOR_IN = /%%?(\S)\s+in\s*\(/iy
 const MAX_VARIANTS = 128
 const IF_OPERATORS = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq'])
-const START_VALUE_SWITCHES = new Set(['/d', '/node', '/affinity'])
+export const START_VALUE_SWITCHES = new Set(['/d', '/node', '/affinity', '/machine'])
 const MAX_FOR_HEADERS = 4
 const MAX_FOR_ITEMS = 8
 const MAX_CARET_PASSES = 32
@@ -42,6 +42,7 @@ const MAX_CARET_PASSES = 32
 export const DENY_CMD_FOR_F =
   '`for /f` runs the command in its parentheses and reads its output; the guard does not read that command, so it was refused — run the command plainly'
 const DENY_LONG = `${STRICT_PREFIX} (an \`if\`, \`else\`, \`call\`, \`start\`, \`do\` or \`for\` line longer than ${MAX_BUILTIN_WORDS} words), so the command was refused — write the command plainly, without it`
+export const DENY_SLOW = 'the guard could not finish judging this command in time, so it was refused. Split it into shorter commands'
 const DENY_MANY = `${STRICT_PREFIX} (too many ways to read it), so the command was refused — write the command plainly`
 
 export function cmdCommandText(args: string[]): CmdCommandText {
@@ -81,19 +82,19 @@ export function cmdLines(words: string[]): string[] {
   return plain === quoted ? [plain] : [plain, quoted]
 }
 
-export function cmdReadings(text: string, source: CmdSource): CmdReading[] {
-  const out = readingsOf(text, source)
-  return text.includes('\r') ? [...out, ...readingsOf(text.replace(/\r/g, ''), source)] : out
+export function cmdReadings(text: string, source: CmdSource, expired: () => boolean = () => false): CmdReading[] {
+  const out = readingsOf(text, source, expired)
+  return text.includes('\r') ? [...out, ...readingsOf(text.replace(/\r/g, ''), source, expired)] : out
 }
 
-function readingsOf(text: string, source: CmdSource): CmdReading[] {
+function readingsOf(text: string, source: CmdSource, expired: () => boolean): CmdReading[] {
   if (source === 'switch') return strictReadings(text, 'switch')
   if (source === 'stdin') return strictReadings(text, 'none')
   if (source === 'script') return strictReadings(text, 'both')
-  return imitationReadings(text)
+  return imitationReadings(text, expired)
 }
 
-function imitationReadings(text: string): CmdReading[] {
+function imitationReadings(text: string, expired: () => boolean): CmdReading[] {
   const variants = textVariants(text)
   if (variants === null) return [{ deny: DENY_MANY }]
   const out: CmdReading[] = []
@@ -101,6 +102,7 @@ function imitationReadings(text: string): CmdReading[] {
   for (const v of variants) {
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]]
     for (const [loose, split] of modes) {
+      if (expired()) return [{ deny: DENY_SLOW }]
       const r = translate(commandsOf(tokenize(v, loose, split)), !loose && (!split || modes.length === 2))
       const key = 'deny' in r ? `deny:${r.deny}` : r.lines.join('\n')
       if (seen.has(key)) continue
@@ -559,9 +561,8 @@ function forReadsCommand(commands: CmdCommand[], k: number): boolean {
   return first !== undefined && !first.dyn && /^['`]/.test(first.v)
 }
 
-function opensBlock(c: CmdCommand, before: CmdCommand): boolean {
-  if (c.openedBy !== '(') return false
-  if (before.words.length === 0) return true
+function opensBlock(before: CmdCommand, closedBlock: boolean): boolean {
+  if (before.words.length === 0) return before.openedBy !== ')' || closedBlock
   const head = normalizeHead(before.words)
   const name = lower(head[0])
   if (name === null || !BLOCK_OPENERS.has(name) || (name !== 'if' && before.openedBy !== ')')) return false
@@ -571,12 +572,26 @@ function opensBlock(c: CmdCommand, before: CmdCommand): boolean {
 
 function translate(commands: CmdCommand[], real: boolean): Lines {
   const lines: string[] = []
+  const blocks: boolean[] = []
   let before = 0
+  let closedBlock = true
+  let opens: boolean | null = null
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k]!
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F }
-    const r = commandLines(c.words, c.redirs, real || opensBlock(c, commands[before]!))
-    if (c.words.length > 0 || c.openedBy !== '(') before = k
+    let block = false
+    let closed = true
+    if (c.openedBy === '(') {
+      if (opens === null) opens = opensBlock(commands[before]!, closedBlock)
+      block = opens
+      blocks.push(block)
+    } else if (c.openedBy === ')') closed = blocks.pop() ?? false
+    const r = commandLines(c.words, c.redirs, real || block)
+    if (c.words.length > 0 || c.openedBy !== '(') {
+      before = k
+      closedBlock = closed
+      opens = null
+    }
     if ('deny' in r) return r
     if (r.lines.length === 0) continue
     if (c.piped) {

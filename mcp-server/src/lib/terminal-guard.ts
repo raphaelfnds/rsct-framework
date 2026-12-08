@@ -1,4 +1,4 @@
-import { cmdCommandText, cmdLines, cmdReadings, splitWindowsCommandLine, type CmdSource } from './cmd-reading.js'
+import { cmdCommandText, cmdLines, cmdReadings, DENY_SLOW, splitWindowsCommandLine, START_VALUE_SWITCHES, type CmdSource } from './cmd-reading.js'
 import { spawnGitSync } from './git-launch.js'
 import { helperUrl } from './git-url.js'
 import { homedir } from 'node:os'
@@ -109,7 +109,6 @@ const START_PROCESS_PARAMS: ReadonlyMap<string, 'program' | 'arguments' | 'value
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'xargs', 'builtin'])
 const RUNNERS = new Set([...WRAPPERS, 'timeout', 'busybox', 'stdbuf', 'ionice', 'chrt', 'taskset'])
 const POWERSHELL_INVOKE = new Set(['&', '.'])
-const START_SWITCH_VALUES = new Set(['/d', '/node', '/affinity', '/machine'])
 
 function isRunnerName(name: string, dialect: ShellDialect): boolean {
   return RUNNERS.has(name) || (dialect === 'powershell' && POWERSHELL_INVOKE.has(name))
@@ -951,6 +950,7 @@ function programPositions(values: string[], program: number, dialect: ShellDiale
     while (k < values.length) {
       const x = values[k]!
       if (x.startsWith('-') && x !== '-') {
+        if (launchers && name === 'env' && ENV_SPLIT_FLAG.separate.test(x) && k + 1 < values.length) at[k + 1] = true
         k += valueOptions?.has(x) ? 2 : 1
         continue
       }
@@ -2480,7 +2480,7 @@ function cmdMemoKey(t: CmdText, ctx: Ctx): string {
 
 function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {
   const seen = new Set<string>()
-  for (const r of cmdReadings(text, source)) {
+  for (const r of cmdReadings(text, source, () => ctx.now() > ctx.workDeadline)) {
     if ('deny' in r) return deny(r.deny)
     if (seen.has(r.bash)) continue
     seen.add(r.bash)
@@ -2501,27 +2501,48 @@ function cmdWordSource(w: Word, values: string[], program: number, i: number, di
   }
   while (first !== -1 && (programName(values[first] ?? '') === 'command' || programName(values[first] ?? '') === 'builtin')) first++
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ''))) return null
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64)[\\/]/i.test(w.value)) return null
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64|sysnative)[\\/]/i.test(w.value) && !followsCmdLauncher(values, program, i, dialect)) return null
   return 'switch'
 }
 
+const launchedMemo = new WeakMap<string[], Map<string, Set<number>>>()
+
 function followsCmdLauncher(values: string[], program: number, i: number, dialect: ShellDialect): boolean {
   if (program === -1 || i <= program) return false
-  const chain = programPositions(values, program, dialect, true).at
-  if (chain[i] === true) return true
-  const start = chain.findIndex((at, k) => at === true && k < i && programName(values[k]!) === 'start')
-  if (start === -1) return false
-  let title = false
-  for (let k = start + 1; k < i; k++) {
-    const x = values[k]!
-    if (x.startsWith('/')) {
-      if (START_SWITCH_VALUES.has(x.toLowerCase())) k++
-      continue
-    }
-    if (title) return false
-    title = true
+  return launchedPositions(values, program, dialect).has(i)
+}
+
+function launchedPositions(values: string[], program: number, dialect: ShellDialect): Set<number> {
+  let known = launchedMemo.get(values)
+  if (known === undefined) launchedMemo.set(values, (known = new Map()))
+  const key = `${dialect}:${program}`
+  const memo = known.get(key)
+  if (memo !== undefined) return memo
+  const out = new Set<number>()
+  const roots = [program]
+  const seen = new Set(roots)
+  while (roots.length > 0) {
+    programPositions(values, roots.pop()!, dialect, true).at.forEach((at, k) => {
+      if (!at) return
+      out.add(k)
+      if (programName(values[k]!) !== 'start') return
+      let found = 0
+      for (let j = k + 1; j < values.length && found < 2; j++) {
+        const x = values[j]!
+        if (x.startsWith('/') && !x.includes('/', 1)) {
+          if (START_VALUE_SWITCHES.has(x.toLowerCase())) j++
+          continue
+        }
+        found++
+        if (!seen.has(j)) {
+          seen.add(j)
+          roots.push(j)
+        }
+      }
+    })
   }
-  return true
+  known.set(key, out)
+  return out
 }
 
 function isComSpecWord(w: Word): boolean {
@@ -2630,5 +2651,5 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
 }
 
 function denySlow(): TerminalVerdict {
-  return deny('the guard could not finish judging this command in time, so it was refused. Split it into shorter commands')
+  return deny(DENY_SLOW)
 }

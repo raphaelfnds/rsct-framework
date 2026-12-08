@@ -77,6 +77,15 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     expect(judgeCommand(`echo ${'a'.repeat(MAX_COMMAND_BYTES - 1024)}`, { resolveAlias: NO_ALIASES }).verdict).toBe('allow')
   })
 
+  it('stops reading cmd text once its time budget runs out (reddens if the readings do not check the budget)', () => {
+    const pre = '"q" ' + '^'.repeat(64) + 'x ' + '| '.repeat(8) + '& if %a%==!b! ' + 'for '.repeat(60)
+    const command = `cmd '${pre}${'('.repeat(MAX_COMMAND_BYTES - 1024 - pre.length)}' ; git push`
+    const start = performance.now()
+    const v = judgeCommand(command, { resolveAlias: NO_ALIASES, workBudgetMs: 50 })
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/could not finish judging this command in time/)
+  })
+
   it('refuses when judging runs past its time budget', () => {
     let t = 0
     const now = () => (t += 1000)
@@ -98,6 +107,7 @@ describe('terminal guard — input built to be slow is judged in bounded time', 
     ['bash', 'a long run of slashes after a cmd word that is not the program', `x cmd ${'/'.repeat(5000)}x ; git push`, 'deny'],
     ['powershell', 'a long run of slashes inside a word after cmd', `cmd a${'/'.repeat(5000)}x; git push`, 'deny'],
     ['bash', 'ssh text with a long run of opening parentheses', `ssh winhost '${'( '.repeat(30000)}%P% x' ; git push`, 'deny'],
+    ['bash', 'a long command followed by a run of opening parentheses', `cmd 'if a==b ${'for '.repeat(60)}${'('.repeat(64900)}'`, 'allow'],
     ['bash', 'ssh text with thousands of for headers and no closing parenthesis', `ssh winhost '${'for\u00a0%a\u00a0in\u00a0('.repeat(4500)}' ; git push`, 'deny'],
     ['bash', 'the same for headers after a cmd word that is not the program', `x cmd '${'for\u00a0%a\u00a0in\u00a0('.repeat(1600)}' ; git push`, 'deny'],
   ] as Array<[ShellDialect, string, string, string]>)('cmd readings: %s — %s, judged within the time bound', (dialect, _name, command, verdict) => {
