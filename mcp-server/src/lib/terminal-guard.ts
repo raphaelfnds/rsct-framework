@@ -1677,6 +1677,17 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     const v = judgeText(n.text, n.dialect, inner, n.piped === true)
     if (isDeny(v)) return v
   }
+  const v = judgeCommandList(commands, dialect, inner)
+  if (isDeny(v) || dialect !== 'powershell') return v
+  const stripped = commands.map((c) => {
+    const tokens = withoutPowerShellPrefix(c.tokens)
+    return tokens === null ? c : { ...c, tokens }
+  })
+  if (stripped.every((c, k) => c === commands[k])) return ALLOW
+  return judgeCommandList(stripped, dialect, { ...inner, folder: { start: here, current: here, stack: [] } })
+}
+
+function judgeCommandList(commands: Command[], dialect: ShellDialect, inner: Ctx): TerminalVerdict {
   const saved: Array<string | undefined> = []
   for (let k = 0; k < commands.length; k++) {
     const command = commands[k]!
@@ -1688,6 +1699,85 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     for (let n = 0; n < command.closes && saved.length > 0; n++) inner.folder.current = saved.pop()
   }
   return ALLOW
+}
+
+const POWERSHELL_ASSIGN = /^(?:[-+*/%]|\?\?)?=$/
+const POWERSHELL_GLUED_ASSIGN = /^(\$[^=]*|\[[^=]*|[A-Za-z_][A-Za-z0-9_]*)(=)([\s\S]*)$/
+const POWERSHELL_LEADING_ASSIGN = /^((?:[-+*/%]|\?\?)?=)([\s\S]+)$/
+const POWERSHELL_EXIT_WORDS = new Set(['return', 'throw', 'exit'])
+
+type WordToken = Extract<Token, { kind: 'word' }>
+
+function plainWord(value: string): WordToken {
+  return { kind: 'word', value, expansion: false }
+}
+
+function isPlainWordToken(t: Token | undefined): t is WordToken {
+  return t !== undefined && t.kind === 'word' && t.redirect !== true
+}
+
+function isAssignTarget(t: WordToken): boolean {
+  return t.value.startsWith('$') || t.value.startsWith('[')
+}
+
+function isBareKey(t: WordToken): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(t.value)
+}
+
+function startsCommandMode(t: Token | undefined, next: Token | undefined): boolean {
+  if (!isPlainWordToken(t) || (isPlainWordToken(next) && next.listed === true)) return false
+  return /^[A-Za-z_.\\/~]/.test(t.value)
+}
+
+function splitGluedAssign(tokens: Token[], at: number): Token[] {
+  const t = tokens[at]
+  if (!isPlainWordToken(t) || t.quoted === true) return tokens
+  const m = POWERSHELL_GLUED_ASSIGN.exec(t.value)
+  if (m === null) return tokens
+  const pieces: Token[] = [{ ...t, value: m[1]! }, plainWord(m[2]!)]
+  if (m[3] !== '') pieces.push(plainWord(m[3]!))
+  return [...tokens.slice(0, at), ...pieces, ...tokens.slice(at + 1)]
+}
+
+function splitLeadingAssign(tokens: Token[], at: number): Token[] {
+  const t = tokens[at]
+  if (!isPlainWordToken(t) || t.quoted === true) return tokens
+  const m = POWERSHELL_LEADING_ASSIGN.exec(t.value)
+  if (m === null) return tokens
+  return [...tokens.slice(0, at), plainWord(m[1]!), plainWord(m[2]!), ...tokens.slice(at + 1)]
+}
+
+function withoutPowerShellPrefix(command: Token[]): Token[] | null {
+  let tokens = command
+  let k = 0
+  let changed = false
+  for (;;) {
+    tokens = splitGluedAssign(tokens, k)
+    let j = k
+    while (isPlainWordToken(tokens[j]) && isAssignTarget(tokens[j] as WordToken)) j++
+    if (j === k && isPlainWordToken(tokens[k]) && isBareKey(tokens[k] as WordToken)) j = k + 1
+    if (j === k) break
+    tokens = splitLeadingAssign(tokens, j)
+    const op = tokens[j]
+    if (isPlainWordToken(op) && POWERSHELL_ASSIGN.test(op.value)) {
+      k = j + 1
+      changed = true
+      continue
+    }
+    if (isPlainWordToken(op) && op.value.toLowerCase() === 'in' && !op.expansion && j === k + 1 && (tokens[k] as WordToken).value.startsWith('$')) {
+      k = j + 1
+      changed = true
+      continue
+    }
+    break
+  }
+  const exitWord = tokens[k]
+  if (isPlainWordToken(exitWord) && !exitWord.expansion && POWERSHELL_EXIT_WORDS.has(exitWord.value.toLowerCase())) {
+    k++
+    changed = true
+  }
+  if (!changed || !startsCommandMode(tokens[k], tokens[k + 1])) return null
+  return tokens.slice(k)
 }
 
 function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, piped = false): TerminalVerdict {
