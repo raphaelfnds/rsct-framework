@@ -1343,7 +1343,8 @@ construct the guard does not model is refused (`^`, two or more `%` or `!`,
 `for`). Where the guard does not see it run, a `cmd` word that a program which
 only prints or searches text receives (`echo`, `grep`, `Write-Output` and the
 others the guard lists) is not read this way, nor is a `cmd` written as a
-relative path (`./cmd`) that does not go through `System32` or `SysWOW64`.
+relative path (`./cmd`) that does not go through `System32`, `SysWOW64` or
+`Sysnative` and that no launcher (`winpty`, `start`, `env -S`) runs.
 Text whose shell is not known — the remote text of
 `ssh`, the words of `cmd` without a switch, and a switch after a program the
 guard cannot read (`$X /c …`, next to that program's own reading) — is read
@@ -1351,7 +1352,9 @@ imitating cmd: `^` escapes, `%VAR%` and `!VAR!` are values the guard cannot
 read, `for … do` runs its command, and a `for /f` that runs a command is
 refused. Text piped into `cmd /k` is refused, also behind `winpty` (with
 wrappers such as `nice -n 5` around it), `start` (after a title and its
-switches), PowerShell's `&` or `ComSpec`. On Linux and macOS a cmd folder
+switches, and through the program it runs), `env -S`, PowerShell's `&` or
+`ComSpec`.
+Reading cmd text also stops at those 5 s, with a refusal. On Linux and macOS a cmd folder
 on a drive or rooted at a backslash counts as unknown. Package scripts and
 `ssh` text are also read as PowerShell, and a `Start-Process` argument string
 is also split by Windows rules. The bash reading above still runs first; a

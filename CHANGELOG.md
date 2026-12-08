@@ -24,7 +24,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not see it run, one that a program which only prints or searches text receives (`echo`,
   `printf`, `grep`, `rg`, `Write-Output` and the others the guard lists), also after a PowerShell
   assignment or `command`, and a `cmd` written as a relative path (`./cmd`) that does not go
-  through `System32` or `SysWOW64`. Package scripts get it
+  through `System32`, `SysWOW64` or `Sysnative` and that no launcher (`winpty`, `start`, `env -S`)
+  runs. Package scripts get it
   on every OS. Text
   whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch, and a
   switch after a program the guard cannot read (`$X /c …`) — is read imitating cmd every way it may
@@ -33,7 +34,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   command, also inside a block that `(` opens where cmd starts a command (after an `if` condition,
   `do` or `else`, nested blocks included), are refused. Text piped into `cmd /k` is refused, as it
   is for `cmd` without a switch, also behind `winpty` (with wrappers and their values around it),
-  `start` (after a title and its switches), PowerShell's `&` or ComSpec. On
+  `start` (after a title and its switches, and through the program it runs), `env -S`,
+  PowerShell's `&` or ComSpec. Reading cmd text stops with a refusal once the guard's 5-second budget runs out. On
   Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown. Package
   scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
   split by Windows rules. A command is refused if any reading refuses it; nothing refused before
