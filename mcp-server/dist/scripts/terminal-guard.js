@@ -1362,17 +1362,23 @@ function forReadsCommand(commands, k) {
   const first = set.words.flatMap(splitDelims2)[0];
   return first !== void 0 && !first.dyn && /^['`]/.test(first.v);
 }
-function opensBlock(commands, k) {
-  if (k === 0 || commands[k].openedBy !== "(") return false;
-  const name = lower(normalizeHead2(commands[k - 1].words)[0]);
-  return name !== null && BLOCK_OPENERS.has(name);
+function opensBlock(c, before) {
+  if (c.openedBy !== "(") return false;
+  if (before.words.length === 0) return true;
+  const head = normalizeHead2(before.words);
+  const name = lower(head[0]);
+  if (name === null || !BLOCK_OPENERS.has(name) || name !== "if" && before.openedBy !== ")") return false;
+  const rest = head.slice(1).flatMap(splitDelims2);
+  return valueStarts(name, rest).has(rest.length);
 }
 function translate2(commands, real) {
   const lines = [];
+  let before = 0;
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k];
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F };
-    const r = commandLines2(c.words, c.redirs, real || opensBlock(commands, k));
+    const r = commandLines2(c.words, c.redirs, real || opensBlock(c, commands[before]));
+    if (c.words.length > 0 || c.openedBy !== "(") before = k;
     if ("deny" in r) return r;
     if (r.lines.length === 0) continue;
     if (c.piped) {
@@ -2071,6 +2077,7 @@ var START_PROCESS_PARAMS = /* @__PURE__ */ new Map([
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "xargs", "builtin"]);
 var RUNNERS3 = /* @__PURE__ */ new Set([...WRAPPERS, "timeout", "busybox", "stdbuf", "ionice", "chrt", "taskset"]);
 var POWERSHELL_INVOKE = /* @__PURE__ */ new Set(["&", "."]);
+var START_SWITCH_VALUES = /* @__PURE__ */ new Set(["/d", "/node", "/affinity", "/machine"]);
 function isRunnerName(name, dialect) {
   return RUNNERS3.has(name) || dialect === "powershell" && POWERSHELL_INVOKE.has(name);
 }
@@ -2844,7 +2851,7 @@ function splitCommands(tokens, firstPiped = false) {
   }
   return commands.filter((c) => c.tokens.length > 0);
 }
-function programPositions(values, program2, dialect) {
+function programPositions(values, program2, dialect, launchers = false) {
   const at = [];
   const xargs = [];
   if (program2 === -1) return { at, xargs };
@@ -2854,7 +2861,7 @@ function programPositions(values, program2, dialect) {
     const name = programName(values[k]);
     at[k] = true;
     xargs[k] = viaXargs;
-    if (!isRunnerName(name, dialect) || name === "command" && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? "")) break;
+    if (!(isRunnerName(name, dialect) || launchers && name === "winpty") || name === "command" && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? "")) break;
     if (name === "xargs") viaXargs = true;
     const valueOptions = RUNNER_VALUE_OPTIONS.get(name);
     let positionals = RUNNER_POSITIONALS.get(name) ?? 0;
@@ -3568,7 +3575,7 @@ function judgeCommandWords(command, dialect, ctx, piped = false) {
     else if (name === "cmd" || isComSpecWord(w)) {
       const source = runs ? "switch" : cmdWordSource(w, values, program2, i, dialect);
       v = judgeCmdRunner(rest(), bodies, ctx, source);
-      if (!isDeny(v) && piped && (runs || followsCmdLauncher(words, program2, i, dialect)) && cmdReadsPipe(rest())) v = denyReader("cmd");
+      if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program2, i, dialect)) && cmdReadsPipe(rest())) v = denyReader("cmd");
     } else if (name === "wsl") v = judgeWslRunner(rest(), ctx);
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
     else if (name === "ssh") v = judgeSshRunner(rest(), ctx);
@@ -4359,17 +4366,24 @@ function cmdWordSource(w, values, program2, i, dialect) {
   }
   while (first !== -1 && (programName(values[first] ?? "") === "command" || programName(values[first] ?? "") === "builtin")) first++;
   if (first !== -1 && i > first && TEXT_ONLY_PROGRAMS.has(programName(values[first] ?? ""))) return null;
-  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value)) return null;
+  if (/[\\/]/.test(w.value) && /^[\w.-]/.test(w.value) && !/^[a-z]:/i.test(w.value) && !/(?:^|[\\/])(?:system32|syswow64)[\\/]/i.test(w.value)) return null;
   return "switch";
 }
-function followsCmdLauncher(words, program2, i, dialect) {
+function followsCmdLauncher(values, program2, i, dialect) {
   if (program2 === -1 || i <= program2) return false;
-  for (let k = program2; k < i; k++) {
-    const value = words[k].value;
-    const name = programName(value);
-    if (name === "start") return true;
-    if (k === program2 && dialect === "powershell" && POWERSHELL_INVOKE.has(value)) continue;
-    if (name !== "winpty" && !WRAPPERS.has(name) && !/^[-/]/.test(value) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return false;
+  const chain = programPositions(values, program2, dialect, true).at;
+  if (chain[i] === true) return true;
+  const start = chain.findIndex((at, k) => at === true && k < i && programName(values[k]) === "start");
+  if (start === -1) return false;
+  let title = false;
+  for (let k = start + 1; k < i; k++) {
+    const x = values[k];
+    if (x.startsWith("/")) {
+      if (START_SWITCH_VALUES.has(x.toLowerCase())) k++;
+      continue;
+    }
+    if (title) return false;
+    title = true;
   }
   return true;
 }
