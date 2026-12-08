@@ -1,4 +1,4 @@
-import { MAX_BUILTIN_WORDS, STRICT_PREFIX, quoteVariants, slashCut, strictReadings } from './cmd-strict.js'
+import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, slashCut, strictReadings } from './cmd-strict.js'
 
 export type CmdReading = { bash: string } | { deny: string }
 export type CmdSource = 'switch' | 'stdin' | 'script' | 'uncertain'
@@ -35,6 +35,7 @@ const IF_OPERATORS = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq'])
 const START_VALUE_SWITCHES = new Set(['/d', '/node', '/affinity'])
 const MAX_FOR_HEADERS = 4
 const MAX_FOR_ITEMS = 8
+const MAX_CARET_PASSES = 32
 
 export const DENY_CMD_FOR_F =
   '`for /f` runs the command in its parentheses and reads its output; the guard does not read that command, so it was refused — run the command plainly'
@@ -98,7 +99,7 @@ function imitationReadings(text: string): CmdReading[] {
   for (const v of variants) {
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]]
     for (const [loose, split] of modes) {
-      const r = translate(commandsOf(tokenize(v, loose, split)))
+      const r = translate(commandsOf(tokenize(v, loose, split)), !loose && (!split || modes.length === 2))
       const key = 'deny' in r ? `deny:${r.deny}` : r.lines.join('\n')
       if (seen.has(key)) continue
       seen.add(key)
@@ -111,10 +112,14 @@ function imitationReadings(text: string): CmdReading[] {
 
 function textVariants(text: string): string[] | null {
   let set = new Set(quoteVariants(text, 'both'))
-  const steps: Array<(t: string) => string[]> = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]]
+  const steps: Array<(t: string) => string[] | null> = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]]
   for (const step of steps) {
     const next = new Set<string>()
-    for (const t of set) for (const x of step(t)) next.add(x)
+    for (const t of set) {
+      const xs = step(t)
+      if (xs === null) return null
+      for (const x of xs) next.add(x)
+    }
     if (next.size > MAX_VARIANTS) return null
     set = next
   }
@@ -159,13 +164,16 @@ function forItems(set: string): string[] {
   return items
 }
 
-function caretVariants(text: string): string[] {
+function caretVariants(text: string): string[] | null {
   if (!text.includes('^')) return [text]
-  const passes = Math.min(3, (text.match(/\|/g) ?? []).length + (text.includes('!') ? 1 : 0))
+  const passes = (text.match(/\|/g) ?? []).length + (text.includes('!') ? 1 : 0)
   const out = [text]
   let t = text
   for (let n = 0; n < passes; n++) {
-    t = caretPass(t)
+    const next = caretPass(t)
+    if (next === t) break
+    if (n === MAX_CARET_PASSES) return null
+    t = next
     out.push(t)
   }
   return out
@@ -339,6 +347,10 @@ function quote(w: CmdWord): string {
   return w.dyn ? VALUE : q(w.v)
 }
 
+function program(w: CmdWord, real: boolean): string {
+  return w.dyn && !real ? `"${VALUE}"` : quote(w)
+}
+
 function piece(w: CmdWord, from: number, to?: number): CmdWord {
   const raw = w.raw.slice(from, to)
   return { v: w.v.slice(from, to), raw, dyn: raw.includes(UNREADABLE), q: raw.includes('"') }
@@ -401,8 +413,9 @@ function folderLine(name: string, args: CmdWord[]): string[] {
     if (args.length === 0) return []
     if (args.length > 1 || args[0]!.dyn) return [FOLDER_UNKNOWN]
     const t = args[0]!.v
-    if (/^[a-z]:(?![\\/])/i.test(t) || /^(\\\\|\/\/)/.test(t)) return [FOLDER_UNKNOWN]
-    return [`pushd -- ${quote(args[0]!)}`]
+    const host = hostFolder(t)
+    if (/^[a-z]:(?![\\/])/i.test(t) || /^(\\\\|\/\/)/.test(t) || host === null) return [FOLDER_UNKNOWN]
+    return [`pushd -- ${q(host)}`]
   }
   const targets = args.filter((w) => w.dyn || !/^\/d$/i.test(w.v))
   const withD = targets.length !== args.length
@@ -411,31 +424,32 @@ function folderLine(name: string, args: CmdWord[]): string[] {
   const t = targets[0]!.v
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
-  return [`cd -- ${quote(targets[0]!)}`]
+  const host = hostFolder(t)
+  return host === null ? [FOLDER_UNKNOWN] : [`cd -- ${q(host)}`]
 }
 
 function changesFolder(name: string): boolean {
   return FOLDER_NAMES.test(name) || FOLDER_GLUED.test(name) || /^[a-z]:$/i.test(name)
 }
 
-function runtimeLine(words: CmdWord[], redir: string): string | null {
+function runtimeLine(words: CmdWord[], redir: string, real: boolean): string | null {
   if (!words.some((w) => w.raw.includes('"'))) return null
   const head = words[0]!
-  const program = head.v.replace(/"/g, '')
-  if (!head.dyn && changesFolder(program)) return FOLDER_UNKNOWN
+  const name = head.v.replace(/"/g, '')
+  if (!head.dyn && changesFolder(name)) return FOLDER_UNKNOWN
   const args = splitWindowsCommandLine(words.slice(1).map((w) => w.raw).join(' '))
-  return [head.dyn ? VALUE : q(program), ...args.map((a) => (a.includes(UNREADABLE) ? VALUE : q(a)))].join(' ') + redir
+  return [head.dyn ? program(head, real) : q(name), ...args.map((a) => (a.includes(UNREADABLE) ? VALUE : q(a)))].join(' ') + redir
 }
 
-function plainLines(words: CmdWord[], redir: string, folderKnown: boolean): string[] {
+function plainLines(words: CmdWord[], redir: string, folderKnown: boolean, real: boolean): string[] {
   if (words.length === 0) return []
   const head = words[0]!
   if (!head.dyn && FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1))
   if (!head.dyn && (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN]
   const rest = words.slice(1).map(quote)
-  const lines = [[quote(head), ...rest].join(' ') + redir]
+  const lines = [[program(head, real), ...rest].join(' ') + redir]
   if (!head.dyn && !head.q) lines.push(...slashCut(head.v, rest, redir))
-  const runtime = runtimeLine(words, redir)
+  const runtime = runtimeLine(words, redir, real)
   if (runtime !== null) lines.push(runtime)
   return lines
 }
@@ -444,18 +458,13 @@ function isForF(w: CmdWord): boolean {
   return /^\/f/.test(lower(w) ?? '')
 }
 
-function readsCommandSet(words: CmdWord[]): boolean {
-  return words.some(isForF) && words.some((w) => !w.dyn && /^\(['`]/.test(w.v))
-}
-
-function commandLines(words: CmdWord[], redirs: Redir[]): Lines {
+function commandLines(words: CmdWord[], redirs: Redir[], real: boolean): Lines {
   const w = normalizeHead(words)
   const redir = redirText(redirs)
   if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] }
   const name = lower(w[0])
-  if (name === null || !RUNNERS.has(name)) return { lines: plainLines(w, redir, true) }
+  if (name === null || !RUNNERS.has(name)) return { lines: plainLines(w, redir, true, real) }
   const rest = w.slice(1).flatMap(splitDelims)
-  if ((name === 'for' || rest.some((x) => lower(x) === 'for')) && readsCommandSet(w)) return { deny: DENY_CMD_FOR_F }
   if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG }
   const conditional = name !== 'call' && name !== 'do' ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ''))
   const startFolder = (name === 'start' || rest.some((x) => lower(x) === 'start')) && rest.some((x) => /^\/d/.test(lower(x) ?? ''))
@@ -464,7 +473,7 @@ function commandLines(words: CmdWord[], redirs: Redir[]): Lines {
   const lines = new Set<string>()
   for (let k = 0; k < rest.length; k++) {
     if (rest[k]!.dyn && !starts.has(k)) continue
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call')) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
+    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', real)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
   }
   return { lines: [...lines] }
 }
@@ -506,20 +515,21 @@ function firstCommand(name: string, rest: CmdWord[]): number[] {
 }
 
 function forReadsCommand(commands: CmdCommand[], k: number): boolean {
-  const head = normalizeHead(commands[k]!.words)
-  if (lower(head[0]) !== 'for' || !head.some(isForF)) return false
+  const head = normalizeHead(commands[k]!.words).flatMap(splitDelims)
+  const name = lower(head[0])
+  if (name === null || !RUNNERS.has(name) || !head.some((x) => lower(x) === 'for') || !head.some(isForF)) return false
   const set = commands[k + 1]
   if (set === undefined || set.openedBy !== '(') return false
-  const first = set.words[0]
+  const first = set.words.flatMap(splitDelims)[0]
   return first !== undefined && !first.dyn && /^['`]/.test(first.v)
 }
 
-function translate(commands: CmdCommand[]): Lines {
+function translate(commands: CmdCommand[], real: boolean): Lines {
   const lines: string[] = []
   for (let k = 0; k < commands.length; k++) {
     const c = commands[k]!
     if (forReadsCommand(commands, k)) return { deny: DENY_CMD_FOR_F }
-    const r = commandLines(c.words, c.redirs)
+    const r = commandLines(c.words, c.redirs, real)
     if ('deny' in r) return r
     if (r.lines.length === 0) continue
     if (c.piped) {

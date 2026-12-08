@@ -175,11 +175,27 @@ describe('cmdReadings — the imitation of cmd', () => {
     expect(anyHas('x > package.json', "'x' > 'package.json'")).toBe(true)
     expect(anyHas('x < in.sql', "'x' < 'in.sql'")).toBe(true)
   })
+
+  it('stops the caret passes once nothing changes (reddens if the passes go on after the carets are gone)', () => {
+    expect(deniesOf('x' + '|x'.repeat(40) + ' ^y')).toEqual([])
+  })
+
+  it('refuses text that needs more than 32 caret passes (reddens if the imitation reads it with all of them)', () => {
+    const text = 'x' + '|x'.repeat(40) + ' ' + '^^^""'.repeat(35) + '^^y'
+    expect(deniesOf(text)).toEqual([`${STRICT_PREFIX} (too many ways to read it), so the command was refused — write the command plainly`])
+  })
+
+  it('refuses a command whose program is a cmd variable only where cmd starts a command', () => {
+    expect(bashOf("x 'Report (%DATE%)'").some((b) => b.split('\n').some((l) => l.startsWith(VALUE)))).toBe(false)
+    expect(anyHas("x 'Report (%DATE%)'", `"${VALUE}"`)).toBe(true)
+    expect(bashOf('(%G% push)').some((b) => b.split('\n').some((l) => l.startsWith(`${VALUE} 'push'`)))).toBe(true)
+  })
 })
 
 describe('cmdReadings — folder changes in the imitation', () => {
   it('turns a cd it can follow into a folder change', () => {
-    expect(anyHas(r`cd /d C:\w & x`, r`cd -- 'C:\w'` + "\n'x'")).toBe(true)
+    expect(anyHas(r`cd /d C:\w & x`, (process.platform === 'win32' ? r`cd -- 'C:\w'` : UNKNOWN) + "\n'x'")).toBe(true)
+    expect(anyHas(r`cd sub\w & x`, (process.platform === 'win32' ? r`cd -- 'sub\w'` : "cd -- 'sub/w'") + "\n'x'")).toBe(true)
     expect(anyHas('cd /d sub & x', "cd -- 'sub'\n'x'")).toBe(true)
     expect(anyHas('pushd sub & popd', "pushd -- 'sub'\npopd")).toBe(true)
   })

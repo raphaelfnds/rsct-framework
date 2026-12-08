@@ -204,8 +204,9 @@ function folderLine(name: string, args: W[]): string[] {
   if (name === 'popd') return ['popd']
   if (name === 'pushd') {
     if (args.length === 0) return []
-    if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0]!.v) || /^(\\\\|\/\/)/.test(args[0]!.v)) return [FOLDER_UNKNOWN]
-    return [`pushd -- ${q(args[0]!.v)}`]
+    const host = hostFolder(args[0]!.v)
+    if (args.length > 1 || /^[a-z]:(?![\\/])/i.test(args[0]!.v) || /^(\\\\|\/\/)/.test(args[0]!.v) || host === null) return [FOLDER_UNKNOWN]
+    return [`pushd -- ${q(host)}`]
   }
   const targets = args.filter((w) => !/^\/d$/i.test(w.v))
   const withD = targets.length !== args.length
@@ -214,7 +215,14 @@ function folderLine(name: string, args: W[]): string[] {
   const t = targets[0]!.v
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
-  return [`cd -- ${q(t)}`]
+  const host = hostFolder(t)
+  return host === null ? [FOLDER_UNKNOWN] : [`cd -- ${q(host)}`]
+}
+
+export function hostFolder(target: string, platform: string = process.platform): string | null {
+  if (platform === 'win32') return target
+  if (/^[a-z]:/i.test(target) || target.startsWith('\\')) return null
+  return target.replace(/\\/g, '/')
 }
 
 export function slashCut(program: string, rest: string[], redir: string): string[] {

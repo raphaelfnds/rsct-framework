@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { MAX_BUILTIN_WORDS, STRICT_PREFIX, quoteVariants, slashCut, strictConstruct, strictReadings, type StrictQuote } from '../../src/lib/cmd-strict.js'
+import { MAX_BUILTIN_WORDS, STRICT_PREFIX, hostFolder, quoteVariants, slashCut, strictConstruct, strictReadings, type StrictQuote } from '../../src/lib/cmd-strict.js'
 
 const r = String.raw
 const bashOf = (text: string, quote: StrictQuote = 'none'): string[] => strictReadings(text, quote).flatMap((x) => ('bash' in x ? [x.bash] : []))
@@ -138,7 +138,8 @@ describe('strictReadings — text that is certainly cmd', () => {
 describe('strictReadings — folder changes', () => {
   it('turns a cd it can follow into a folder change', () => {
     expect(bashOf('cd sub & x')).toEqual(["cd -- 'sub'\n'x'"])
-    expect(bashOf(r`cd /d C:\w & x`)).toEqual([r`cd -- 'C:\w'` + "\n'x'"])
+    expect(bashOf(r`cd /d C:\w & x`)).toEqual([(process.platform === 'win32' ? r`cd -- 'C:\w'` : UNKNOWN) + "\n'x'"])
+    expect(bashOf(r`cd sub\w & x`)).toEqual([(process.platform === 'win32' ? r`cd -- 'sub\w'` : "cd -- 'sub/w'") + "\n'x'"])
     expect(anyHas('call cd sub & x', "cd -- 'sub'")).toBe(true)
     expect(bashOf('pushd sub & popd')).toEqual(["pushd -- 'sub'\npopd"])
     expect(bashOf('cd')).toEqual([])
@@ -166,5 +167,22 @@ describe('strictReadings — folder changes', () => {
 
   it('runs a command started with start /d in a folder it does not know (reddens if the strict reading drops the folder of start /d)', () => {
     expect(anyHas(r`start /d C:\w x`, `( ${UNKNOWN} && 'x' )`)).toBe(true)
+  })
+})
+
+describe('hostFolder — a cmd folder on the machine that runs the guard', () => {
+  it('keeps every target on Windows', () => {
+    for (const t of [r`C:\w`, r`\w`, r`sub\w`, 'sub']) expect(hostFolder(t, 'win32')).toBe(t)
+  })
+
+  it('does not follow a drive or a backslash root elsewhere (reddens if a Linux or macOS guard follows a cmd folder on a drive)', () => {
+    for (const t of [r`C:\w`, 'c:', r`D:foo`, r`\w`, r`\\srv\share`]) expect(hostFolder(t, 'linux')).toBeNull()
+    expect(hostFolder(r`C:\w`, 'darwin')).toBeNull()
+  })
+
+  it('reads a backslash as a separator elsewhere (reddens if a Linux or macOS guard keeps backslashes in a cmd folder)', () => {
+    expect(hostFolder(r`sub\w`, 'linux')).toBe('sub/w')
+    expect(hostFolder(r`..\real`, 'darwin')).toBe('../real')
+    expect(hostFolder('/tmp/x', 'linux')).toBe('/tmp/x')
   })
 })

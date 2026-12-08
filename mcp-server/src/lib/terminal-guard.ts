@@ -107,6 +107,7 @@ const START_PROCESS_PARAMS: ReadonlyMap<string, 'program' | 'arguments' | 'value
   ['confirm', 'switch'],
 ])
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'exec', 'nohup', 'time', 'nice', 'xargs', 'builtin'])
+const TEXT_PROGRAMS = new Set(['echo', 'printf', 'write-output', 'write-host'])
 const RUNNERS = new Set([...WRAPPERS, 'timeout', 'busybox', 'stdbuf', 'ionice', 'chrt', 'taskset'])
 const POWERSHELL_INVOKE = new Set(['&', '.'])
 
@@ -1447,7 +1448,7 @@ function readerVerdict(name: string, args: Word[], dialect: ShellDialect, piped:
     if (named !== -1) return values[named + 1] === '-' ? denyReader(name) : ALLOW
     return values.some((v) => !v.startsWith('-')) && !values.includes('-') ? ALLOW : denyReader(name)
   }
-  if (name === 'cmd') return piped && !values.some((v) => /^\/[ckCK]$/.test(v)) ? denyReader(name) : ALLOW
+  if (name === 'cmd') return piped && (!values.some((v) => /^\/[ckCK]$/.test(v)) || cmdCommandText(values).bodiesAreCommands) ? denyReader(name) : ALLOW
   if (dialect === 'powershell' && (name === 'iex' || name === 'invoke-expression')) return piped && values.length === 0 ? denyReader(name) : ALLOW
   if (INTERPRETER_FLAGS.has(name)) {
     const flag = INTERPRETER_FLAGS.get(name)!
@@ -1684,7 +1685,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
     else if (POSIX_SHELLS.has(name)) v = judgeShellRunner(rest(), bodies, ctx)
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
-    else if (name === 'cmd' || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, runs, runs ? 'switch' : 'uncertain')
+    else if (name === 'cmd' || isComSpecWord(w)) v = judgeCmdRunner(rest(), bodies, ctx, i > program && TEXT_PROGRAMS.has(programName(values[program]!)) ? null : 'switch')
     else if (name === 'wsl') v = judgeWslRunner(rest(), ctx)
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', ctx)
     else if (name === 'ssh') v = judgeSshRunner(rest(), ctx)
@@ -1715,7 +1716,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, ctx: Ctx, pi
     }
     if (isDeny(v)) return v
     if (name !== 'cmd' && !isComSpecWord(w) && reachesCmd(w, rest(), runs)) {
-      const cmd = judgeCmdRunner(rest(), bodies, ctx, true, 'uncertain')
+      const cmd = judgeCmdRunner(rest(), bodies, ctx, 'uncertain')
       if (isDeny(cmd)) return cmd
     }
   }
@@ -2434,17 +2435,18 @@ function judgePowerShellRunner(args: string[], dynamic: boolean[], bodies: strin
   return ALLOW
 }
 
-function judgeCmdRunner(args: string[], bodies: string[], ctx: Ctx, runs: boolean, afterSwitch: CmdSource): TerminalVerdict {
+function judgeCmdRunner(args: string[], bodies: string[], ctx: Ctx, source: CmdSource | null): TerminalVerdict {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a))
   if (at !== -1) {
     const v = judgeText(args.slice(at + 1).join(' '), 'bash', ctx)
     if (isDeny(v)) return v
   }
+  if (source === null) return ALLOW
   const found = cmdCommandText(args)
-  const texts: CmdText[] = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source: afterSwitch }))
-  if (runs && found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text): CmdText => ({ text, source: afterSwitch })))
-  if (runs && found.plain !== null) texts.push(...cmdLines(found.plain).map((text): CmdText => ({ text, source: 'uncertain' })))
-  if (runs && found.bodiesAreCommands) texts.push(...bodies.map((text): CmdText => ({ text, source: afterSwitch === 'switch' ? 'stdin' : afterSwitch })))
+  const texts: CmdText[] = found.afterSwitch === null ? [] : cmdLines(found.afterSwitch).map((text) => ({ text, source }))
+  if (found.innerSwitch !== null) texts.push(...cmdLines(found.innerSwitch).map((text): CmdText => ({ text, source })))
+  if (found.plain !== null) texts.push(...cmdLines(found.plain).map((text): CmdText => ({ text, source: 'uncertain' })))
+  if (found.bodiesAreCommands) texts.push(...bodies.map((text): CmdText => ({ text, source: source === 'switch' ? 'stdin' : source })))
   return judgeCmdTexts(texts, ctx)
 }
 

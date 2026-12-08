@@ -230,6 +230,20 @@ describe('terminal guard — Laravel test runs through cmd', () => {
   ])('refuses a test run after a folder change it cannot follow: %s', (command) => {
     expect(judge(command, PS, THROWAWAY).verdict).toBe('deny')
   })
+
+  it('follows a cmd folder written with backslashes on every OS (reddens if a Linux or macOS guard keeps the backslashes)', () => {
+    const parent = dir({ 'sub/app/composer.json': LARAVEL_COMPOSER, 'sub/app/artisan': '', 'sub/app/phpunit.xml': PHPUNIT('    <env name="DB_CONNECTION" value="mysql"/>'), 'sub/app/vendor/bin/phpunit': '' })
+    expect(judge(r`cmd /c "cd sub\app && vendor/bin/phpunit"`, BASH, parent).verdict).toBe('deny')
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    r`cmd.exe /c 'cd /d C:\proj\real && php artisan test'`,
+    r`cmd /c "cd \proj && php artisan test"`,
+    r`cmd /c "pushd C:\proj & php artisan test"`,
+  ])('on Linux and macOS, loses the folder at a cmd folder on a drive or rooted at a backslash: %s (reddens if such a guard follows it)', (command) => {
+    const v = judge(command, BASH, THROWAWAY)
+    expect(v.verdict === 'deny' && v.reason).toMatch(/lost track of the folder/)
+  })
 })
 
 describe('terminal guard — package scripts read as cmd and PowerShell', () => {
