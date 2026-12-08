@@ -2421,6 +2421,10 @@ function lex(text, dialect) {
   const tokens = [];
   const nested = [];
   const pendingHeredocs = [];
+  let seps = 0;
+  const pushNested = (n) => {
+    nested.push({ ...n, at: tokens.length });
+  };
   let word = "";
   let inWord = false;
   let expansion = true;
@@ -2460,7 +2464,10 @@ function lex(text, dialect) {
     redirectTarget = false;
     afterComma = false;
     pendingPipes = [];
-    if (tokens.length > 0 && tokens[tokens.length - 1].kind !== "sep") tokens.push({ kind: "sep" });
+    if (tokens.length > 0 && tokens[tokens.length - 1].kind !== "sep") {
+      tokens.push({ kind: "sep" });
+      seps++;
+    }
   };
   const pipeSep = () => {
     endWord();
@@ -2475,6 +2482,7 @@ function lex(text, dialect) {
     }
     const token = { kind: "sep", pipe: true };
     tokens.push(token);
+    seps++;
     pendingPipes.push(token);
   };
   const markScope = (side) => {
@@ -2510,8 +2518,9 @@ function lex(text, dialect) {
       const read = readHeredocBody(text, i, h);
       const body = read.body;
       i = read.end;
-      if (!h.quoted) for (const s of substitutionsIn(body, "bash")) nested.push({ text: s, dialect: "bash" });
-      tokens.push({ kind: "body", text: body, via: "heredoc" });
+      if (!h.quoted) for (const s of substitutionsIn(body, "bash")) nested.push({ text: s, dialect: "bash", at: h.at });
+      h.token.text = body;
+      if (seps !== h.seps) tokens.push({ kind: "body", text: body, via: "heredoc" });
     }
   };
   while (i < text.length) {
@@ -2615,7 +2624,7 @@ function lex(text, dialect) {
         if (d === '"') break;
         if (d === "$" && text[j + 1] === "(" && text[j + 2] !== "(") {
           const { inner, end } = readBalanced(text, j + 2, "(", ")");
-          nested.push({ text: inner, dialect });
+          pushNested({ text: inner, dialect });
           value += inner;
           substitutions++;
           j = end;
@@ -2623,7 +2632,7 @@ function lex(text, dialect) {
         }
         if (dialect === "bash" && d === "`") {
           const { inner, end } = readBacktick(text, j + 1);
-          nested.push({ text: inner, dialect });
+          pushNested({ text: inner, dialect });
           value += inner;
           substitutions++;
           j = end;
@@ -2667,7 +2676,7 @@ function lex(text, dialect) {
         continue;
       }
       const { inner, end } = readBacktick(text, i + 1);
-      nested.push({ text: inner, dialect });
+      pushNested({ text: inner, dialect });
       splice(inner);
       i = end;
       continue;
@@ -2676,13 +2685,13 @@ function lex(text, dialect) {
       if (next === "(") {
         if (text[i + 2] === "(") {
           const { inner: inner2, end: end2 } = readBalanced(text, i + 3, "(", ")");
-          for (const s of substitutionsIn(inner2, dialect)) nested.push({ text: s, dialect });
+          for (const s of substitutionsIn(inner2, dialect)) pushNested({ text: s, dialect });
           i = text[end2] === ")" ? end2 + 1 : end2;
           literal("0");
           continue;
         }
         const { inner, end } = readBalanced(text, i + 2, "(", ")");
-        nested.push({ text: inner, dialect });
+        pushNested({ text: inner, dialect });
         splice(inner);
         i = end;
         continue;
@@ -2690,7 +2699,7 @@ function lex(text, dialect) {
       if (next === "{") {
         const close = text.indexOf("}", i + 2);
         const end = close === -1 ? text.length : close + 1;
-        for (const s of substitutionsIn(text.slice(i + 2, end), dialect)) nested.push({ text: s, dialect });
+        for (const s of substitutionsIn(text.slice(i + 2, end), dialect)) pushNested({ text: s, dialect });
         splice(text.slice(i, end));
         i = end;
         continue;
@@ -2707,7 +2716,7 @@ function lex(text, dialect) {
     }
     if (dialect === "bash" && (c === "<" || c === ">") && next === "(") {
       const { inner, end } = readBalanced(text, i + 2, "(", ")");
-      nested.push({ text: inner, dialect, ...c === ">" && { piped: true } });
+      pushNested({ text: inner, dialect, ...c === ">" && { piped: true } });
       endWord();
       if (c === "<") tokens.push({ kind: "word", value: "/dev/fd/63", expansion: true, procsub: true });
       i = end;
@@ -2718,7 +2727,7 @@ function lex(text, dialect) {
 ${next}@`;
       const close = text.indexOf(closer, i + 2);
       const body = (close === -1 ? text.slice(i + 2) : text.slice(i + 2, close)).replace(/^\r?\n/, "").replace(/\r$/, "");
-      if (next === '"') for (const s of substitutionsIn(body, "powershell")) nested.push({ text: s, dialect });
+      if (next === '"') for (const s of substitutionsIn(body, "powershell")) pushNested({ text: s, dialect });
       literal(body);
       i = close === -1 ? text.length : close + closer.length;
       continue;
@@ -2731,13 +2740,17 @@ ${next}@`;
         const m = /^("((?:\\.|[^"\\])*)"|'([^']*)'|([^\s;&|<>()]*))/.exec(text.slice(i)) ?? [""];
         const raw = m[0] ?? "";
         const value = m[2] ?? m[3] ?? m[4] ?? "";
-        if (!raw.startsWith("'")) for (const s of substitutionsIn(raw, "bash")) nested.push({ text: s, dialect: "bash" });
+        if (!raw.startsWith("'")) for (const s of substitutionsIn(raw, "bash")) pushNested({ text: s, dialect: "bash" });
         tokens.push({ kind: "body", text: value, via: "herestring" });
         i += raw.length;
         continue;
       }
       const heredoc = readHeredocStart(text, i + 2);
-      if (heredoc.heredoc) pendingHeredocs.push(heredoc.heredoc);
+      if (heredoc.heredoc) {
+        const token = { kind: "body", text: "", via: "heredoc" };
+        pendingHeredocs.push({ ...heredoc.heredoc, at: tokens.length, seps, token });
+        tokens.push(token);
+      }
       i = heredoc.end;
       continue;
     }
@@ -2779,15 +2792,15 @@ ${next}@`;
     }
     if (dialect === "bash" && c === "(" && inWord && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=$/.test(word)) {
       const { inner, end } = readBalanced(text, i + 1, "(", ")");
-      for (const s of substitutionsIn(inner, "bash")) nested.push({ text: s, dialect: "bash" });
+      for (const s of substitutionsIn(inner, "bash")) pushNested({ text: s, dialect: "bash" });
       literal(`(${inner})`);
       i = end;
       continue;
     }
     if (dialect === "bash" && c === "(" && next === "(" && !inWord) {
       const { inner, end } = readBalanced(text, i + 2, "(", ")");
-      if (/\b(git|gh)\b/i.test(inner)) nested.push({ text: inner, dialect: "bash" });
-      for (const s of substitutionsIn(inner, "bash")) nested.push({ text: s, dialect: "bash" });
+      if (/\b(git|gh)\b/i.test(inner)) pushNested({ text: inner, dialect: "bash" });
+      for (const s of substitutionsIn(inner, "bash")) pushNested({ text: s, dialect: "bash" });
       i = text[end] === ")" ? end + 1 : end;
       literal("0");
       continue;
@@ -2807,7 +2820,7 @@ ${next}@`;
       endWord();
       if (tokens[tokens.length - 1]?.kind === "word") {
         const { inner, end } = readBalanced(text, c === "@" ? i + 2 : i + 1, "(", ")");
-        nested.push({ text: inner, dialect });
+        pushNested({ text: inner, dialect });
         tokens.push({ kind: "word", value: inner, expansion: true });
         i = end;
         continue;
@@ -2869,13 +2882,14 @@ function shellPattern(bare, dialect) {
   return /[*?]/.test(bare) || /\[[^\]]+\]/.test(bare) ? "glob" : null;
 }
 function splitCommands(tokens, firstPiped = false) {
-  const commands = [{ tokens: [], piped: firstPiped, opens: 0, closes: 0 }];
-  for (const t of tokens) {
+  const commands = [{ tokens: [], piped: firstPiped, opens: 0, closes: 0, from: 0 }];
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
     if (t.kind === "sep") {
       let current = commands[commands.length - 1];
       if (current.tokens.length > 0) {
         current.closes += t.closes ?? 0;
-        current = { tokens: [], piped: t.pipe === true, opens: 0, closes: 0 };
+        current = { tokens: [], piped: t.pipe === true, opens: 0, closes: 0, from: k + 1 };
         commands.push(current);
       } else {
         if (t.pipe === true) current.piped = true;
@@ -3596,25 +3610,47 @@ function judgeText(text, dialect, ctx, firstPiped = false) {
   const commands = splitCommands(lexed.tokens, firstPiped);
   const words = commands.map((c) => wordsOf(c.tokens).map((w) => w.value).join(" ")).join("\n");
   const inner = { ...ctx, depth: ctx.depth + 1, folder: { start: here, current: here, stack: [] }, units: [...ctx.units, { text, dialect, words }] };
+  const nestedAt = commands.map(() => []);
   for (const n of lexed.nested) {
     const v2 = judgeText(n.text, n.dialect, inner, n.piped === true);
     if (isDeny(v2)) return v2;
+    const k = commandAt(commands, n.at);
+    if (k !== -1) nestedAt[k].push(n);
   }
-  const v = judgeCommandList(commands, dialect, inner);
+  const v = judgeCommandList(commands, dialect, inner, nestedAt, here);
   if (isDeny(v) || dialect !== "powershell") return v;
   const stripped = commands.map((c) => {
     const tokens = withoutPowerShellPrefix(c.tokens);
     return tokens === null ? c : { ...c, tokens };
   });
   if (stripped.every((c, k) => c === commands[k])) return ALLOW;
-  return judgeCommandList(stripped, dialect, { ...inner, folder: { start: here, current: here, stack: [] } });
+  return judgeCommandList(stripped, dialect, { ...inner, folder: { start: here, current: here, stack: [] } }, nestedAt, here);
 }
-function judgeCommandList(commands, dialect, inner) {
+function commandAt(commands, at) {
+  let lo = 0;
+  let hi = commands.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    if (commands[mid].from <= at) {
+      found = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return found;
+}
+function judgeCommandList(commands, dialect, inner, nestedAt, here) {
   const saved = [];
   for (let k = 0; k < commands.length; k++) {
     const command = commands[k];
     for (let n = 0; n < command.opens; n++) saved.push(inner.folder.current);
     const before = inner.folder.current;
+    if (before !== here) {
+      for (const n of nestedAt[k]) {
+        const v2 = judgeText(n.text, n.dialect, { ...inner, folder: { start: before, current: before, stack: [] } }, n.piped === true);
+        if (isDeny(v2)) return v2;
+      }
+    }
     const v = judgeCommandWords(command.tokens, dialect, inner, command.piped);
     if (isDeny(v)) return v;
     if (dialect === "bash" && (command.piped || commands[k + 1]?.piped === true)) inner.folder.current = before;
