@@ -1342,7 +1342,9 @@ construct the guard does not model is refused (`^`, two or more `%` or `!`,
 `\"`, an unpaired quote, `""` inside a word, a builtin glued to a symbol,
 `for`). Where the guard does not see it run, a `cmd` word that a program which
 only prints or searches text receives (`echo`, `grep`, `Write-Output` and the
-others the guard lists) is not read this way, nor is a `cmd` written as a
+others the guard lists) is not read this way when that program is the command's
+own, also after a PowerShell assignment or after `command` or `builtin` without
+options, nor is a `cmd` written as a
 relative path (`./cmd`) that does not go through `System32`, `SysWOW64` or
 `Sysnative` and that no launcher or wrapper (`winpty`, `start`, `env -S`,
 `timeout`, …) runs.
