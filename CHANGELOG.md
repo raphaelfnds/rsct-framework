@@ -23,15 +23,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   gets this reading — also after `$r =`, `winpty`, `start` or `find -exec` — except, where the guard
   does not see it run, one that a program which only prints or searches text receives (`echo`,
   `printf`, `grep`, `rg`, `Write-Output` and the others the guard lists), also after a PowerShell
-  assignment or `command`, and a `cmd` written as a relative path (`./cmd`). Package scripts get it
+  assignment or `command`, and a `cmd` written as a relative path (`./cmd`) that does not go
+  through `System32` or `SysWOW64`. Package scripts get it
   on every OS. Text
   whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch, and a
   switch after a program the guard cannot read (`$X /c …`) — is read imitating cmd every way it may
   read it; there a `for /f` that runs a command, a builtin line over 64 words, more than four
   `for` loops, text with too many variants or caret passes, and a command whose program holds a cmd variable where cmd starts a
-  command, also inside an `if`, `do` or `else` block, are refused. Text piped into `cmd /k` is
-  refused, as it is for `cmd` without a switch, also behind `winpty`, `start`, PowerShell's `&` or
-  ComSpec. On
+  command, also inside a block that `(` opens where cmd starts a command (after an `if` condition,
+  `do` or `else`, nested blocks included), are refused. Text piped into `cmd /k` is refused, as it
+  is for `cmd` without a switch, also behind `winpty` (with wrappers and their values around it),
+  `start` (after a title and its switches), PowerShell's `&` or ComSpec. On
   Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown. Package
   scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
   split by Windows rules. A command is refused if any reading refuses it; nothing refused before

@@ -3485,11 +3485,17 @@ they describe are unchanged and still run first.
    to a program on the guard's list of programs that only print or search text (`echo`, `printf`,
    `grep`, `rg`, `cat`, `Write-Output`, `Select-String` and the others of ADR-036), also after a
    PowerShell assignment (`$x = Write-Output cmd …`) or after `command` or `builtin`, and a `cmd`
-   written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd); those
-   keep only the 2.27.0 reading. Text piped into a `cmd` that reads commands from it — without a
-   switch, or with `/k` as its first switch — is refused like text piped into `cmd` in ADR-036's
-   reader rule, also when that `cmd` follows `winpty`, `start` (with any title or switches) or
-   PowerShell's `&`, alone or with wrappers such as `env`, and when it is reached through ComSpec. Package scripts and `ssh` text are also read as PowerShell.
+   written as a relative path (`./cmd`, `internal/cmd`: a local file, not the system cmd) unless the
+   path goes through `System32` or `SysWOW64` (`Windows/System32/cmd.exe` is the system cmd when
+   run from `C:\`); those keep only the 2.27.0 reading. Text piped into a `cmd` that reads commands
+   from it — without a switch, or with `/k` as its first switch — is refused like text piped into
+   `cmd` in ADR-036's reader rule, also when that `cmd` follows `winpty`, `start` (after at most one
+   title and any switches, a switch's value included: `start "" /d . cmd`; in `start "" notepad cmd`
+   the `cmd` is notepad's argument) or PowerShell's `&`, alone or with wrappers and their values
+   before or after `winpty` (`env -u X`, `nice -n 5`, `timeout 60`, `sudo -u me`), and when it is
+   reached through ComSpec. Only a bare `/c` or `/k` counts as a switch for this rule: `/r` and a
+   switch glued to other text count as none, as in 2.27.0, so `echo x | cmd /r sort` stays refused.
+   Package scripts and `ssh` text are also read as PowerShell.
 3. Text that is certainly cmd gets the strict reading (`mcp-server/src/lib/cmd-strict.ts`): text
    after a switch of a `cmd` word, with cmd's `/c` quote rule; here-document and here-string lines
    fed to it, as written; package scripts and `npx -c` code both ways (how the manager wrapped them
@@ -3511,8 +3517,13 @@ they describe are unchanged and still run first.
    only where cmd starts one — after `call`, `do` or `else`, after an `if` condition, at `start`'s
    program, after `for … do` — and only in the reading that follows cmd's own quote and parenthesis
    rules; in the two extra readings of decision 5 it is read as a quoted value, except in a block
-   that `(` opens after an `if` condition, `do` or `else`, where it starts a command in every reading
-   (the `(` after `for … in` opens the item list, not a block). It **refuses** a
+   that `(` opens where cmd starts a command — right after an `if` condition, after the `do` that
+   follows a `for` set or the `else` that follows a block, at the start of the text or of a line,
+   after `&` or `|` (also one inside quotes, in the extra readings), after another such `(` or
+   after a closed block (`(echo b) ( %P% … )`: how cmd reads it was not measured, so it is read as
+   a command) — where it starts a command in every reading (the `(` after `for … in`
+   opens the item list, and a `(` after a command's words, as in `echo (%X%)`, is text). It
+   **refuses** a
    `for /f` whose set holds a command, also behind another builtin, with a space, `,`, `;` or `=`
    before the set, and with options glued to the switch (`/f"delims="`); a line longer than 64 words
    after `if`, `else`, `call`, `start`, `do` or `for`; text with more than four `for` headers; text
@@ -3549,7 +3560,8 @@ more than four `for` loops and text with too many variants or caret passes; a co
 program word the guard cannot read followed by an absolute path, since cmd takes the `/k` inside
 `/home/me/kit` as its switch (a here-document line `%HOME% is set` there is refused); text piped
 into `cmd /k`, and into a `cmd` behind `winpty`, `start`, PowerShell's `&` or ComSpec without a
-switch or with `/k` (`echo x | winpty cmd`); on Linux and macOS, a Laravel test run after a cmd
+switch or with `/k` (`echo x | winpty cmd`, `echo x | nice -n 5 winpty cmd`); a relative `cmd`
+path through `System32` or `SysWOW64`, read as the system cmd; on Linux and macOS, a Laravel test run after a cmd
 folder on a drive. A `cmd` word the guard does not see run, after a program that is not on the
 print-or-search list, is still read as a `cmd` that runs, so some such commands are refused — for
 example `git log --grep cmd --grep "git push"` (git can run a command: `git bisect run cmd /c …`)
