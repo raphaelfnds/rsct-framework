@@ -275,8 +275,8 @@ interface PackageState {
   lists: Map<string, PackageListing>
   bytes: number
   running: string[]
-  unitsIds: WeakMap<readonly ShellUnit[], number>
-  unitsByContent: Map<string, number>
+  ids: Map<string, number>
+  idsOf: WeakMap<object, { full?: number; script?: number }>
 }
 
 interface Ctx {
@@ -2889,19 +2889,26 @@ function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdic
   return ALLOW
 }
 
-function unitKey(unit: ShellUnit): string {
-  return `${unit.arithmetic === true ? 'a' : ''}\u0002${unit.text}`
-}
-
-function unitsId(units: readonly ShellUnit[], pkg: PackageState): number {
-  let id = pkg.unitsIds.get(units)
+function internedId(pkg: PackageState, of: object, full: boolean, content: () => string): number {
+  const known = pkg.idsOf.get(of) ?? {}
+  const kind = full ? 'full' : 'script'
+  let id = known[kind]
   if (id === undefined) {
-    const content = units.map(unitKey).join('\u0001')
-    id = pkg.unitsByContent.get(content)
-    if (id === undefined) pkg.unitsByContent.set(content, (id = pkg.unitsByContent.size + 1))
-    pkg.unitsIds.set(units, id)
+    const key = content()
+    id = pkg.ids.get(key)
+    if (id === undefined) pkg.ids.set(key, (id = pkg.ids.size + 1))
+    known[kind] = id
+    pkg.idsOf.set(of, known)
   }
   return id
+}
+
+function unitId(unit: ShellUnit, full: boolean, pkg: PackageState): number {
+  return internedId(pkg, unit, full, () => `${full ? `u${unit.dialect}${unit.chain === true ? 'c' : ''}` : 's'}${unit.arithmetic === true ? 'a' : ''}\u0002${unit.text}`)
+}
+
+function unitsId(units: readonly ShellUnit[], full: boolean, pkg: PackageState): number {
+  return internedId(pkg, units, full, () => `${full ? 'L' : 'S'}${units.map((u) => unitId(u, full, pkg)).join(',')}`)
 }
 
 function wordState(ctx: Ctx): string {
@@ -2910,7 +2917,7 @@ function wordState(ctx: Ctx): string {
 
 function wordManagerVerdict(call: ManagerCall, ctx: Ctx): TerminalVerdict {
   const before = wordState(ctx)
-  const key = JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, ctx.pkg), before])
+  const key = JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, true, ctx.pkg), before])
   const known = ctx.pkg.memo.get(key)
   if (known !== undefined && known !== null) return known
   const v = judgeManager(call, ctx, false)
@@ -3456,7 +3463,7 @@ function judgePackageScripts(manager: Manager, plan: ScriptPlan, dir: string, ct
 
 function judgeScriptName(manager: Manager, path: string, json: Record<string, unknown>, name: string, ctx: Ctx): TerminalVerdict {
   const running = `${path}\u0000${name}`
-  const key = `${running}\u0000${ctx.units.map(unitKey).join('\u0001')}\u0000${inputKey(ctx)}`
+  const key = `${running}\u0000${unitsId(ctx.units, false, ctx.pkg)}\u0000${inputKey(ctx)}`
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW
   const texts = scriptTexts(manager, json, name)
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames('init or clone', ctx.units) : ALLOW
@@ -4308,8 +4315,8 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
       lists: new Map(),
       bytes: Buffer.byteLength(text, 'utf8'),
       running: [],
-      unitsIds: new WeakMap(),
-      unitsByContent: new Map(),
+      ids: new Map(),
+      idsOf: new WeakMap(),
     },
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
