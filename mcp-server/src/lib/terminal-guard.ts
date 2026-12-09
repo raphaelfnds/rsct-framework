@@ -1,6 +1,7 @@
 import { cmdCommandText, cmdLines, cmdReadings, DENY_SLOW, splitWindowsCommandLine, START_VALUE_SWITCHES, type CmdSource } from './cmd-reading.js'
 import { spawnGitSync } from './git-launch.js'
 import { helperUrl } from './git-url.js'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -2903,8 +2904,12 @@ function internedId(pkg: PackageState, of: object, full: boolean, content: () =>
   return id
 }
 
+function textKey(text: string): string {
+  return text.length < 4096 ? `t${text}` : `h${text.length}:${createHash('sha256').update(text).digest('base64')}`
+}
+
 function unitId(unit: ShellUnit, full: boolean, pkg: PackageState): number {
-  return internedId(pkg, unit, full, () => `${full ? `u${unit.dialect}${unit.chain === true ? 'c' : ''}` : 's'}${unit.arithmetic === true ? 'a' : ''}\u0002${unit.text}`)
+  return internedId(pkg, unit, full, () => `${full ? `u${unit.dialect}${unit.chain === true ? 'c' : ''}` : 's'}${unit.arithmetic === true ? 'a' : ''}\u0002${textKey(unit.text)}`)
 }
 
 function unitsId(units: readonly ShellUnit[], full: boolean, pkg: PackageState): number {
@@ -3025,7 +3030,8 @@ function launcherVerdict(name: string, args: Word[], dialect: ShellDialect, ctx:
   let launch: Launch | null
   if (name === 'watch') launch = watchLaunch(args)
   else if (name === 'parallel') {
-    const p = parallelLaunch(args)
+    const p = parallelLaunch(args, ctx.pkg)
+    if (p === 'large') return deny(`the commands \`parallel\` builds here are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it`)
     if (p === 'file') return deny('`parallel` here runs commands it reads from a file; the guard cannot read them, so the command was refused — write the commands out')
     if (p === 'reads') {
       if (ctx.input?.pipe === true || ctx.input?.file === true) return denyReader('parallel')
@@ -3126,7 +3132,7 @@ function watchLaunch(args: Word[]): Launch {
   return { at: [k], texts: [{ value: args.slice(k).map((w) => w.value).join(' '), expansion: false }] }
 }
 
-function parallelLaunch(args: Word[]): Launch | 'reads' | 'file' {
+function parallelLaunch(args: Word[], pkg: PackageState): Launch | 'reads' | 'file' | 'large' {
   let k = 0
   let argFile = false
   for (; k < args.length; k++) {
@@ -3163,8 +3169,13 @@ function parallelLaunch(args: Word[]): Launch | 'reads' | 'file' {
     return { at: [], texts: sources }
   }
   const texts: Word[] = [{ value: command, expansion: false }]
+  const commandBytes = Buffer.byteLength(command, 'utf8')
+  const holes = command.split('{}').length - 1
   for (const s of sources) {
-    const filled = command.includes('{}') ? command.split('{}').join(s.value) : `${command} ${s.value}`
+    const valueBytes = Buffer.byteLength(s.value, 'utf8')
+    pkg.bytes += holes > 0 ? commandBytes + holes * (valueBytes - 2) : commandBytes + 1 + valueBytes
+    if (pkg.bytes > MAX_COMMAND_BYTES) return 'large'
+    const filled = holes > 0 ? command.split('{}').join(s.value) : `${command} ${s.value}`
     texts.push({ value: filled, expansion: false })
   }
   return { at: [], texts }
