@@ -780,6 +780,11 @@ function hostFolder(target, platform = process.platform) {
   if (/^[a-z]:/i.test(target) || target.startsWith("\\")) return null;
   return target.replace(/\\/g, "/");
 }
+function spendLines(lines, spend) {
+  let bytes = 0;
+  for (const l of lines) bytes += Buffer.byteLength(l, "utf8");
+  return bytes === 0 ? null : spend(bytes, "read");
+}
 function slashCut(program2, rest, redir) {
   const slash = program2.indexOf("/");
   if (slash <= 0) return [];
@@ -795,7 +800,7 @@ function plainLines(words, redir, folderKnown, rooted) {
   const rest = words.slice(1).map((w) => q(w.v));
   return [[q(head.v), ...rest].join(" ") + redir, ...head.q ? [] : slashCut(head.v, rest, redir)];
 }
-function commandLines(c, rooted) {
+function commandLines(c, rooted, spend) {
   const words = normalizeHead(c.words);
   const redir = redirText(c);
   if (words.length === 0) return c.redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [];
@@ -803,7 +808,11 @@ function commandLines(c, rooted) {
   if (GLUED.test(head.raw)) return "a cmd builtin glued to a symbol";
   const name = head.q ? null : head.v.toLowerCase();
   if (name === "for") return "`for`";
-  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true, rooted);
+  if (name === null || !RUNNERS.has(name)) {
+    const plain = plainLines(words, redir, true, rooted);
+    const over = spendLines(plain, spend);
+    return over === null ? plain : { deny: over };
+  }
   const rest = words.slice(1).flatMap(splitDelims);
   if (rest.length > MAX_BUILTIN_WORDS) return `an \`if\`, \`else\`, \`call\`, \`start\` or \`do\` line longer than ${MAX_BUILTIN_WORDS} words`;
   if (rest.some((w) => !w.q && /^for$/i.test(w.v))) return "`for`";
@@ -812,15 +821,18 @@ function commandLines(c, rooted) {
   const startFolder = started && rest.some((w) => /^\/d/i.test(w.v));
   const lines = /* @__PURE__ */ new Set();
   for (let k = 0; k < rest.length; k++) {
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === "call", rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l);
+    const plain = plainLines(rest.slice(k), redir, !conditional && k === 0 && name === "call", rooted);
+    const over = spendLines(plain, spend);
+    if (over !== null) return { deny: over };
+    for (const l of plain) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l);
   }
   return [...lines];
 }
-function translate(text, loose, split, rooted) {
+function translate(text, loose, split, rooted, spend) {
   const lines = [];
   for (const c of commandsOf(tokenize(text, loose, split))) {
-    const r = commandLines(c, rooted);
-    if (typeof r === "string") return r;
+    const r = commandLines(c, rooted, spend);
+    if (typeof r === "string" || !Array.isArray(r)) return r;
     if (r.length === 0) continue;
     if (c.piped) {
       const [first, ...more] = r;
@@ -840,7 +852,7 @@ function quoteVariants(text, quote2) {
   const keeps = quote2 === "both" || last > 0 && !inner.includes('"') && !/[&<>()@^|]/.test(inner) && /\s/.test(inner);
   return keeps ? [trimmed, stripped] : [stripped];
 }
-function strictReadings(text, quote2) {
+function strictReadings(text, quote2, spend = () => null) {
   const construct = strictConstruct(text);
   if (construct !== null) return [deny(construct)];
   let variants = quoteVariants(text, quote2);
@@ -853,14 +865,16 @@ function strictReadings(text, quote2) {
     const modes = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]];
     for (const [loose, split] of modes) {
       const rooted = { unknown: false, seen: false };
-      const r = translate(v, loose, split, rooted);
+      const r = translate(v, loose, split, rooted, spend);
       if (typeof r === "string") {
         if (loose || split) continue;
         return [deny(r)];
       }
-      const results = rooted.seen ? [r, translate(v, loose, split, { unknown: true, seen: false })] : [r];
+      if (!Array.isArray(r)) return [r];
+      const results = rooted.seen ? [r, translate(v, loose, split, { unknown: true, seen: false }, spend)] : [r];
       for (const x of results) {
         if (typeof x === "string") continue;
+        if (!Array.isArray(x)) return [x];
         const key = x.join("\n");
         if (x.length === 0 || seen.has(key)) continue;
         seen.add(key);
@@ -936,9 +950,9 @@ function cmdReadings(text, source, expired = () => false, spend = () => null) {
   return [...out, ...readingsOf(text.replace(/\r/g, ""), source, expired, spend)];
 }
 function readingsOf(text, source, expired, spend) {
-  if (source === "switch") return strictReadings(text, "switch");
-  if (source === "stdin") return strictReadings(text, "none");
-  if (source === "script") return strictReadings(text, "both");
+  if (source === "switch") return strictReadings(text, "switch", spend);
+  if (source === "stdin") return strictReadings(text, "none", spend);
+  if (source === "script") return strictReadings(text, "both", spend);
   return imitationReadings(text, expired, spend);
 }
 function imitationReadings(text, expired, spend) {
@@ -954,8 +968,8 @@ function imitationReadings(text, expired, spend) {
       const commands = commandsOf2(tokenize2(v, loose, split));
       const real = !loose && (!split || modes.length === 2);
       const rooted = { unknown: false, seen: false };
-      const first = translate2(commands, real, rooted);
-      for (const r of rooted.seen ? [first, translate2(commands, real, { unknown: true, seen: false })] : [first]) {
+      const first = translate2(commands, real, rooted, spend);
+      for (const r of rooted.seen ? [first, translate2(commands, real, { unknown: true, seen: false }, spend)] : [first]) {
         const key = "deny" in r ? `deny:${r.deny}` : r.lines.join("\n");
         if (seen.has(key)) continue;
         seen.add(key);
@@ -1020,7 +1034,6 @@ function forVariants(text, spend) {
     return { end: h.end, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, "g"), items: forItems(h.set).slice(0, MAX_FOR_ITEMS) };
   });
   if (headers.length === 0) return [text];
-  const textBytes = Buffer.byteLength(text, "utf8");
   const sizes = /* @__PURE__ */ new Map();
   const bytesOf = (s) => {
     let b = sizes.get(s);
@@ -1029,14 +1042,15 @@ function forVariants(text, spend) {
   };
   const state = { over: null };
   const apply = (pick) => {
-    state.over = spend(textBytes);
+    state.over = null;
     let t = text;
     for (let n = headers.length - 1; n >= 0 && state.over === null; n--) {
       const h = headers[n];
       t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, (m) => {
         if (state.over !== null) return m;
         const s = pick(n);
-        state.over = spend(bytesOf(s) - Buffer.byteLength(m, "utf8"));
+        const grows = bytesOf(s) - Buffer.byteLength(m, "utf8");
+        if (grows > 0) state.over = spend(grows, "fill");
         return s;
       });
     }
@@ -1337,12 +1351,16 @@ function plainLines2(words, redir, folderKnown, real, rooted) {
 function isForF(w) {
   return /^\/f/.test(lower(w) ?? "");
 }
-function commandLines2(words, redirs, real, rooted) {
+function commandLines2(words, redirs, real, rooted, spend) {
   const w = normalizeHead2(words);
   const redir = redirText2(redirs);
   if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] };
   const name = lower(w[0]);
-  if (name === null || !RUNNERS2.has(name)) return { lines: plainLines2(w, redir, true, real, rooted) };
+  if (name === null || !RUNNERS2.has(name)) {
+    const plain = plainLines2(w, redir, true, real, rooted);
+    const over = spendLines(plain, spend);
+    return over === null ? { lines: plain } : { deny: over };
+  }
   const rest = w.slice(1).flatMap(splitDelims2);
   if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG };
   const conditional = name !== "call" && name !== "do" ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ""));
@@ -1352,7 +1370,10 @@ function commandLines2(words, redirs, real, rooted) {
   const lines = /* @__PURE__ */ new Set();
   for (let k = 0; k < rest.length; k++) {
     if (rest[k].dyn && !starts.has(k)) continue;
-    for (const l of plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call", real, rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
+    const plain = plainLines2(rest.slice(k), redir, !conditional && k === 0 && name === "call", real, rooted);
+    const over = spendLines(plain, spend);
+    if (over !== null) return { deny: over };
+    for (const l of plain) lines.add(startFolder ? `( ${FOLDER_UNKNOWN2} && ${l} )` : l);
   }
   return { lines: [...lines] };
 }
@@ -1412,7 +1433,7 @@ function opensAfter(words, openedBy, closedBlock) {
   const rest = head.slice(1).flatMap(splitDelims2);
   return valueStarts(name, rest).has(rest.length);
 }
-function translate2(commands, real, rooted) {
+function translate2(commands, real, rooted, spend) {
   const lines = [];
   const blocks = [];
   let open = 0;
@@ -1434,7 +1455,7 @@ function translate2(commands, real, rooted) {
       if (popped) open--;
       closed = popped || open > 0;
     }
-    const r = commandLines2(c.words, c.redirs, real || block, rooted);
+    const r = commandLines2(c.words, c.redirs, real || block, rooted, spend);
     if (c.words.length > 0 || c.openedBy !== "(") {
       before = k;
       closedBlock = closed;
@@ -2290,6 +2311,8 @@ var MAX_ALIAS_DEPTH = 5;
 var DEFAULT_ALIAS_BUDGET_MS = 3e3;
 var WORK_BUDGET_MS = 5e3;
 var MAX_COMMAND_BYTES = 64 * 1024;
+var MAX_CMD_READING_BYTES = 16 * 1024 * 1024;
+var MAX_LINE_ENV_VALUES = 64;
 var MAX_COMMAND_WORDS = 2048;
 var MAX_FOLDER_LENGTH = 4096;
 var ALLOW = { verdict: "allow" };
@@ -3508,14 +3531,26 @@ function mergeLineEnv(units) {
     if (known.writes.size === 0 && known.opaque === null && !known.cachesConfig) continue;
     out.opaque ??= known.opaque;
     out.cachesConfig ||= known.cachesConfig;
-    for (const [key, values] of known.writes) out.writes.set(key, [...out.writes.get(key) ?? [], ...values]);
+    for (const [key, values] of known.writes) {
+      const list = out.writes.get(key);
+      if (list === void 0) out.writes.set(key, [...values]);
+      else if (list.length + values.length <= MAX_LINE_ENV_VALUES) list.push(...values);
+      else out.opaque ??= tooManyWrites(key);
+    }
   }
   return out;
+}
+function tooManyWrites(key) {
+  return `the command sets ${key} more than ${MAX_LINE_ENV_VALUES} times, more ways than the guard reads`;
 }
 function unitLineEnv(unit) {
   const env = { writes: /* @__PURE__ */ new Map(), opaque: null, cachesConfig: false };
   const write = (key, value) => {
-    if (LINE_ENV_KEYS.has(key)) env.writes.set(key, [...env.writes.get(key) ?? [], value]);
+    if (!LINE_ENV_KEYS.has(key)) return;
+    const list = env.writes.get(key);
+    if (list === void 0) env.writes.set(key, [value]);
+    else if (list.length < MAX_LINE_ENV_VALUES) list.push(value);
+    else env.opaque ??= tooManyWrites(key);
   };
   const setting = (w, unknown = false) => {
     const m = SETTING_NAME.exec(w.value);
@@ -5995,7 +6030,11 @@ function inputKey(ctx) {
 }
 function judgeCmdText({ text, source }, ctx) {
   const seen = /* @__PURE__ */ new Set();
-  const spend = (bytes) => {
+  const spend = (bytes, kind) => {
+    if (kind === "read") {
+      ctx.pkg.readBytes += bytes;
+      return ctx.pkg.readBytes > MAX_CMD_READING_BYTES ? `the ways cmd may read the text in this command are over ${MAX_CMD_READING_BYTES / 1024 / 1024} MiB together, too long to judge in time; the developer runs it` : null;
+    }
     ctx.pkg.bytes += bytes;
     return ctx.pkg.bytes > MAX_COMMAND_BYTES ? `the commands a cmd \`for\` line fills in here are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it` : null;
   };
@@ -6209,6 +6248,7 @@ function judgeCommand(text, options = {}) {
       memo: /* @__PURE__ */ new Map(),
       lists: /* @__PURE__ */ new Map(),
       bytes: Buffer.byteLength(text, "utf8"),
+      readBytes: 0,
       running: [],
       ids: /* @__PURE__ */ new Map(),
       idsOf: /* @__PURE__ */ new WeakMap()
