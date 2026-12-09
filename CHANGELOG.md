@@ -53,6 +53,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or `exit`; a substitution at its own command, in the folder current there
   (`cd ../app && out=$(npm run x)`); the input of a command handed to the texts it re-reads
   (`ssh prod psql app < cleanup.sql`), also into a subshell (`(cd infra && psql app) < x.sql`);
+  the here-document body given to `ssh`, `su`, `script`, `wsl` or a distro launcher with no command
+  (`ssh prod <<'EOF' … EOF`), which the shell it opens runs as its script;
   the programs launchers, watchers and script runners start (`watch`, `setsid`, `flock`,
   `nvm exec`, `op run --`, `direnv exec`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
   `find -exec|-execdir`) and every argument word read as a possible package script or database
@@ -63,7 +65,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   literal text; the text after PowerShell's `--%`; and a git alias in the folder a `cd` reaches. It
   refuses alias and command-table definitions (`alias`, `BASH_ALIASES`, `hash -p`, `Set-Alias`, the
   alias drive, a function-drive string naming git, a package manager or a database tool) and, with
-  the database rules on, a command run from a variable (`"$PSQL" -c …`). A Laravel test run is also
+  the database rules on, a command run from a variable (`"$PSQL" -c …`), an argument written to
+  expand to several words given to a database tool (`psql "$@"`, `psql @args`) and a migration
+  verb from a variable (`prisma migrate "$X"`), while a plain variable stays an argument
+  (`psql $DATABASE_URL`). A Laravel test run is also
   judged with the environment the command gives it: a database variable the command sets
   (`DB_URL=… ./vendor/bin/phpunit`), a write the guard cannot read (`set -a`, `source`, `eval`,
   `dotenv`, …), php configuration options, another `--bootstrap`, the file `--env` or `APP_ENV`

@@ -1373,7 +1373,9 @@ assignment (`$out = npm run x`, `$r += …`) or after `return`, `throw` or
 `exit`; a substitution at its own command, in the folder current there; the
 input of a command — a pipe, a `<` file, a here-document — handed to the texts
 it re-reads and to the commands inside a subshell, so `ssh prod psql app < x.sql`
-is read as `psql` fed a file; the programs that launchers, watchers and script
+is read as `psql` fed a file, and the here-document body given to `ssh`, `su`,
+`script`, `wsl` or a distro launcher with no command is read as the script of
+the shell it opens; the programs that launchers, watchers and script
 runners start (`setsid`, `flock`, `nvm exec`, `op run --`, `direnv exec`,
 `watch`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
 `find -exec|-execdir|-ok|-okdir`) and every argument word of a program outside
@@ -1389,7 +1391,10 @@ tie to literal text; and the text after PowerShell's `--%`. It refuses alias
 and command-table definitions (`alias x=…`, `BASH_ALIASES`, `hash -p`,
 `BASH_CMDS`, `Set-Alias`, the alias drive, a function-drive string that names
 git, a package manager or a database tool) and, with the database rules on, a
-command run from a variable. These readings run after the ones above and only
+command run from a variable, an argument written to expand to several words
+given to a database tool (`psql "$@"`, `psql @args`; a plain variable such as
+`psql $DATABASE_URL` stays an argument) and a migration verb from a variable
+(`prisma migrate "$X"`). These readings run after the ones above and only
 add refusals: a command those refuse keeps their reason.
 
 It fails **closed**: a payload it cannot read, a terminal call with no command
