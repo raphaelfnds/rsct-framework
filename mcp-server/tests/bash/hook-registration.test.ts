@@ -261,7 +261,7 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
     return { root: root.replace(/\\/g, '/'), command: groups(r, 'PreToolUse')[0]!.hooks[0]!.command }
   }
 
-  function fire(command: string, root: string, shellCommand: string, extraEnv: NodeJS.ProcessEnv = {}): number | null {
+  function hook(command: string, root: string, shellCommand: string, extraEnv: NodeJS.ProcessEnv = {}): { status: number | null; stderr: string } {
     const env: NodeJS.ProcessEnv = {}
     for (const [key, value] of Object.entries(process.env)) {
       if (key.toUpperCase() !== 'CLAUDE_PROJECT_DIR') env[key] = value
@@ -274,8 +274,13 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
       env,
       encoding: 'utf8',
       timeout: 30_000,
+      maxBuffer: 64 * 1024 * 1024,
     })
-    return r.status
+    return { status: r.status, stderr: r.stderr ?? '' }
+  }
+
+  function fire(command: string, root: string, shellCommand: string, extraEnv: NodeJS.ProcessEnv = {}): number | null {
+    return hook(command, root, shellCommand, extraEnv).status
   }
 
   it('blocks a git commit and allows git status, in a project whose path has a space', () => {
@@ -284,6 +289,25 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
     expect(fire(command, root, 'git commit -m x')).toBe(2)
     expect(fire(command, root, 'git status')).toBe(0)
   }, 90_000)
+
+  it('refuses with exit 2 and a verdict, through the registered line and within 30 s, each command the reviews built to exhaust the guard, before a git push', () => {
+    const { root, command } = installed()
+    const cmdText = `call cd /x & call ${Array(54).fill('a/b').join(' ')} a/${'b'.repeat(60000)} (y) x %a% x %b% x !c! x ||||||||||||||||| "&" ${'^'.repeat(4096)} x`
+    const writes = 'echo x' + Array.from({ length: 1500 }, (_, i) => ` >${i.toString(36)}/package.json`).join('')
+    const heavy: Array<[string, string]> = [
+      ['cmd for fill', `cmd "for %i in (${'A'.repeat(16000)}) do echo ${'%i'.repeat(16000)}" & git push`],
+      ['cmd readings', `cmd "${cmdText.replace(/[\\"$`]/g, '\\$&')}" & git push`],
+      ['strict call', `cmd /c "call ${Array(63).fill("'".repeat(1000)).join(' ')}" & git push`],
+      ['sudo settings', `cmd /c echo hi; ${'sudo '.repeat(1000)}${'DB_URL=x '.repeat(1000)}true & git push`],
+      ['memo keys', `cd /${'a'.repeat(4000)}; ${writes}; ${Array.from({ length: 4000 }, (_, i) => `cmd ${i.toString(36)}`).join('; ')}; git push`],
+      ['.NET launcher', `pwsh <<'EOF'\n$a=[diagnostics.processstartinfo]::new('${'x'.repeat(36000)}');echo '[diagnostics.process]::start(${Array(3600).fill('$a').join(',')})'\nEOF\ngit push`],
+      ['PowerShell assignments', `pwsh -c '${'$a='.repeat(21600)} && x'; git push`],
+    ]
+    for (const [name, h] of heavy) {
+      const r = hook(command, root, h)
+      expect({ name, status: r.status, verdict: /^\[rsct\] Terminal command blocked: /m.test(r.stderr) }).toEqual({ name, status: 2, verdict: true })
+    }
+  }, 300_000)
 
   it('blocks every command when the script is missing', () => {
     const { root, command } = installed()
