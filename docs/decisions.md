@@ -3482,6 +3482,11 @@ runs is read, which narrows the named limit on Windows programs that run a comma
   pass 372 of 990 generated commands the guard refused (a `cd` or `pushd` into a project whose
   script is refused, then a script run, through `cmd.exe /c`, `cmd /k` or `ssh`), since a script
   run after a folder the guard does not know is looked up in the starting folder.
+- MEASURED 2026-12-09 on Linux, the compiled hook, for `cmd "for %i in (<16,000 characters>) do
+  echo <16,000 %i>" & git push` (a 48 KB command): before the `for` items counted toward the 64 KiB
+  budget, an earlier revision of this change grew past 4 GB and aborted after 32 s with exit code
+  134, which refuses nothing, where the 2.27.0 hook refuses the `git push` in about 40 ms; now the
+  hook refuses it in about 40 ms, under 70 MB.
 
 **Decision**:
 1. A cmd reading runs after the existing readings, and a command is refused if any reading refuses.
@@ -3563,8 +3568,11 @@ runs is read, which narrows the named limit on Windows programs that run a comma
    `for /f` whose set holds a command, also behind another builtin, with a space, `,`, `;` or `=`
    before the set, and with options glued to the switch (`/f"delims="`); a line longer than 64 words
    after `if`, `else`, `call`, `start`, `do` or `for`; text with more than four `for` headers; text
-   that needs more than 32 caret passes; and text with more than 128 variants once its quote, `for`, caret, `%` and `!` readings are
-   combined (each variant is then split in up to three ways, decision 5).
+   that needs more than 32 caret passes; text with more than 128 variants once its quote, `for`, caret, `%` and `!` readings are
+   combined (each variant is then split in up to three ways, decision 5); and text whose `for` items,
+   filled into its loop variables, make texts over the 64 KiB a command and its package scripts may
+   hold together (each filled text counts toward that budget while it is built, and building stops
+   once the budget is over).
 5. Both readers: operators by cmd's quote state, plus a reading where quotes do not protect them and
    one that splits at every parenthesis (in the strict reading, a construct only those two readings
    show does not refuse); every word after `if`, `else`, `call`, `start` or `do` may start the
@@ -3596,7 +3604,7 @@ read). New refusals: in text that is certainly cmd, every construct of decision 
 scripts `echo %npm_package_version%`, `mocha --grep "^unit"`, `date +%Y%m%d` and
 `echo 'Done!' && echo 'Ready!'`, on every OS; in other text, a `for /f` that runs a command,
 `for %s in (lint test) do npm run %s` (bash's equivalent was already refused), a long builtin line,
-more than four `for` loops and text with too many variants or caret passes; a command whose program holds a cmd variable
+more than four `for` loops, a `for` whose items fill texts over 64 KiB and text with too many variants or caret passes; a command whose program holds a cmd variable
 (`%TOOLS%\x.exe`, `C:\tools\%VER%\x.exe`), like a command run from a variable in bash — also after a
 program word the guard cannot read followed by an absolute path, since cmd takes the `/k` inside
 `/home/me/kit` as its switch (a here-document line `%HOME% is set` there is refused); text piped
@@ -3655,7 +3663,9 @@ scripts, one hook-level PowerShell call) and `tests/unit/terminal-guard-cmd-rows
 each names the code change that turns it red, or is pinned; refusal reasons compared in full, except
 one row whose reason depends on the OS the tests run on, where only the refusal is compared), plus
 rows in `tests/unit/terminal-guard-limits.test.ts` that keep nested cmd text, long runs of slashes
-after `cmd` and thousands of unclosed `for` headers under the time bound.
+after `cmd` and thousands of unclosed `for` headers under the time bound, and a row in
+`tests/unit/terminal-guard-review-rows.test.ts` that refuses by size, in bounded time, a `for` item
+filled into thousands of loop variables.
 The guard is a hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
 
 ### ADR-051 — The terminal guard also reads PowerShell assignments, substitutions where they run, input handed to inner commands, launchers, definitions and the environment of a Laravel test run (2.27.1)
@@ -3683,12 +3693,12 @@ unchanged and still run first.
   is cheap. This ADR fixes the habit forms found so far and the cheap definitions; the rest of the
   same causes is left to later releases.
 - MEASURED 2026-12-08, and again 2026-12-09 after four review rounds, two final reviews of the
-  whole change and two reviews of their fixes, on Linux, the compiled guard (the guard only decides;
+  whole change and three reviews of their fixes, on Linux, the compiled guard (the guard only decides;
   nothing runs): every row that 2.27.0 or the ADR-050 guard refuses is still refused, over 4,526
   distinct rows (review rows,
   refuter rows, the habit rows, each block's own rows and controls, and the reviewers' generated
   sweeps), 450,000 generated commands, the first final reviewer's 466,248 commands, more than
-  200,000 from the second and about 718,000 from two reviews of their fixes; of the 3,875
+  200,000 from the second and about 725,000 from three reviews of their fixes; of the 3,875
   package scripts of the corpus, none is newly refused beyond ADR-050's; the 101 bash blocks of
   `prompts/*.md` (each with the database rules on and off) and 266 Windows one-liners are judged
   as before. On the 64 KiB nested-`cmd` limit case the guard takes about 165 ms, against about

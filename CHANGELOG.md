@@ -30,7 +30,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch, and a
   switch after a program the guard cannot read (`$X /c …`) — is read imitating cmd every way it may
   read it; there a `for /f` that runs a command, a builtin line over 64 words, more than four
-  `for` loops, text with too many variants or caret passes, and a command whose program holds a cmd variable where cmd starts a
+  `for` loops, a `for` whose items fill texts over the 64 KiB a command may hold, text with too
+  many variants or caret passes, and a command whose program holds a cmd variable where cmd starts a
   command, also inside a block that `(` opens where cmd starts a command (after an `if` condition,
   `do` or `else`, nested blocks included, also with `@` before the `(`), are refused. Text piped
   into `cmd /k` is refused, as it
