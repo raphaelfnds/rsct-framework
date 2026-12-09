@@ -68,15 +68,17 @@ describe('slashCut — a program glued to /', () => {
 })
 
 describe('strictReadings — text that is certainly cmd', () => {
-  it('spends the bytes of the lines each reading builds, and refuses with the reason the budget gives, also when the budget runs out in the loose reading', () => {
+  it('spends the bytes of the text each reading reads and of the lines it builds, and refuses with the reason the budget gives, also when the budget runs out in the loose reading', () => {
     let read = 0
     strictReadings('echo abc', 'none', (b, kind) => {
       if (kind === 'read') read += b
       return null
     })
-    expect(read).toBe(2 * Buffer.byteLength("'echo' 'abc'"))
+    expect(read).toBe(2 * (Buffer.byteLength('echo abc') + Buffer.byteLength("'echo' 'abc'")))
     let calls = 0
-    expect(strictReadings('echo abc', 'none', () => (++calls === 2 ? 'over the budget' : null))).toEqual([{ deny: 'over the budget' }])
+    expect(strictReadings('echo abc', 'none', () => (++calls === 4 ? 'over the budget' : null))).toEqual([{ deny: 'over the budget' }])
+    let text = 0
+    expect(strictReadings('echo abc', 'none', () => (++text === 3 ? 'over the budget' : null))).toEqual([{ deny: 'over the budget' }])
     let more = 0
     expect(strictReadings('call a b c', 'none', () => (++more === 3 ? 'over the budget' : null))).toEqual([{ deny: 'over the budget' }])
   })

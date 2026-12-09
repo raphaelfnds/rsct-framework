@@ -972,6 +972,33 @@ describe('input built to be slow in the new readings is judged in bounded time',
     expect(performance.now() - start).toBeLessThan(HEAVY_MS)
   })
 
+  it('fifteen hundred package-file writes under a 4 KB folder, then four thousand cmd words, then a git push, are judged to the git push without memo keys copying the writes', () => {
+    const writes = 'echo x' + Array.from({ length: 1500 }, (_, i) => ` >${i.toString(36)}/package.json`).join('')
+    const command = `cd /${'a'.repeat(4000)}; ${writes}; ${Array.from({ length: 4000 }, (_, i) => `cmd ${i.toString(36)}`).join('; ')}; git push`
+    const start = performance.now()
+    const v = judge('b', 'safe', command)
+    expect(v.verdict === 'deny' ? v.reason : '').toMatch(/^`git push` from the terminal is refused/)
+    expect(performance.now() - start).toBeLessThan(HEAVY_MS)
+  })
+
+  it('a .NET launcher naming a ProcessStartInfo of 36,000 characters 3600 times is refused by size; a plain one is still read', () => {
+    const start = performance.now()
+    const v = judge('b', 'safe', `pwsh <<'EOF'\n$a=[diagnostics.processstartinfo]::new('${'x'.repeat(36000)}');echo '[diagnostics.process]::start(${Array(3600).fill('$a').join(',')})'\nEOF`)
+    expect(v.verdict === 'deny' ? v.reason : '').toMatch(/^the commands a \.NET launcher builds here from a ProcessStartInfo are over 64 KiB/)
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+    expect(judge('b', 'safe', `pwsh <<'EOF'\n$a=[diagnostics.processstartinfo]::new('git push');[diagnostics.process]::start($a)\nEOF`).verdict).toBe('deny')
+  })
+
+  it('a PowerShell statement of 21,600 glued assignments is refused in bounded time; 64 are still read', () => {
+    const start = performance.now()
+    const v = judge('b', 'safe', `pwsh -c '${'$a='.repeat(21600)} && x'`)
+    expect(v.verdict === 'deny' ? v.reason : '').toMatch(/^a PowerShell statement assigns more than 64 times in a row/)
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+    expect(judge('p', 'safe', `${'$a='.repeat(64)}1; echo ok`).verdict).toBe('allow')
+    expect(judge('p', 'safe', `${'$a='.repeat(65)}1; echo ok`).verdict).toBe('deny')
+    expect(judge('p', 'safe', `${'$a='.repeat(3)}git push`).verdict).toBe('deny')
+  })
+
   it('a $(( that is not arithmetic, nested twelve thousand deep, is refused with the nesting reason', () => {
     const start = performance.now()
     const v = judge('b', 'safe', '$((x)'.repeat(12000), false)
