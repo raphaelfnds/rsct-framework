@@ -90,6 +90,7 @@ const FX = {
   pi: () => tree({ 'package.json': pkg('pi', { postinstall: 'prisma migrate deploy', build: 'tsc' }) }),
   hooks: () => tree({ 'package.json': pkg('hooks', { prepare: 'git config core.hooksPath .githooks', build: 'tsc' }) }),
   gi: () => tree({ 'package.json': pkg('gi', { i: 'git init' }) }),
+  Ls1: () => tree(laravelSafe({ 'package.json': pkg('app', { t: 'php artisan test', s1: 'Set-Item env:DB_CONNECTION mysql ; foo npx -c phpunit' }) })),
 }
 type Fixture = keyof typeof FX
 const made = new Map<Fixture, string>()
@@ -818,6 +819,13 @@ rows('a text with $(( is also read with the rule 2.27.0 gives it, and its substi
   ['b', 'safe', 'cat <<E\n$((1+2))\nE\ngit status', 'allow', false],
 ])
 
+rows('the memo of the words after an exec runner keeps apart the dialect and the && reading of a text', [
+  ['p', 'L', `npm ci && $env:DB_CONNECTION = 'mysql' ; foo npx -c phpunit`, 'deny'],
+  ['b', 'Ls1', 'npm run s1', 'deny'],
+  ['p', 'Ls1', 'npm run s1', 'deny'],
+  ['p', 'L', `npm ci && $env:APP_NAME = 'x' ; foo npx -c phpunit`, 'allow'],
+])
+
 rows('readings ADR-051 names that no other row pins', [
   ['b', 'bad', "find . -ok npm run x ';'", 'deny'],
   ['b', 'mono', "find . -name package.json -okdir npm run x ';'", 'deny'],
@@ -900,6 +908,12 @@ describe('input built to be slow in the new readings is judged in bounded time',
 
   it('a hundred and fifty identical substitutions of exec runner words', () => {
     const r = timed('b', 'safe', `echo ${`$(foo${' npx a'.repeat(60)}) `.repeat(150)}`)
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
+  it('two thousand different substitutions of an exec runner on a 34 KB line', () => {
+    const r = timed('b', 'safe', `echo ${Array.from({ length: 2000 }, (_, i) => `$(foo npx a${String(i).padStart(4, '0')})`).join(' ')}`)
     expect(r.verdict).toBe('allow')
     expect(r.ms).toBeLessThan(BOUND_MS)
   })
