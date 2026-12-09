@@ -93,8 +93,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and then writes a package file (`npm run b && npm pkg set version=2`). A command nested so deeply that the guard runs out of stack (thousands of
   parentheses) is now refused with that reason instead of failing the guard. A command the guard
   is still judging when Claude Code's hook time limit (600 s by default) runs out still runs;
-  every input of this kind found in review is now refused in under a second on Linux, and a test
-  runs them through the installed hook line on Windows, Linux and macOS.
+  the 49 inputs the last reviews built to make the guard run long now end in at most 2 s on Linux,
+  and a test runs eight of them through the installed hook line on Windows, Linux and macOS.
 
 ## [2.27.0] - 2026-11-16
 
