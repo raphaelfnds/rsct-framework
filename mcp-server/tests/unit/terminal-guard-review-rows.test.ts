@@ -89,6 +89,7 @@ const FX = {
   pipesub: () => tree({ 'package.json': pkg('root', { build: 'tsc' }), 'sub/package.json': pkg('sub', { db: 'psql app', build: 'tsc' }) }),
   pi: () => tree({ 'package.json': pkg('pi', { postinstall: 'prisma migrate deploy', build: 'tsc' }) }),
   hooks: () => tree({ 'package.json': pkg('hooks', { prepare: 'git config core.hooksPath .githooks', build: 'tsc' }) }),
+  gi: () => tree({ 'package.json': pkg('gi', { i: 'git init' }) }),
 }
 type Fixture = keyof typeof FX
 const made = new Map<Fixture, string>()
@@ -800,6 +801,17 @@ rows('a text with $(( is also read with the rule 2.27.0 gives it, and its substi
   ['p', 'L', `"$((" ; $env:DB_CONNECTION = 'mysql' ; php artisan test`, 'deny'],
   ['b', 'shop', 'cat <<E\n$(cd sub; "$(()")\nE\nnpm run x', 'deny', false],
   ['b', 'shop', 'npm run build; npm pkg set scripts.build=x; "$(()"', 'allow', false],
+  ['b', 'shop', `eval "\\"\\$(('\\" ; npm pkg set scripts.build=x ; ')(' "; npm run build`, 'deny', false],
+  ['b', 'shop', `bash -c "\\"\\$(('\\" ; npm pkg set scripts.build=x ; ')(' "; npm run build`, 'deny', false],
+  ['b', 'shop', `cat <<E\n$("$(('" ; npm pkg set scripts.build=x ; ')(' )\nE\nnpm run build`, 'deny', false],
+  ['b', 'shop', `bash <<'E'\n"$(('" ; npm pkg set scripts.build=x ; ')(' \nE\nnpm run build`, 'deny', false],
+  ['p', 'shop', `pwsh -c '"$((" ; npm pkg set scripts.build=x ; "))"' ; npm run build`, 'deny', false],
+  ['b', 'shop', `bash -c "\\"\\$(('\\" ; cd \\"\\$X\\" ; npm pkg set scripts.build=x ; ')(' "; npm run build`, 'deny', false],
+  ['b', 'gi', 'echo $((a) ; export GIT_TEMPLATE""_DIR=x ; echo ) ; npm run i', 'deny', false],
+  ['b', 'gi', 'echo $((a) ; HO""ME=x ; echo ) ; npm run i', 'deny', false],
+  ['p', 'gi', `"$((" ; $env:HO''ME = 'x' ; "))" ; npm run i`, 'deny', false],
+  ['p', 'L', `"$((" ; $env:DB_CONNECTION = 'mysql' ; "))" ; npm run t`, 'deny'],
+  ['b', 'gi', 'echo $((a) ; echo ) ; npm run i', 'allow', false],
   ['p', 'safe', '"$(( 1 ))" ; git status', 'allow', false],
   ['p', 'safe', '$((1+2)) ; git status', 'allow', false],
   ['b', 'safe', 'echo "$((1+2))" && git status', 'allow', false],
@@ -883,6 +895,12 @@ describe('input built to be slow in the new readings is judged in bounded time',
   ] as const)('%s', (_name, command, verdict) => {
     const r = timed('b', 'safe', command)
     expect(r.verdict).toBe(verdict)
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
+  it('a hundred and fifty identical substitutions of exec runner words', () => {
+    const r = timed('b', 'safe', `echo ${`$(foo${' npx a'.repeat(60)}) `.repeat(150)}`)
+    expect(r.verdict).toBe('allow')
     expect(r.ms).toBeLessThan(BOUND_MS)
   })
 
