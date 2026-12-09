@@ -1,0 +1,385 @@
+import { describe, it, expect, afterAll } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { judgeCommand, type AliasResolver, type ShellDialect } from '../../src/lib/terminal-guard.js'
+
+const NO_ALIASES: AliasResolver = () => ({ found: false })
+const BOM = '\uFEFF'
+const BOUND_MS = 1500
+
+const roots: string[] = []
+afterAll(() => {
+  for (const d of roots) rmSync(d, { recursive: true, force: true })
+})
+
+function tree(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'rsct-review-rows-'))
+  roots.push(dir)
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(join(dir, rel, '..'), { recursive: true })
+    writeFileSync(join(dir, rel), content)
+  }
+  return dir
+}
+
+const pkg = (name: string, scripts: Record<string, string>): string => JSON.stringify({ name, scripts })
+const PHPUNIT_MYSQL = '<?xml version="1.0"?>\n<phpunit>\n  <php>\n    <env name="DB_CONNECTION" value="mysql"/>\n  </php>\n</phpunit>\n'
+const PHPUNIT_MEMORY =
+  '<?xml version="1.0"?>\n<phpunit bootstrap="vendor/autoload.php">\n  <php>\n    <env name="APP_ENV" value="testing"/>\n' +
+  '    <env name="DB_CONNECTION" value="sqlite" force="true"/>\n    <env name="DB_DATABASE" value=":memory:" force="true"/>\n  </php>\n</phpunit>\n'
+
+function laravelSafe(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    artisan: '#!/usr/bin/env php\n',
+    'composer.json': JSON.stringify({ require: { 'laravel/framework': '^11.0' } }),
+    '.env': 'APP_NAME=app\nDB_CONNECTION=mysql\nDB_DATABASE=app\n',
+    '.env.testing': 'DB_CONNECTION=mysql\nDB_DATABASE=app_testing\n',
+    '.env.staging': 'DB_URL=mysql://root@prod/app\n',
+    'package.json': pkg('app', { t: 'php artisan test', push: 'git push' }),
+    'phpunit.xml': PHPUNIT_MEMORY,
+    'tests/Feature/ExampleTest.php': '<?php\n',
+    'vendor/autoload.php': '<?php\n',
+    'vendor/bin/phpunit': '#!/usr/bin/env php\n',
+    ...extra,
+  }
+}
+
+const FX = {
+  plain: () => tree({ 'package.json': pkg('plain', { build: 'tsc' }) }),
+  shop: () =>
+    tree({
+      'package.json': pkg('shop', { build: 'tsc -p .', t: 'git push', x: 'git push' }),
+      'bad/package.json': pkg('bad', { x: 'git push', build: 'tsc -p .' }),
+      'sub/package.json': pkg('sub', { y: 'git push' }),
+    }),
+  s2: () => tree({ 'package.json': pkg('s2', { build: 'tsc -p .', x: 'echo ok' }), 'bad/package.json': pkg('bad', { x: 'git push', build: 'tsc -p .' }) }),
+  lar: () =>
+    tree({
+      artisan: '#!/usr/bin/env php\n',
+      'composer.json': JSON.stringify({ require: { 'laravel/framework': '^11.0' } }),
+      'phpunit.xml': PHPUNIT_MYSQL,
+      'vendor/bin/phpunit': '#!/usr/bin/env php\n',
+    }),
+  safe: () => tree({ 'package.json': pkg('safe', { x: 'echo hi', test: 'echo hi', db: 'echo db', build: 'echo b' }) }),
+  seed: () => tree({ 'package.json': pkg('seed', { seed: 'cat wipe.sql | psql app', load: 'psql app < wipe.sql', db: 'psql app' }) }),
+  mono: () =>
+    tree({
+      'package.json': pkg('mono', { x: 'echo hi', test: 'echo hi' }),
+      'packages/a/package.json': pkg('a', { x: 'git push', test: 'echo a' }),
+      'packages/b/package.json': pkg('b', { x: 'echo b', test: 'echo b' }),
+    }),
+  bad: () =>
+    tree({
+      'package.json': pkg('bad', { x: 'git push', test: 'git push', tidy: 'echo ok', db: 'psql app', reset: 'psql -c "DELETE FROM users"', build: 'tsc -p .' }),
+    }),
+  L: () => tree(laravelSafe()),
+  P: () => tree({ 'package.json': pkg('p', { push: 'git push', deploy: 'git push origin main', build: 'tsc', lint: 'eslint .' }) }),
+  LBOM: () =>
+    tree(
+      laravelSafe({
+        '.env.ci': `${BOM}APP_CONFIG_CACHE=/tmp/c.php\r\n`,
+        '.env.prod1': `${BOM}DB_DATABASE=prod\r\n`,
+        '.env.testing': `${BOM}DB_URL=mysql://root@prod/app\r\nDB_CONNECTION=mysql\r\n`,
+      }),
+    ),
+  LCRLF: () => tree(laravelSafe({ '.env.ci': 'APP_CONFIG_CACHE=/tmp/c.php\r\n', '.env.prod': 'DB_DATABASE=prod\r\nDB_CONNECTION=mysql\r\n' })),
+  redos: () => tree({ 'package.json': pkg('r', { aaaaaaaaaaaaaaaaaaaaaaaaaa: 'echo hi', x: 'git push' }) }),
+}
+type Fixture = keyof typeof FX
+const made = new Map<Fixture, string>()
+const folder = (f: Fixture): string => made.get(f) ?? (made.set(f, FX[f]()), made.get(f)!)
+
+type Row = [dialect: 'b' | 'p', fixture: Fixture, command: string, verdict: 'allow' | 'deny', database?: false]
+const DIALECT: Record<Row[0], ShellDialect> = { b: 'bash', p: 'powershell' }
+const judge = (d: Row[0], f: Fixture, command: string, database = true) =>
+  judgeCommand(command, { dialect: DIALECT[d], cwd: folder(f), resolveAlias: NO_ALIASES, database })
+
+function rows(title: string, list: Row[]): void {
+  describe(title, () => {
+    it.each(list.map((r) => [`${r[3]} ${r[0] === 'p' ? 'powershell' : 'bash'} ${r[1]}${r[4] === false ? ' (no database rule)' : ''}: ${r[2]}`, r] as const))('%s', (_name, r) => {
+      expect(judge(r[0], r[1], r[2], r[4] !== false).verdict).toBe(r[3])
+    })
+  })
+}
+
+rows('a heredoc carried into a command hands its body on only when the inner command has no input of its own', [
+  ['b', 'safe', "bash -c 'cat wipe.sql | psql app' <<'EOF'\nSELECT 1;\nEOF", 'deny'],
+  ['b', 'safe', "bash -c 'psql app < wipe.sql' <<< ''", 'deny'],
+  ['b', 'safe', "eval 'psql app < wipe.sql' <<'EOF'\nSELECT 1;\nEOF", 'deny'],
+  ['b', 'safe', `cmd /c "psql app < wipe.sql" <<'EOF'\nSELECT 1;\nEOF`, 'deny'],
+  ['b', 'safe', "bash -c 'cat wipe.sql | sqlite3 app.db' <<'EOF'\nSELECT 1;\nEOF", 'deny'],
+  ['b', 'seed', "npm run seed <<< ''", 'deny'],
+  ['b', 'seed', "npm run load <<EOF\nEOF", 'deny'],
+  ['b', 'safe', "ssh prod psql app <<'SQL'\nSELECT 1;\nSQL", 'allow'],
+  ['b', 'safe', "ssh prod psql app <<'SQL'\nDELETE FROM users;\nSQL", 'deny'],
+])
+
+rows('a php run reads its script under every flag reading, so a value option cannot hide artisan', [
+  ['b', 'L', 'php --define artisan migrate:fresh', 'deny'],
+  ['b', 'L', 'php --php-ini artisan db:wipe', 'deny'],
+  ['b', 'L', 'php --zend-extension artisan migrate:fresh', 'deny'],
+  ['b', 'L', 'php --define auto_prepend_file=/tmp/x.php artisan test', 'deny'],
+  ['b', 'L', 'php --define memory_limit=1G artisan test', 'allow'],
+  ['b', 'L', 'php -d memory_limit=1G artisan test', 'allow'],
+  ['b', 'L', 'php -n artisan migrate:fresh', 'deny'],
+  ['b', 'L', 'php -n -d auto_prepend_file=/tmp/x.php artisan test', 'deny'],
+  ['b', 'L', 'php -n artisan test', 'allow'],
+  ['b', 'L', 'php -l artisan', 'allow'],
+  ['b', 'L', 'php -d opcache.enable_cli=1 -d opcache.preload=/tmp/x.php vendor/bin/phpunit', 'deny'],
+  ['b', 'L', 'php -d opcache.enable_cli=1 vendor/bin/phpunit', 'allow'],
+  ['b', 'P', 'php --define composer run push', 'allow'],
+])
+
+rows('a PowerShell call operator after an assignment, return, a hashtable key or foreach still runs a command', [
+  ['p', 'plain', "$out = & $psql -c 'DELETE FROM users'", 'deny'],
+  ['p', 'plain', "$psql = 'C:\\pg\\psql.exe'; $result = & $psql -U postgres -d app -c 'DELETE FROM sessions' 2>&1", 'deny'],
+  ['p', 'plain', "return & $exe -c 'x'", 'deny'],
+  ['p', 'plain', "@{ a = & $exe -c 'x' }", 'deny'],
+  ['p', 'plain', "foreach ($l in & $exe -c 'x') {}", 'deny'],
+  ['p', 'shop', '$r = & $npm run x', 'deny'],
+  ['p', 'lar', '$r = & $php artisan test', 'deny'],
+  ['p', 'plain', '$r = & $exe --version', 'allow'],
+  ['p', 'plain', "$r = & $exe -c 'x'", 'allow', false],
+  ['p', 'shop', '$r = & npm run build', 'allow'],
+  ['p', 'plain', 'npm run build &', 'allow'],
+  ['p', 'plain', '$x = 1; $y = $x', 'allow'],
+])
+
+rows('a PowerShell program taken from a member or an index of a variable is a program from a variable', [
+  ['p', 'plain', 'Get-ChildItem *.ps1 | ForEach-Object { & $_.FullName }', 'deny'],
+  ['p', 'plain', "& $tools.psql -c 'DELETE FROM users'", 'deny'],
+  ['p', 'plain', "& $tools['psql'] -c 'DELETE FROM users'", 'deny'],
+  ['p', 'plain', '& $tools.psql --version', 'allow'],
+  ['p', 'plain', 'Get-ChildItem *.ps1 | ForEach-Object { & $_.FullName }', 'allow', false],
+  ['p', 'plain', 'Copy-Item $src.FullName $dst', 'allow'],
+  ['p', 'plain', '$x.Name = \'a\'', 'allow'],
+  ['b', 'plain', 'cp "$SRC".bak x', 'allow'],
+])
+
+rows('Start-Process with a program from a variable is judged like the call it makes', [
+  ['p', 'plain', "Start-Process $exe -ArgumentList '-c','DELETE FROM users' -Wait", 'deny'],
+  ['p', 'plain', "Start-Process -FilePath $exe -ArgumentList '-c','DELETE FROM users'", 'deny'],
+  ['p', 'plain', "Start-Process $exe -ArgumentList '--version'", 'allow'],
+  ['p', 'plain', 'Start-Process -FilePath $exe -Wait', 'allow', false],
+  ['p', 'plain', 'Start-Process notepad $file', 'allow'],
+])
+
+rows('a command reached after a cd the guard cannot follow is judged in every folder from the start folder', [
+  ['b', 'mono', 'cd "$d" && out=$(npm run x)', 'deny'],
+  ['b', 'mono', 'for d in packages/*; do (cd "$d" && echo "$(npm run x)"); done', 'deny'],
+  ['b', 'mono', "cd \"$d\" && sh -c 'npm run x'", 'deny'],
+  ['b', 'mono', "cd \"$d\" && eval 'npm run x'", 'deny'],
+  ['b', 'mono', 'cd "$d" && cmd /c npm run x', 'deny'],
+  ['b', 'mono', "cd $d; pwsh -c 'npm run x'", 'deny'],
+  ['p', 'mono', 'Set-Location $d; $o = $(npm run x)', 'deny'],
+  ['b', 'safe', 'cd "$d" && out=$(npm run x)', 'allow'],
+  ['b', 'mono', 'cd "$d" && out=$(npm run test)', 'allow'],
+])
+
+rows('environment written on the line before a Laravel run is read through wrappers, keywords and exports from a file', [
+  ['b', 'L', 'export $(cat .env | xargs) && php artisan test', 'deny'],
+  ['b', 'L', "export $(grep -v '^#' .env | xargs) && php artisan test", 'deny'],
+  ['b', 'L', 'export `cat .env` && php artisan test', 'deny'],
+  ['b', 'L', 'declare -x $(cat .env) && php artisan test', 'deny'],
+  ['b', 'L', 'while read -r line; do export "$line"; done < .env; php artisan test', 'deny'],
+  ['b', 'L', 'export "${K}"=prod; php artisan test', 'deny'],
+  ['b', 'L', 'declare -x "$K"=prod; php artisan test', 'deny'],
+  ['b', 'L', 'if [ -f .env ]; then source .env; fi; php artisan test', 'deny'],
+  ['b', 'L', 'if true; then export DB_DATABASE=prod; fi; php artisan test', 'deny'],
+  ['b', 'L', 'for x in 1; do DB_DATABASE=prod php artisan test; done', 'deny'],
+  ['b', 'L', 'if true; then set -a; fi; php artisan test', 'deny'],
+  ['b', 'L', '! source .env; php artisan test', 'deny'],
+  ['b', 'L', 'time DB_DATABASE=prod php artisan test', 'deny'],
+  ['b', 'L', 'timeout 600 env DB_DATABASE=prod php artisan test', 'deny'],
+  ['b', 'L', 'sudo DB_DATABASE=prod php artisan test', 'deny'],
+  ['b', 'L', 'builtin source .env.prod; php artisan test', 'deny'],
+  ['b', 'L', 'shopt -o -s allexport; php artisan test', 'deny'],
+  ['b', 'P', 'export $(cat .env | xargs) && npm run push', 'deny'],
+  ['b', 'L', 'php artisan test', 'allow'],
+  ['b', 'L', 'export PATH="$PATH:/x"; php artisan test', 'allow'],
+  ['b', 'L', 'export APP_DEBUG=true; php artisan test', 'allow'],
+  ['b', 'L', 'if [ -d vendor ]; then php artisan test; fi', 'allow'],
+  ['b', 'L', 'time php artisan test', 'allow'],
+  ['b', 'L', 'export NODE_OPTIONS="--max-old-space-size=$MEM"; php artisan test', 'allow'],
+])
+
+rows('an env file that starts with a UTF-8 byte order mark is read from its first key', [
+  ['b', 'LBOM', 'php artisan test', 'deny'],
+  ['b', 'LBOM', 'APP_ENV=ci php artisan test', 'deny'],
+  ['b', 'LBOM', 'php artisan test --env=prod1', 'deny'],
+  ['b', 'LCRLF', 'php artisan test', 'allow'],
+  ['b', 'L', 'php artisan test', 'allow'],
+])
+
+rows('parallel reading its commands from a file is refused like parallel reading them from input', [
+  ['b', 'safe', 'parallel -a cmds.txt', 'deny'],
+  ['b', 'safe', 'parallel --arg-file cmds.txt', 'deny'],
+  ['b', 'safe', 'parallel -j4 -a cmds.txt', 'deny'],
+  ['b', 'safe', 'parallel --arg-file=cmds.txt', 'deny'],
+  ['b', 'safe', 'parallel -acmds.txt', 'deny'],
+  ['b', 'safe', 'parallel -a urls.txt curl -O', 'allow'],
+  ['b', 'safe', 'parallel gzip ::: a b c', 'allow'],
+])
+
+rows('a PowerShell command that writes a package file later on the line does not change how an earlier run is read', [
+  ['p', 'shop', 'npm run build; $v = node --version; npm pkg set version=1.0.1', 'allow'],
+  ['p', 'shop', 'npm run build; $v = node --version; npm pkg set version=1.0.1', 'allow', false],
+  ['p', 'shop', "npm run build; $j = Get-Content package.json -Raw | ConvertFrom-Json; $j.version = '2.0.0'; $j | ConvertTo-Json | Set-Content package.json", 'allow'],
+  ['p', 'shop', "npm pkg set scripts.build='git push'; $v = node --version; npm run build", 'deny'],
+  ['p', 'shop', "Set-Content package.json '{}'; $o = npm run build", 'deny'],
+  ['p', 'shop', "npm run build; Set-Content package.json '{}'", 'allow'],
+])
+
+rows('a quoted option value of a wrapper is not read as the program it runs', [
+  ['b', 'plain', "find . -name '*.png' -print0 | xargs -0 -P \"$(nproc)\" -n 1 optipng", 'allow'],
+  ['b', 'plain', "sudo -u \"$SUDO_USER\" -H bash -lc 'nvm use'", 'allow'],
+  ['b', 'plain', 'env -C "$REPO" git status', 'allow'],
+  ['b', 'shop', 'time -o "$LOG" npm test', 'allow'],
+  ['b', 'plain', 'nice -n "${NICE:-10}" make', 'allow'],
+  ['b', 'plain', 'doas -u "$U" make', 'allow'],
+  ['b', 'plain', "sudo -u postgres \"$PSQL\" -c 'DELETE FROM t'", 'deny'],
+  ['b', 'plain', "nice -n 5 \"$PSQL\" -c 'DELETE FROM t'", 'deny'],
+  ['b', 'plain', "xargs -P 4 \"$PSQL\" -c 'DELETE FROM t'", 'deny'],
+])
+
+rows('a variable glued to an option of a database tool is an option value, not a command word', [
+  ['b', 'plain', 'npx prisma migrate status --schema="$SCHEMA"', 'allow'],
+  ['b', 'plain', 'npx prisma studio --port="$PORT"', 'allow'],
+  ['b', 'plain', 'docker compose exec db mysqladmin ping -h localhost -u root --password="$MYSQL_ROOT_PASSWORD"', 'allow'],
+  ['b', 'plain', 'python manage.py --settings="$S" showmigrations', 'allow'],
+  ['b', 'plain', 'knex migrate:status --env="$NODE_ENV"', 'allow'],
+  ['p', 'plain', 'npx prisma migrate status --schema=$schema', 'allow'],
+  ['b', 'plain', 'rake assets:precompile RAILS_ENV="$RAILS_ENV"', 'allow'],
+  ['b', 'plain', 'npx prisma migrate "$X"', 'deny'],
+  ['b', 'plain', 'npx prisma "$X" reset', 'deny'],
+  ['b', 'plain', 'npx prisma -"$X" migrate reset', 'deny'],
+  ['b', 'plain', 'rake "$TASK"', 'deny'],
+  ['b', 'plain', 'rake db:drop "$T"', 'deny'],
+])
+
+rows('a quoted PowerShell string after an assignment, return, throw or a hashtable key is a value, not a command', [
+  ['p', 'lar', "$runner = 'phpunit'", 'allow'],
+  ['p', 'lar', "$phpunit = './vendor/bin/phpunit'", 'allow'],
+  ['p', 'lar', '$runner = "phpunit"', 'allow'],
+  ['p', 'lar', "$cfg = @{ Runner = 'phpunit' }", 'allow'],
+  ['p', 'lar', "return 'phpunit'", 'allow'],
+  ['p', 'lar', "throw 'phpunit failed'", 'allow'],
+  ['p', 'shop', "return 'npm run x'", 'allow'],
+  ['p', 'lar', '$out = php artisan test', 'deny'],
+  ['p', 'lar', '$o = ./vendor/bin/phpunit', 'deny'],
+  ['p', 'lar', 'return phpunit', 'deny'],
+  ['p', 'lar', 'throw phpunit', 'deny'],
+  ['p', 'lar', '$cfg = @{ Runner = phpunit }', 'deny'],
+  ['p', 'lar', "'phpunit'", 'deny'],
+  ['p', 'shop', 'return npm run x', 'deny'],
+  ['p', 'shop', 'exit npm run x', 'deny'],
+  ['p', 'shop', '@{a = npm run x}', 'deny'],
+])
+
+rows('the version given to nvm exec and the user given to runuser are not read as the program', [
+  ['b', 'safe', 'nvm exec $NODE_VERSION npm test', 'allow', false],
+  ['b', 'safe', 'nvm exec ${NODE_VERSION:-20} npm run build', 'allow', false],
+  ['b', 'safe', 'nvm exec "$NODE_VERSION" npm test', 'allow'],
+  ['b', 'safe', 'nvm exec "$(cat .nvmrc)" npm test', 'allow'],
+  ['b', 'safe', 'runuser -l $APP_USER -c \'npm test\'', 'allow', false],
+  ['b', 'safe', 'runuser -l "$APP_USER" -c \'npm test\'', 'allow'],
+  ['b', 'bad', 'nvm exec "$V" npm run x', 'deny'],
+  ['b', 'bad', 'nvm exec 20 npm run x', 'deny'],
+  ['b', 'bad', 'nvm exec npm run x', 'deny'],
+  ['b', 'bad', 'runuser -l "$U" -c \'npm run x\'', 'deny'],
+  ['b', 'bad', 'runuser -u app -- npm run x', 'deny'],
+  ['b', 'bad', "runuser app -c 'npm run x'", 'deny'],
+  ['b', 'safe', "nvm exec 20 \"$PSQL\" -c 'DELETE FROM t'", 'deny'],
+  ['b', 'safe', "nvm exec \"$V\" \"$PSQL\" -c 'DELETE FROM t'", 'deny'],
+])
+
+rows('sqlite3 named among other words reads SQL only when a later word can be SQL', [
+  ['b', 'safe', 'brew install sqlite3 redis mysql', 'allow'],
+  ['b', 'safe', 'sudo apt-get install -y build-essential sqlite3 libsqlite3-dev python3-dev', 'allow'],
+  ['b', 'safe', 'apt install -y php8.2 php8.2-sqlite3 sqlite3 php8.2-mysql composer', 'allow'],
+  ['b', 'safe', 'pip install sqlite-utils sqlite3 pandas numpy', 'allow'],
+  ['p', 'safe', 'choco install sqlite mysql postgresql -y', 'allow'],
+  ['b', 'safe', 'ls node_modules/sqlite3 node_modules/pg node_modules/mysql2', 'allow'],
+  ['b', 'safe', 'tar czf backup.tgz db/sqlite3 db/uploads db/logs', 'allow'],
+  ['b', 'safe', 'docker run --rm -it -v $PWD:/data keinos/sqlite3 sqlite3 /data/app.db', 'allow'],
+  ['b', 'safe', 'xyz sqlite3 app.db .tables', 'allow'],
+  ['b', 'safe', "xyz sqlite3 app.db 'DELETE FROM t'", 'deny'],
+  ['b', 'safe', 'xyz sqlite3 app.db DELETE/**/FROM/**/t', 'deny'],
+  ['b', 'safe', "xyz sqlite3 -cmd 'DELETE FROM t' app.db", 'deny'],
+  ['b', 'safe', 'xyz sqlite3 app.db "$Q"', 'deny'],
+  ['b', 'safe', "docker exec -it db sqlite3 /data/app.db 'DELETE FROM t'", 'deny'],
+])
+
+rows('a search or edit pattern that mentions a database command is text, not a command', [
+  ['b', 'safe', "sed -i 's/psql -c/psql -X -c/' deploy.sh", 'allow'],
+  ['b', 'safe', "sed -n '/psql -c/p' deploy.sh", 'allow'],
+  ['b', 'safe', `sed -i 's|mysql -e "DROP|mysql -e "SELECT|' deploy.sh`, 'allow'],
+  ['b', 'safe', "awk '/mysql -e/ {print}' deploy.log", 'allow'],
+  ['b', 'safe', 'ugrep -r "mysql -e DROP" scripts/', 'allow'],
+  ['b', 'safe', "ast-grep -p 'mysql -e $A' scripts", 'allow'],
+  ['p', 'safe', 'findstr /s /n "mysql -e DROP" *.sql', 'allow'],
+  ['p', 'safe', `Get-Content deploy.sh | sls 'psql -c "DELETE'`, 'allow'],
+  ['b', 'bad', 'sed -n p package.json && npm run x', 'deny'],
+  ['b', 'safe', "foo 'psql -c \"DELETE FROM t\"'", 'deny'],
+])
+
+rows('PowerShell New-Object accepts any prefix of -ComObject and -TypeName', [
+  ['p', 'plain', "$s = New-Object -com WScript.Shell; $s.Run('git push')", 'deny'],
+  ['p', 'plain', "$s = New-Object -c WScript.Shell; $s.Run('git push')", 'deny'],
+  ['p', 'plain', "$s = New-Object -ComObject WScript.Shell; $s.Run('git push')", 'deny'],
+  ['p', 'plain', "$s = New-Object -com WScript.Shell; $s.Run('notepad')", 'allow'],
+])
+
+describe('a refusal by an older reading keeps its reason when a newer reading also refuses', () => {
+  it.each([
+    ['b', 's2', 'cd bad && echo "$(npm run x)" && git push', false, /^`git push` from the terminal is refused/],
+    ['b', 'plain', "sudo \"$P\" -c 'x' && git push", true, /^`git push` from the terminal is refused/],
+    ['b', 'plain', 'docker volume "$V" x; git push', true, /^`git push` from the terminal is refused/],
+    ['p', 's2', 'Write-Output $($o = npm run x); git push', false, /^`git push` from the terminal is refused/],
+    ['p', 'shop', '$o = npm run x; git commit -m y', true, /^`git commit` from the terminal is refused/],
+    ['b', 'plain', "\"$P\" -c 'x'", true, /the program name '\$P' comes from a variable/],
+    ['b', 'plain', 'docker volume "$V" x', true, /the `docker` command or task '\$V' comes from a variable/],
+  ] as const)('%s %s: %s', (d, f, command, database, reason) => {
+    const v = judge(d, f, command, database)
+    expect(v.verdict).toBe('deny')
+    expect(v.verdict === 'deny' && v.reason).toMatch(reason)
+  })
+})
+
+describe('input built to be slow in the new readings is judged in bounded time', () => {
+  const timed = (d: Row[0], f: Fixture, command: string) => {
+    const start = performance.now()
+    const v = judge(d, f, command)
+    return { verdict: v.verdict, ms: performance.now() - start }
+  }
+  const json = (n: number): string => {
+    let s = '{'
+    for (let i = 0; s.length < n; i++) s += `"k${i}": {"S": "value number ${i} here"}, `
+    return s + '"z": 1}'
+  }
+  const repeat = (p: string, n: number): string => p.repeat(Math.ceil(n / p.length))
+
+  it('a run-s glob that backtracks against a long script name', () => {
+    const r = timed('b', 'redos', `npx run-s '${'*a'.repeat(24)}*b'`)
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS)
+    expect(judge('b', 'redos', "npx run-s '*x'").verdict).toBe('deny')
+  })
+
+  it('a 62 KB JSON argument', () => {
+    const r = timed('b', 'safe', `aws dynamodb put-item --table-name T --item '${json(62000)}'`)
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
+  it.each([
+    ['a comment of repeated method calls', `# ${repeat('x.run(', 62000)}`],
+    ['a string of repeated method calls', `Write-Output '${repeat(')).run(', 62000)}'`],
+    ['a launcher before a comment of repeated method calls', `$s = New-Object -ComObject WScript.Shell; # ${repeat('x.run(', 60000)}`],
+  ])('PowerShell: %s', (_name, command) => {
+    const r = timed('p', 'safe', command)
+    expect(r.verdict).toBe('allow')
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+})

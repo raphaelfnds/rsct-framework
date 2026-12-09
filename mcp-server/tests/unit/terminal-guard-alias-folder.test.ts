@@ -75,10 +75,25 @@ describe('terminal guard — a git alias in the folder the command reaches', () 
     expect(seen).toEqual([])
   })
 
-  it('refuses when the alias cannot be resolved in the folder reached', () => {
+  it('refuses when the alias cannot be resolved in a folder reached that exists', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rsct-alias-fail-'))
+    try {
+      const a = join(root, 'a')
+      const b = join(root, 'b')
+      mkdirSync(a)
+      mkdirSync(b)
+      const failing: AliasResolver = (_name, _gitDir, cwd) => (cwd === b ? { error: 'spawn git EACCES' } : { found: false })
+      const v = judgeCommand('cd ../b && git p', { dialect: 'bash', cwd: a, resolveAlias: failing })
+      expect(v.verdict === 'deny' && v.reason).toMatch(/could not be resolved in .*the folder this command reaches \(spawn git EACCES\)/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not refuse a failed lookup in a folder reached that does not exist yet', () => {
     const failing: AliasResolver = (_name, _gitDir, cwd) => (cwd === OTHER ? { error: 'spawn git ENOENT' } : { found: false })
-    const r = reason('cd ../b && git p', failing)
-    expect(r).toMatch(/could not be resolved in .*the folder this command reaches \(spawn git ENOENT\)/)
+    expect(judge('cd ../b && git p', failing).verdict).toBe('allow')
+    expect(judge('cd ../b && git p', PUSH_IN_OTHER).verdict).toBe('deny')
   })
 
   it('refuses when the alias budget is spent before the folder reached is looked up', () => {
@@ -112,5 +127,10 @@ describe('terminal guard — a git alias in the folder reached, with real git', 
     const v = judgeCommand('cd ../b && git rsctzz', { cwd: a, resolveAlias: defaultAliasResolver })
     expect(v.verdict === 'deny' && v.reason).toMatch(PUSH)
     expect(judgeCommand('git rsctzz', { cwd: a, resolveAlias: defaultAliasResolver }).verdict).toBe('allow')
+  })
+
+  it('looks nothing up in a folder the command creates', () => {
+    expect(judgeCommand('mkdir -p fresh && cd fresh && git rsctzz', { cwd: a, resolveAlias: defaultAliasResolver }).verdict).toBe('allow')
+    expect(judgeCommand('git clone https://example.invalid/r.git r && cd r && git rsctzz', { cwd: a, resolveAlias: defaultAliasResolver }).verdict).toBe('allow')
   })
 })
