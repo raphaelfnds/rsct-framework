@@ -1,6 +1,7 @@
 import { cmdCommandText, cmdLines, cmdReadings, DENY_SLOW, splitWindowsCommandLine, START_VALUE_SWITCHES, type CmdSource } from './cmd-reading.js'
 import { spawnGitSync } from './git-launch.js'
 import { helperUrl } from './git-url.js'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
@@ -160,7 +161,7 @@ const DISTRO_LAUNCHERS = /^(ubuntu[\d.]*|debian|kali|kali-linux|opensuse[\w.-]*|
 const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id', '--parent-console'])
 const WSL_GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/
 const SSH_VALUE_OPTIONS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w', '-B'])
-type CodeFlag = { separate: RegExp; attached: RegExp; switches?: RegExp; values?: RegExp }
+type CodeFlag = { separate: RegExp; attached: RegExp; switches?: RegExp }
 const NODE_CODE_FLAG: CodeFlag = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s }
 const PYTHON_CODE_FLAG: CodeFlag = {
   separate: /^-[bBdEhiIOPqsSuvVxR]*c$/,
@@ -180,8 +181,10 @@ const INTERPRETER_FLAGS: ReadonlyMap<string, CodeFlag> = new Map([
   ['pythonw', PYTHON_CODE_FLAG],
   ['perl', { separate: /^-[acnpstTuUvwWXl0-9fg]*[eE]$/, attached: /^-[acnpstTuUvwWXl0-9fg]*[eE](.+)$/s, switches: /^-[acnpstTuUvwWXl0-9fg]+$/ }],
   ['ruby', { separate: /^-[acdlnpsSvwyU0-9]*e$/, attached: /^-[acdlnpsSvwyU0-9]*e(.+)$/s, switches: /^-[acdlnpsSvwyU0-9]+$/ }],
-  ['php', { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHiqsvw]+$/, values: /^--(?:define|php-ini|zend-extension)$/ }],
+  ['php', { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHiqsvw]+$/ }],
 ])
+const PHP_LONG_VALUES = /^--(?:define|php-ini|zend-extension)$/
+const PHP_ALL_SWITCHES: CodeFlag = { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHielmnqsvw]+$/ }
 const SU_COMMAND_FLAG: CodeFlag = {
   separate: /^(-[a-zA-Z]*c|--command|--session-command)$/,
   attached: /^(?:-[a-zA-Z]*?c|--command=|--session-command=)(.+)$/s,
@@ -233,8 +236,8 @@ export const MAX_COMMAND_WORDS = 2048
 const MAX_FOLDER_LENGTH = 4096
 
 type Token =
-  | { kind: 'word'; value: string; expansion: boolean; glob?: true; spliced?: true; quoted?: true; listed?: true; redirect?: true; stdin?: true; procsub?: true }
-  | { kind: 'sep'; pipe?: true; opens?: number; closes?: number }
+  | { kind: 'word'; value: string; expansion: boolean; glob?: true; spliced?: true; quoted?: true; listed?: true; redirect?: true; stdin?: true; procsub?: true; string?: true }
+  | { kind: 'sep'; pipe?: true; opens?: number; closes?: number; call?: true }
   | { kind: 'body'; text: string; via: 'heredoc' | 'herestring' }
 
 interface Lexed {
@@ -248,6 +251,7 @@ interface Command {
   opens: number
   closes: number
   from: number
+  called?: true
 }
 
 interface Folder {
@@ -477,6 +481,7 @@ function lex(text: string, dialect: ShellDialect): Lexed {
   let inWord = false
   let expansion = true
   let quoted = false
+  let string = false
   let redirectTarget = false
   let afterComma = false
   let bare = ''
@@ -493,6 +498,7 @@ function lex(text: string, dialect: ShellDialect): Lexed {
       if (pattern === 'glob') token.glob = true
       if (spliced) token.spliced = true
       if (quoted) token.quoted = true
+      if (string) token.string = true
       if (afterComma) token.listed = true
       if (redirectTarget) token.redirect = true
       if (redirectIn) token.stdin = true
@@ -507,6 +513,7 @@ function lex(text: string, dialect: ShellDialect): Lexed {
     inWord = false
     expansion = true
     quoted = false
+    string = false
   }
   const sep = (): void => {
     endWord()
@@ -601,6 +608,7 @@ function lex(text: string, dialect: ShellDialect): Lexed {
     }
     if (c === "'") {
       if (dialect === 'powershell') {
+        if (!inWord) string = true
         let j = i + 1
         let value = ''
         while (j < text.length) {
@@ -640,6 +648,7 @@ function lex(text: string, dialect: ShellDialect): Lexed {
       continue
     }
     if (c === '"') {
+      if (dialect === 'powershell' && !inWord) string = true
       let j = i + 1
       let value = ''
       const escape = dialect === 'powershell' ? '`' : '\\'
@@ -905,6 +914,8 @@ function lex(text: string, dialect: ShellDialect): Lexed {
     }
     if (c === ';' || c === '&' || c === '{' || c === '}') {
       sep()
+      const last = tokens[tokens.length - 1]
+      if (dialect === 'powershell' && c === '&' && next !== '&' && last?.kind === 'sep') last.call = true
       i++
       continue
     }
@@ -941,7 +952,7 @@ function splitCommands(tokens: Token[], firstPiped = false): Command[] {
       let current = commands[commands.length - 1]!
       if (current.tokens.length > 0) {
         current.closes += t.closes ?? 0
-        current = { tokens: [], piped: t.pipe === true, opens: 0, closes: 0, from: k + 1 }
+        current = { tokens: [], piped: t.pipe === true, opens: 0, closes: 0, from: k + 1, ...(t.call === true ? { called: true } : {}) }
         commands.push(current)
       } else {
         if (t.pipe === true) current.piped = true
@@ -1072,11 +1083,19 @@ function dbUnwrap(name: string, args: Word[], scriptPath: string | null, depth =
     }
   }
   if (name === 'env-cmd') return enter(skipOptions(values, 0, ENV_CMD_VALUES))
-  const phpAt = PHP_NAME.test(name) ? (values.indexOf('-f') !== -1 ? values.indexOf('-f') + 1 : scriptIndex(values, INTERPRETER_FLAGS.get('php')!)) : -1
+  if (PHP_NAME.test(name)) {
+    const f = values.indexOf('-f')
+    const php = INTERPRETER_FLAGS.get('php')!
+    const ats = f !== -1 ? [f + 1] : [...new Set([scriptIndex(values, php), scriptIndex(values, php, PHP_LONG_VALUES), scriptIndex(values, PHP_ALL_SWITCHES, PHP_LONG_VALUES)])]
+    const laravel = ats.filter((at) => {
+      const script = programName(values[at] ?? '')
+      return script === 'artisan' || LARAVEL_TEST.has(script)
+    })
+    if (laravel.length > 0) return laravel.flatMap((at) => enter(at).map((u) => ({ ...u, php: [...args.slice(0, at), ...(u.php ?? [])] })))
+  }
   const flag = INTERPRETER_FLAGS.get(PYTHON_NAME.test(name) ? 'python' : name)
-  const at = PHP_NAME.test(name) ? phpAt : flag !== undefined ? scriptIndex(values, flag) : -1
+  const at = PHP_NAME.test(name) ? -1 : flag !== undefined ? scriptIndex(values, flag) : -1
   const script = programName(values[at] ?? '')
-  if (PHP_NAME.test(name) && (script === 'artisan' || LARAVEL_TEST.has(script))) return enter(at).map((u) => ({ ...u, php: [...args.slice(0, at), ...(u.php ?? [])] }))
   if (PYTHON_NAME.test(name) && (script === 'manage.py' || (values[at - 1] === '-m' && PYTHON_MODULES.test(values[at] ?? '')))) return enter(at)
   if (name === 'ruby' && (script === 'rails' || script === 'rake')) return enter(at)
   if (name === 'bundle') {
@@ -1133,7 +1152,7 @@ function verbWords(args: Word[], max: number): Word[] {
   for (let k = 0; k < args.length && out.length < max; k++) {
     const w = args[k]!
     if (w.value === '--' && !isDynamicWord(w)) break
-    if (!isDynamicWord(w) && w.value.startsWith('-')) continue
+    if (!w.expansion && w.value.startsWith('-')) continue
     const prev = args[k - 1]
     if (prev !== undefined && !isDynamicWord(prev) && prev.value.startsWith('-') && !prev.value.includes('=')) continue
     out.push(w)
@@ -1151,7 +1170,7 @@ function dynamicVerbVerdict(name: string, args: Word[], ctx: Ctx): TerminalVerdi
   if (name === 'artisan') verbs = args.slice(skipOptions(args.map((w) => w.value), 0, ARTISAN_GLOBAL_VALUES)).slice(0, 1)
   else if (name === 'flask') verbs = args.slice(skipOptions(args.map((w) => w.value), 0, FLASK_VALUES)).slice(0, 2)
   else if (DB_CLIENTS.get(name)?.mode === 'redis' || DJANGO_NAMES.has(name) || name === 'rails') verbs = verbWords(args, 1)
-  else if (name === 'rake') verbs = verbWords(args, Number.POSITIVE_INFINITY)
+  else if (name === 'rake') verbs = verbWords(args, Number.POSITIVE_INFINITY).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w.value))
   else if (MIGRATION_TOOLS.has(name)) verbs = verbWords(args, 3)
   else if (CONTAINER_TOOLS.has(name)) {
     const two = verbWords(args, 2)
@@ -1165,9 +1184,11 @@ function dynamicVerbVerdict(name: string, args: Word[], ctx: Ctx): TerminalVerdi
 
 function unwrappedVerdict(u: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
   if (u.tooDeep) return denyDb(`the command runs through more than ${MAX_UNWRAP_DEPTH} wrappers, too many to read`)
-  if (u.dynamic !== undefined) return dynamicProgramVerdict(u.dynamic, u.args, piped)
-  const v = knownToolVerdict(u, bodies, piped, ctx)
-  return isDeny(v) ? v : dynamicVerbVerdict(u.name, u.args, ctx)
+  const v = u.dynamic !== undefined ? ALLOW : knownToolVerdict(u, bodies, piped, ctx)
+  if (isDeny(v)) return v
+  const late = u.dynamic !== undefined ? dynamicProgramVerdict(u.dynamic, u.args, piped) : dynamicVerbVerdict(u.name, u.args, ctx)
+  if (isDeny(late)) ctx.late.verdict ??= late
+  return ALLOW
 }
 
 function knownToolVerdict({ name, args, scriptPath, php }: Unwrapped, bodies: string[], piped: boolean, ctx: Ctx): TerminalVerdict {
@@ -1279,7 +1300,7 @@ function isDisposableDb(env: PhpunitEnv): boolean {
 
 function readTextAt(ctx: Ctx, path: string): string | null {
   const read = ctx.pkg.read(path)
-  return read.kind === 'text' ? read.text : null
+  return read.kind === 'text' ? read.text.replace(/^\uFEFF/, '') : null
 }
 
 function laravelProject(ctx: Ctx, here: string, scriptPath: string | null): string | null {
@@ -1373,9 +1394,10 @@ function refuseLaravelTest(dir: string | null, file: string | null, reasons: str
 
 const LINE_ENV_KEYS = new Set([...DB_ENV_KEYS, 'APP_ENV', 'APP_CONFIG_CACHE', 'PHPRC', 'PHP_INI_SCAN_DIR'])
 const PHP_CONFIG_KEYS = ['APP_CONFIG_CACHE', 'PHPRC', 'PHP_INI_SCAN_DIR']
-const PHP_SAFE_SETTINGS = /^(?:memory_limit|max_execution_time|display_errors|error_reporting|zend\.assertions|(?:xdebug|pcov|opcache)\.[\w.]+)$/i
+const PHP_SAFE_SETTINGS = /^(?!opcache\.preload)(?:memory_limit|max_execution_time|display_errors|error_reporting|zend\.assertions|(?:xdebug|pcov|opcache)\.[\w.]+)$/i
 const ENV_EXPORTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
 const ENV_SETTERS = new Set(['env', 'cross-env', 'cross-env-shell'])
+const LINE_ENV_PREFIXES = new Set(['time', 'builtin', 'command'])
 const ENV_LOADERS = new Set(['dotenv', 'dotenvx', 'env-cmd'])
 const ENV_ITEM_WRITERS = new Set(['set-item', 'si', 'new-item', 'ni', 'set-content', 'sc', 'add-content', 'ac'])
 const ENV_PATH = /^(?:microsoft\.powershell\.core\\)?env::?\\?/i
@@ -1449,6 +1471,7 @@ function unitLineEnv(unit: ShellUnit): LineEnv {
     if (loader !== undefined) opaque(`\`${loader}\` loads environment variables from a file the guard does not read`)
     for (const [j, v] of names.entries()) {
       if (j > 0 && (v === 'cross-env' || v === 'cross-env-shell')) for (const w of words.slice(j + 1)) if (!setting(w)) break
+      if ((j > 0 && v === 'env') || v === 'sudo') for (const w of words.slice(j + 1)) if (!w.value.startsWith('-')) setting(w)
     }
     if (powershell) {
       const m = ENV_VARIABLE.exec(values[0] ?? '')
@@ -1456,7 +1479,7 @@ function unitLineEnv(unit: ShellUnit): LineEnv {
       else if (m !== null && POWERSHELL_ASSIGN.test(values[1] ?? '')) write(m[1]!, values[1] === '=' && words.length === 3 && !isDynamicWord(words[2]!) ? values[2]! : null)
     }
     let k = 0
-    while (!powershell && k < words.length && setting(words[k]!)) k++
+    while (!powershell && k < words.length && (setting(words[k]!) || SHELL_KEYWORDS.has(values[k]!) || LINE_ENV_PREFIXES.has(names[k]!))) k++
     if (k >= words.length) continue
     const name = names[k]!
     const args = words.slice(k + 1)
@@ -1489,7 +1512,7 @@ function unitLineEnv(unit: ShellUnit): LineEnv {
       for (const a of args) {
         if (!isDynamicWord(a) && a.value.startsWith('-')) continue
         if (setting(a)) continue
-        if (exported && isDynamicWord(a) && a.value.split('=')[0]!.includes('$')) opaque('an exported environment variable is named by a variable or a substitution')
+        if (exported && (isDynamicWord(a) || /[$`]/.test(a.value))) opaque('an exported environment variable is named by a variable or a substitution')
       }
     } else if (ENV_SETTERS.has(name)) {
       for (let j = 0; j < args.length; j++) {
@@ -1498,6 +1521,8 @@ function unitLineEnv(unit: ShellUnit): LineEnv {
         else if (v === '-u' || v === '--unset' || v === '-C' || v === '--chdir') j++
         else if (!v.startsWith('-') && !setting(args[j]!)) break
       }
+    } else if (name === 'shopt' && args.some((w) => w.value === 'allexport') && args.some((w) => /^-[A-Za-z]*s/.test(w.value))) {
+      opaque('`shopt -o -s allexport` exports every variable the command sets, which the guard does not read')
     } else if (name === 'set') {
       const prompt = args.some((w) => /^\/[ap]$/i.test(w.value))
       for (let j = 0; j < args.length && args[j]!.value !== '--'; j++) {
@@ -1513,7 +1538,7 @@ function unitLineEnv(unit: ShellUnit): LineEnv {
 
 function envFileValues(text: string, key: string): Array<string | null> {
   const out: Array<string | null> = []
-  for (const m of text.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*)$`, 'gm'))) {
+  for (const m of text.replace(/^\uFEFF/, '').matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*)$`, 'gm'))) {
     const raw = m[1]!.replace(/\r$/, '').trim()
     const quoted = /^(["'])([\s\S]*)\1/.exec(raw)
     const value = quoted !== null ? quoted[2]! : raw.replace(/(?:^|[ \t]+)#.*$/, '')
@@ -1807,8 +1832,10 @@ const SINGLE_EXPANSION = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|\([\s\S]*\))$/
 const BASH_MULTI_WORD = /\$(?:@|\{@[^}]*\}|\{!?[A-Za-z_][A-Za-z0-9_]*\[@\][^}]*\}|\{![A-Za-z_][A-Za-z0-9_]*@\})/
 const BASH_MULTI_WORD_WHOLE = new RegExp(`^(?:${BASH_MULTI_WORD.source})$`)
 
+const MEMBER_EXPANSION = /^\$(?:[A-Za-z_]\w*|\{[^}]*\})(?:\.[A-Za-z_]\w*|\[[^\]]*\])+$/
+
 function isWholeExpansion(w: Word): boolean {
-  return w.expansion || (w.spliced === true && SINGLE_EXPANSION.test(w.value))
+  return w.expansion || (w.spliced === true && (SINGLE_EXPANSION.test(w.value) || MEMBER_EXPANSION.test(w.value)))
 }
 
 function isDynamicProgramWord(w: Word): boolean {
@@ -1913,10 +1940,10 @@ function judgeStartProcess(after: Word[], ctx: Ctx): TerminalVerdict {
   }
   if (program === null) return ALLOW
   const toToken = (x: Word): Token => ({ kind: 'word', value: x.value, expansion: x.expansion, ...(x.spliced ? { spliced: true as const } : {}) })
-  const v = judgeCommandWords([program, ...splitJoined(args)].map(toToken), 'powershell', ctx)
+  const v = judgeCommandWords([program, ...splitJoined(args)].map(toToken), 'powershell', ctx, false, true)
   if (isDeny(v)) return v
   const windows = args.flatMap((w): Word[] => (!w.expansion && /\s/.test(w.value) ? splitWindowsCommandLine(w.value).map((value) => ({ value, expansion: false })) : [w]))
-  return judgeCommandWords([program, ...windows].map(toToken), 'powershell', ctx)
+  return judgeCommandWords([program, ...windows].map(toToken), 'powershell', ctx, false, true)
 }
 
 function bodiesOf(command: Token[]): string[] {
@@ -1937,10 +1964,11 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
   const keys = switchKeyVerdict(text)
   if (isDeny(keys)) return keys
   const here = ctx.folder.current
+  const start = here ?? ctx.folder.start
   const lexed = lex(text, dialect)
   const commands = splitCommands(lexed.tokens, firstPiped)
   const words = commands.map((c) => wordsOf(c.tokens).map((w) => w.value).join(' ')).join('\n')
-  const inner: Ctx = { ...ctx, depth: ctx.depth + 1, folder: { start: here, current: here, stack: [] }, units: [...ctx.units, { text, dialect, words }] }
+  const inner: Ctx = { ...ctx, depth: ctx.depth + 1, folder: { start, current: here, stack: [] }, units: [...ctx.units, { text, dialect, words }] }
   const nestedAt: Array<Lexed['nested']> = commands.map(() => [])
   for (const n of lexed.nested) {
     const v = judgeText(n.text, n.dialect, inner, n.piped === true)
@@ -1948,6 +1976,7 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     const k = commandAt(commands, n.at)
     if (k !== -1) nestedAt[k]!.push(n)
   }
+  const unitBefore = dialect === 'powershell' ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit
   const v = judgeCommandList(commands, dialect, inner, nestedAt, here)
   if (isDeny(v) || dialect !== 'powershell') return v
   const launched = launchCallsVerdict(text, inner)
@@ -1957,12 +1986,14 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     return tokens === null ? c : { ...c, tokens }
   })
   if (stripped.every((c, k) => c === commands[k])) return ALLOW
-  return judgeCommandList(stripped, dialect, { ...inner, folder: { start: here, current: here, stack: [] } }, nestedAt, here)
+  const late = judgeCommandList(stripped, dialect, { ...inner, folder: { start, current: here, stack: [] }, unit: unitBefore }, nestedAt, here)
+  if (isDeny(late)) ctx.late.verdict ??= late
+  return ALLOW
 }
 
 const LAUNCH_METHOD = /(\.|::)\s*(start|run|exec|shellexecute|invokescript|newscriptblock|addscript|addcommand|addargument|addparameter|create|expandstring)\s*\(/gi
 const LAUNCHER_TYPE = /^\[\s*(?:system\.)?(?:diagnostics\.process(?:startinfo)?|(?:management\.automation\.)?(?:powershell|scriptblock|runspaces\.runspace(?:factory)?)|runspacefactory|wmiclass|management\.managementclass)\s*\]$/i
-const LAUNCHER_MAKER = /new-object\s+(?:-comobject\s+|-typename\s+)?['"]?(?:wscript\.shell|shell\.application|(?:system\.)?diagnostics\.process(?:startinfo)?)\b|\[\s*(?:system\.)?diagnostics\.process(?:startinfo)?\s*\]::new|\[\s*(?:system\.management\.automation\.)?powershell\s*\]::create|\[\s*wmiclass\s*\]\s*['"]?\s*win32_process|get-(?:wmiobject|ciminstance|cimclass)\b[^;|\n]*win32_process|\[\s*(?:system\.management\.automation\.)?scriptblock\s*\]::create|runspacefactory\s*\]::createrunspace/i
+const LAUNCHER_MAKER = /new-object\s+(?:-c(?:o(?:m(?:o(?:b(?:j(?:e(?:c(?:t)?)?)?)?)?)?)?)?\s+|-t(?:y(?:p(?:e(?:n(?:a(?:m(?:e)?)?)?)?)?)?)?\s+)?['"]?(?:wscript\.shell|shell\.application|(?:system\.)?diagnostics\.process(?:startinfo)?)\b|\[\s*(?:system\.)?diagnostics\.process(?:startinfo)?\s*\]::new|\[\s*(?:system\.management\.automation\.)?powershell\s*\]::create|\[\s*wmiclass\s*\]\s*['"]?\s*win32_process|get-(?:wmiobject|ciminstance|cimclass)\b[^;|\n]*win32_process|\[\s*(?:system\.management\.automation\.)?scriptblock\s*\]::create|runspacefactory\s*\]::createrunspace/i
 const SCRIPT_METHODS = new Set(['addscript', 'invokescript', 'newscriptblock'])
 const COMMAND_METHODS = new Set(['addcommand', 'addargument', 'addparameter'])
 
@@ -1996,6 +2027,29 @@ function matchForward(text: string, open: number): number {
     else if (ch === ')' && --depth === 0) return j
   }
   return -1
+}
+
+function parenPairs(text: string): Map<number, number> {
+  const pairs = new Map<number, number>()
+  const stack: number[] = []
+  let quote: string | null = null
+  for (let j = 0; j < text.length; j++) {
+    const ch = text[j]!
+    if (quote !== null) {
+      if (ch === '`' && quote === '"') j++
+      else if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"') quote = ch
+    else if (ch === '(') {
+      stack.push(j)
+      pairs.set(j, -1)
+    } else if (ch === ')') {
+      const open = stack.pop()
+      if (open !== undefined) pairs.set(open, j)
+    }
+  }
+  return pairs
 }
 
 function splitLaunchArgs(s: string): string[] {
@@ -2061,14 +2115,20 @@ function startInfoParts(text: string, name: string): { parts: string[]; unread: 
   return { parts, unread }
 }
 
-function launchCalls(text: string): LaunchCall[] {
+const LAUNCHER_HINT = /\[\s*(?:system\.)?(?:diagnostics\.process|(?:management\.automation\.)?(?:powershell|scriptblock|runspaces\.runspace)|runspacefactory|wmiclass|management\.managementclass)|\$executioncontext/i
+
+function launchCalls(text: string, ctx: Ctx): LaunchCall[] | null {
   const renamed = /using\s+namespace|typeaccelerators/i.test(text)
+  if (!renamed && !LAUNCHER_HINT.test(text) && !LAUNCHER_MAKER.test(text)) return []
   const vars = new Set<string>()
   for (const m of text.matchAll(/\$(\w+)\s*=\s*([^;\n|]*)/g)) if (LAUNCHER_MAKER.test(m[2]!)) vars.add(m[1]!.toLowerCase())
   const calls: LaunchCall[] = []
+  const pairs = parenPairs(text)
+  const byClose = new Map<number, LaunchCall>()
   for (const m of text.matchAll(LAUNCH_METHOD)) {
+    if (ctx.now() > ctx.workDeadline) return null
     const open = m.index + m[0].length - 1
-    const close = matchForward(text, open)
+    const close = pairs.get(open) ?? matchForward(text, open)
     if (close === -1) continue
     let j = m.index - 1
     while (j >= 0 && /\s/.test(text[j]!)) j--
@@ -2081,7 +2141,7 @@ function launchCalls(text: string): LaunchCall[] {
       launcher = LAUNCHER_TYPE.test(receiver) || (renamed && receiver !== '')
     } else if (text[j] === ')') {
       const start = matchBack(text, j, '(', ')')
-      const previous = calls.find((c) => c.close === j)
+      const previous = byClose.get(j)
       if (previous !== undefined) {
         receiver = previous.receiver
         launcher = previous.launcher
@@ -2097,7 +2157,9 @@ function launchCalls(text: string): LaunchCall[] {
       const lower = receiver.toLowerCase()
       launcher = lower.startsWith('$executioncontext') || vars.has(lower.replace(/^\$\{?/, '').split(/[.}]/)[0]!)
     }
-    calls.push({ method: m[2]!.toLowerCase(), receiver, launcher, args: text.slice(open + 1, close), close, chain })
+    const call = { method: m[2]!.toLowerCase(), receiver, launcher, args: text.slice(open + 1, close), close, chain }
+    calls.push(call)
+    if (!byClose.has(close)) byClose.set(close, call)
   }
   return calls
 }
@@ -2106,7 +2168,8 @@ function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
   if (!/\(/.test(text) && !/win32_process/i.test(text)) return ALLOW
   const lines: Array<{ text: string; dialect: 'line' | 'powershell' }> = []
   const chains = new Map<number, string[]>()
-  const calls = launchCalls(text)
+  const calls = launchCalls(text, ctx)
+  if (calls === null) return denySlow()
   for (const [k, c] of calls.entries()) {
     if (!c.launcher) continue
     const args = c.args.trim() === '' ? [] : splitLaunchArgs(c.args)
@@ -2185,11 +2248,14 @@ function judgeCommandList(commands: Command[], dialect: ShellDialect, inner: Ctx
     const before = inner.folder.current
     if (before !== here) {
       for (const n of nestedAt[k]!) {
-        const v = judgeText(n.text, n.dialect, { ...inner, folder: { start: before, current: before, stack: [] } }, n.piped === true)
-        if (isDeny(v)) return v
+        const v = judgeText(n.text, n.dialect, { ...inner, folder: { start: before ?? inner.folder.start, current: before, stack: [] } }, n.piped === true)
+        if (isDeny(v)) {
+          inner.late.verdict ??= v
+          break
+        }
       }
     }
-    const v = judgeCommandWords(command.tokens, dialect, inner, command.piped)
+    const v = judgeCommandWords(command.tokens, dialect, inner, command.piped, command.called === true)
     if (isDeny(v)) return v
     if (dialect === 'bash' && (command.piped || commands[k + 1]?.piped === true)) inner.folder.current = before
     for (let n = 0; n < command.closes && saved.length > 0; n++) inner.folder.current = saved.pop()
@@ -2221,7 +2287,7 @@ function isBareKey(t: WordToken): boolean {
 }
 
 function startsCommandMode(t: Token | undefined, next: Token | undefined): boolean {
-  if (!isPlainWordToken(t) || (isPlainWordToken(next) && next.listed === true)) return false
+  if (!isPlainWordToken(t) || t.string === true || (isPlainWordToken(next) && next.listed === true)) return false
   return /^[A-Za-z_.\\/~]/.test(t.value)
 }
 
@@ -2276,15 +2342,16 @@ function withoutPowerShellPrefix(command: Token[]): Token[] | null {
   return tokens.slice(k)
 }
 
-function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, ownPiped = false): TerminalVerdict {
+function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, ownPiped = false, called = false): TerminalVerdict {
   const words = wordsOf(command)
   if (words.length > MAX_COMMAND_WORDS) {
     return deny(`a single command with more than ${MAX_COMMAND_WORDS} words is refused: the guard cannot judge it in time. Split it into shorter commands, or write long input to a file with the Write tool`)
   }
-  const given = outer.input
+  const ownBodies = bodiesOf(command)
+  const ownStdin = ownPiped || ownBodies.length > 0 || command.some((t) => t.kind === 'word' && t.stdin === true)
+  const given = ownStdin ? undefined : outer.input
   const piped = ownPiped || given?.pipe === true
   const stdinFile = given?.file === true || command.some((t) => t.kind === 'word' && (t.stdin === true || t.procsub === true))
-  const ownBodies = bodiesOf(command)
   const bodies = given === undefined || given.bodies.length === 0 ? ownBodies : [...ownBodies, ...given.bodies]
   const ctx: Ctx = piped || stdinFile || bodies.length > 0 ? { ...outer, input: { pipe: piped, file: stdinFile, bodies } } : outer
   const values = words.map((x) => x.value)
@@ -2316,10 +2383,9 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
     if (dialect === 'bash' && w.expansion && !w.quoted && w.glob !== true && (runsHere[i] || runner.at[i] === true)) {
       return deny(`a command run from an unquoted variable, substitution or brace or glob pattern ('${w.value}') cannot be read: the shell splits it into a whole command line, so the command was refused — write the program name out (or quote the variable when it holds only a program path)`)
     }
-    const runPosition = runsHere[i] === true || runner.at[i] === true
-    const statementStart = dialect === 'powershell' && i === program
+    const statementStart = dialect === 'powershell' && i === program && !called
     const casePattern = w.glob === true && words.length === 1
-    if (ctx.database && runPosition && !statementStart && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
+    if (ctx.database && runner.at[i] === true && !statementStart && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
       const fed = piped || bodies.length > 0 || stdinFile
       const v = dynamicProgramVerdict(w, words.slice(i + 1), fed)
       if (isDeny(v)) pending ??= v
@@ -2407,7 +2473,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
       if (isDeny(cmd)) return cmd
     }
   }
-  if (pending !== null) return pending
+  if (pending !== null) ctx.late.verdict ??= pending
   const late = definitionVerdict(words, main, dialect)
   const habit = isDeny(late) ? late : habitVerdict(words, main, dialect, ctx, priorUnit)
   const raw = isDeny(habit) || dialect !== 'powershell' ? habit : stopParsingVerdict(words, ctx)
@@ -2497,7 +2563,7 @@ function stopParsingVerdict(words: Word[], ctx: Ctx): TerminalVerdict {
   return judgeCommandWords(raw.map(wordToken), 'powershell', { ...ctx, depth: ctx.depth + 1 })
 }
 
-const EVERY_WORD_SKIP = new Set(['which', 'whereis', 'type', 'man', 'tldr', 'info', 'whatis', 'apropos', 'help', 'read', 'read-host', 'command', 'find', '~'])
+const EVERY_WORD_SKIP = new Set(['which', 'whereis', 'type', 'man', 'tldr', 'info', 'whatis', 'apropos', 'help', 'read', 'read-host', 'command', 'find', '~', 'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'findstr', 'sls', 'ugrep', 'ast-grep'])
 const ARGUMENT_DB_SKIP = new Set(['migrate'])
 const MYSQL_CLIENTS = new Set(['mysql', 'mariadb', 'mysqlsh'])
 const RUN_ALL_PROGRAMS = new Set(['npm-run-all', 'npm-run-all2', 'run-s', 'run-p'])
@@ -2511,6 +2577,7 @@ type LaunchSpec = {
   afterDash?: true
   dir?: true
   candidates?: 2
+  user?: true
 }
 type Launch = { at: number[]; texts: Word[]; dir?: Word }
 
@@ -2521,7 +2588,7 @@ const LAUNCHERS: ReadonlyMap<string, LaunchSpec> = new Map<string, LaunchSpec>([
   ['caffeinate', { values: new Set(['-t', '-w']) }],
   ['chronic', {}],
   ['pkexec', { values: new Set(['--user']) }],
-  ['runuser', { values: new Set(['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-w', '--whitelist-environment']), text: new Set(['-c', '--command', '--session-command']) }],
+  ['runuser', { values: new Set(['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-w', '--whitelist-environment']), text: new Set(['-c', '--command', '--session-command']), user: true }],
   ['firejail', {}],
   ['faketime', { values: new Set(['--date-prog', '-p']), positionals: 1 }],
   ['nvm', { sub: new Set(['exec']), candidates: 2 }],
@@ -2554,6 +2621,7 @@ function habitVerdict(words: Word[], main: number, dialect: ShellDialect, ctx: C
   if (TEXT_ONLY_PROGRAMS.has(name) || SELF_JUDGED_PROGRAMS.has(name) || SHELL_BUILTINS.has(name) || DISTRO_LAUNCHERS.test(name) || EVERY_WORD_SKIP.has(name)) return ALLOW
   if (managerCall(name, after) !== null) return ALLOW
   if (dialect === 'powershell' && name.startsWith('write-')) return ALLOW
+  if (dialect === 'powershell' && (POWERSHELL_EXIT_WORDS.has(name) || (after[0] !== undefined && !isDynamicWord(after[0]) && after[0].value === '='))) return ALLOW
   if (name === 'git') return gitConfigCommands(after).map((c) => judgeText(c, 'bash', plain)).find(isDeny) ?? ALLOW
   return everyWordVerdict(words, main, plain)
 }
@@ -2568,13 +2636,15 @@ function wordCtx(ctx: Ctx): Ctx {
   return plain
 }
 
+const ARGUMENT_WINDOW = 64
+
 function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdict {
   for (let k = main + 1; k < words.length; k++) {
     if (ctx.now() > ctx.workDeadline) return denySlow()
     const w = words[k]!
     if (isDynamicWord(w)) continue
     const name = programName(w.value)
-    const after = words.slice(k + 1)
+    const after = words.slice(k + 1, k + 1 + ARGUMENT_WINDOW)
     const reader = scriptReaderVerdict(name, after, ctx)
     if (isDeny(reader)) return reader
     const call = managerCall(name, after)
@@ -2582,7 +2652,7 @@ function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdic
       const v = judgeManager(call, ctx, false)
       if (isDeny(v)) return v
     }
-    if (ctx.database && !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name)) {
+    if (ctx.database && !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name) && !(DB_CLIENTS.get(name)?.mode === 'sqlite' && !after.some(mayBeSqliteInput))) {
       const v = wordDatabaseVerdict(name, MYSQL_CLIENTS.has(name) ? after.filter(isMysqlStatementWord) : after, ctx, w.value)
       if (isDeny(v)) return v
     }
@@ -2605,7 +2675,7 @@ function argumentLineVerdict(text: string, ctx: Ctx): TerminalVerdict {
       const w = words[k]!
       if (isDynamicWord(w)) continue
       const name = programName(w.value)
-      const after = words.slice(k + 1)
+      const after = k === main ? words.slice(k + 1) : words.slice(k + 1, k + 1 + ARGUMENT_WINDOW)
       const reader = scriptReaderVerdict(name, after, ctx)
       if (isDeny(reader)) return reader
       const call = managerCall(name, after)
@@ -2625,6 +2695,12 @@ function argumentLineVerdict(text: string, ctx: Ctx): TerminalVerdict {
 function isOptionValue(words: Word[], k: number, main: number): boolean {
   const prev = words[k - 1]
   return k - 1 > main && prev !== undefined && !isDynamicWord(prev) && /^-./.test(prev.value) && prev.value !== '--' && !prev.value.includes('=')
+}
+
+function mayBeSqliteInput(w: Word): boolean {
+  if (isDynamicWord(w)) return true
+  if (w.value.startsWith('-')) return /^--?(?:init|cmd)(?:=|$)/.test(w.value)
+  return !/^[\w.\/~][\w.\/+@:,=~-]*$/.test(w.value)
 }
 
 function isMysqlStatementWord(w: Word): boolean {
@@ -2732,7 +2808,7 @@ function specLaunch(name: string, args: Word[]): Launch | null {
     if (eq > 0 && spec.text.has(w.value.slice(0, eq))) launch.texts.push({ value: w.value.slice(eq + 1), expansion: w.expansion })
     else if (spec.text.has(w.value) && args[j + 1] !== undefined) launch.texts.push(args[++j]!)
   }
-  let positionals = spec.positionals ?? 0
+  let positionals = (spec.positionals ?? 0) + (spec.user === true && !args.some((w) => !isDynamicWord(w) && /^(?:-u|--user)(?:=|$)/.test(w.value)) ? 1 : 0)
   let dashed = false
   for (; k < args.length; k++) {
     const w = args[k]!
@@ -2756,8 +2832,9 @@ function specLaunch(name: string, args: Word[]): Launch | null {
     break
   }
   if (k < args.length) {
-    launch.at.push(k)
-    if (spec.candidates === 2 && !dashed && k + 1 < args.length) launch.at.push(k + 1)
+    const version = spec.candidates === 2 && !dashed && k + 1 < args.length
+    if (!version || !isDynamicWord(args[k]!)) launch.at.push(k)
+    if (version) launch.at.push(k + 1)
   }
   return launch
 }
@@ -2786,6 +2863,7 @@ function watchLaunch(args: Word[]): Launch {
 
 function parallelLaunch(args: Word[]): Launch | 'reads' | 'file' {
   let k = 0
+  let argFile = false
   for (; k < args.length; k++) {
     const w = args[k]!
     if (isDynamicWord(w) || !w.value.startsWith('-') || w.value === '-') break
@@ -2793,7 +2871,11 @@ function parallelLaunch(args: Word[]): Launch | 'reads' | 'file' {
       k++
       break
     }
-    if (PARALLEL_VALUES.has(w.value)) k++
+    if (/^(?:-a.|--arg-file=)/.test(w.value)) argFile = true
+    if (PARALLEL_VALUES.has(w.value)) {
+      if (w.value === '-a' || w.value === '--arg-file') argFile = true
+      k++
+    }
   }
   const isSource = (w: Word): boolean => !isDynamicWord(w) && PARALLEL_SOURCES.has(w.value)
   let end = k
@@ -2810,6 +2892,7 @@ function parallelLaunch(args: Word[]): Launch | 'reads' | 'file' {
     if (!fromFile) sources.push(w)
   }
   if (command === '') {
+    if (argFile) return 'file'
     if (end >= args.length) return 'reads'
     if (args.slice(end).some((w) => isSource(w) && w.value.startsWith('::::'))) return 'file'
     return { at: [], texts: sources }
@@ -2965,7 +3048,7 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
   }
   if (exec.execAt !== null && ctx.database && isDynamicProgramWord(call.args[exec.execAt]!)) {
     const v = dynamicProgramVerdict(call.args[exec.execAt]!, call.args.slice(exec.execAt + 1), piped)
-    if (isDeny(v)) return v
+    if (isDeny(v)) ctx.late.verdict ??= v
   }
   if (exec.execAt !== null && !isDynamicWord(call.args[exec.execAt]!)) {
     const v = judgeCommandWords(call.args.slice(exec.execAt).map(wordToken), 'bash', { ...ctx, depth: ctx.depth + 1 }, piped)
@@ -3019,22 +3102,59 @@ function judgePackagesUnder(manager: Manager, plan: ScriptPlan, root: string, ct
 function scriptsLike(json: Record<string, unknown>, pattern: string): string[] {
   const scripts = json.scripts
   if (scripts === null || typeof scripts !== 'object') return []
-  let source = ''
-  for (const ch of pattern) {
-    if (ch === '*') source += '.*'
-    else if (ch === '?') source += '.'
-    else if (ch === '{') source += '(?:'
-    else if (ch === '}') source += ')'
-    else if (ch === ',') source += '|'
-    else source += ch.replace(/[.+^$()|[\]\\]/g, '\\$&')
+  const names = Object.keys(scripts)
+  const globs = expandBraces(pattern)
+  if (globs === null) return names
+  return names.filter((k) => globs.some((g) => globMatches(g, k)))
+}
+
+const MAX_BRACE_GLOBS = 256
+
+function expandBraces(pattern: string): string[] | null {
+  let at = 0
+  const group = (inner: boolean): string[] | null => {
+    const alts: string[] = []
+    let seq = ['']
+    while (at < pattern.length) {
+      const ch = pattern[at++]!
+      if (ch === '{') {
+        const sub = group(true)
+        if (sub === null || seq.length * sub.length > MAX_BRACE_GLOBS) return null
+        seq = seq.flatMap((a) => sub.map((b) => a + b))
+      } else if (ch === '}') {
+        if (!inner) return null
+        return [...alts, ...seq]
+      } else if (ch === ',') {
+        if (!inner) return null
+        alts.push(...seq)
+        seq = ['']
+      } else seq = seq.map((a) => a + ch)
+    }
+    return inner ? null : [...alts, ...seq]
   }
-  let like: RegExp
-  try {
-    like = new RegExp(`^${source}$`, 's')
-  } catch {
-    return Object.keys(scripts)
+  const out = group(false)
+  return out === null || out.length > MAX_BRACE_GLOBS ? null : out
+}
+
+function globMatches(glob: string, name: string): boolean {
+  let g = 0
+  let n = 0
+  let star = -1
+  let mark = 0
+  while (n < name.length) {
+    if (g < glob.length && (glob[g] === '?' || glob[g] === name[n])) {
+      g++
+      n++
+    } else if (g < glob.length && glob[g] === '*') {
+      star = g++
+      mark = n
+    } else if (star !== -1) {
+      g = star + 1
+      n = ++mark
+    } else return false
   }
-  return Object.keys(scripts).filter((k) => like.test(k))
+  while (g < glob.length && glob[g] === '*') g++
+  return g === glob.length
 }
 
 function judgePackageScripts(manager: Manager, plan: ScriptPlan, dir: string, ctx: Ctx): TerminalVerdict {
@@ -3145,11 +3265,11 @@ function flagValues(rest: string[], flag: CodeFlag, dynamic: boolean[] = []): Ar
   return found
 }
 
-function scriptIndex(rest: string[], flag: CodeFlag): number {
+function scriptIndex(rest: string[], flag: CodeFlag, valueOptions?: RegExp): number {
   for (let k = 0; k < rest.length; k++) {
     const x = rest[k]!
     if (x === '-m') return k + 1
-    if (flag.separate.test(x) || INTERPRETER_VALUE_OPTIONS.has(x) || flag.values?.test(x) === true) {
+    if (flag.separate.test(x) || INTERPRETER_VALUE_OPTIONS.has(x) || valueOptions?.test(x) === true) {
       k++
       continue
     }
@@ -3542,7 +3662,10 @@ function reachedAliasVerdict(verbWord: string, gitDir: string | null, here: stri
   const left = ctx.deadline - ctx.now()
   if (left <= 0) return deny(`the git alias '${verbWord}' could not be resolved in time in ${here}, the folder this command reaches; the command was refused — run the full git command`)
   const there = ctx.resolveAlias(verbWord, gitDir, here, left)
-  if ('error' in there) return deny(`the git alias '${verbWord}' could not be resolved in ${here}, the folder this command reaches (${there.error}); the command was refused — run the full git command`)
+  if ('error' in there) {
+    if (!existsSync(here)) return ALLOW
+    return deny(`the git alias '${verbWord}' could not be resolved in ${here}, the folder this command reaches (${there.error}); the command was refused — run the full git command`)
+  }
   return there.found ? judgeAlias(there.value) : ALLOW
 }
 
