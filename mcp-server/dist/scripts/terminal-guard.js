@@ -864,6 +864,8 @@ function strictReadings(text, quote2, spend = () => null) {
     if (qc !== null) return [deny(qc)];
     const modes = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]];
     for (const [loose, split] of modes) {
+      const over = spend(Buffer.byteLength(v, "utf8"), "read");
+      if (over !== null) return [{ deny: over }];
       const rooted = { unknown: false, seen: false };
       const r = translate(v, loose, split, rooted, spend);
       if (typeof r === "string") {
@@ -965,6 +967,8 @@ function imitationReadings(text, expired, spend) {
     const modes = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]];
     for (const [loose, split] of modes) {
       if (expired()) return [{ deny: DENY_SLOW }];
+      const over = spend(Buffer.byteLength(v, "utf8"), "read");
+      if (over !== null) return [{ deny: over }];
       const commands = commandsOf2(tokenize2(v, loose, split));
       const real = !loose && (!split || modes.length === 2);
       const rooted = { unknown: false, seen: false };
@@ -2313,6 +2317,9 @@ var WORK_BUDGET_MS = 5e3;
 var MAX_COMMAND_BYTES = 64 * 1024;
 var MAX_CMD_READING_BYTES = 16 * 1024 * 1024;
 var MAX_LINE_ENV_VALUES = 64;
+var MAX_KEY_ITEMS = 64;
+var MAX_POWERSHELL_ASSIGNS = 64;
+var MAX_KEY_CHARS = 4096;
 var MAX_COMMAND_WORDS = 2048;
 var MAX_FOLDER_LENGTH = 4096;
 var ALLOW = { verdict: "allow" };
@@ -3516,7 +3523,7 @@ function lineEnvEntry(units) {
   if (cached !== void 0) return cached;
   const env = mergeLineEnv(units);
   const empty = env.writes.size === 0 && env.opaque === null && !env.cachesConfig;
-  const entry = { env, key: empty ? "" : JSON.stringify([[...env.writes], env.opaque, env.cachesConfig]) };
+  const entry = { env, key: empty ? "" : textKey(JSON.stringify([[...env.writes], env.opaque, env.cachesConfig])) };
   lineEnvKeys.set(units, entry);
   return entry;
 }
@@ -4099,10 +4106,16 @@ function powerShellPasses(commands, nestedAt, whole, fresh, here, ctx) {
     const v = judgeCommandList(commands, "powershell", fresh(), nestedAt, here);
     if (isDeny(v)) ctx.late.verdict ??= v;
   }
+  let long = false;
   const stripped = commands.map((c) => {
     const tokens = withoutPowerShellPrefix(c.tokens);
-    return tokens === null ? c : { ...c, tokens };
+    if (tokens === "long") long = true;
+    return tokens === null || tokens === "long" ? c : { ...c, tokens };
   });
+  if (long) {
+    ctx.late.verdict ??= deny2(`a PowerShell statement assigns more than ${MAX_POWERSHELL_ASSIGNS} times in a row before its command, more than the guard reads; write it plainly`);
+    return;
+  }
   if (stripped.every((c, k) => c === commands[k])) return;
   const late = judgeCommandList(stripped, "powershell", fresh(), nestedAt, here);
   if (isDeny(late)) ctx.late.verdict ??= late;
@@ -4190,6 +4203,9 @@ function launchLiteral(arg) {
   if (/^(?:-?\d+|\$true|\$false|\$null)$/i.test(arg)) return "other";
   return null;
 }
+function denyLaunchLarge() {
+  return deny2(`the commands a .NET launcher builds here from a ProcessStartInfo are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it`);
+}
 function startInfoParts(text, name) {
   const parts = [];
   let unread = false;
@@ -4274,6 +4290,19 @@ function launchCallsVerdict(text, ctx) {
   const chains = /* @__PURE__ */ new Map();
   const calls = launchCalls(text, ctx);
   if (calls === null) return denySlow();
+  const infos = /* @__PURE__ */ new Map();
+  const infoOf = (name) => {
+    let info = infos.get(name);
+    if (info === void 0) {
+      const found = startInfoParts(text, name);
+      infos.set(name, info = { ...found, bytes: found.parts.reduce((n, p) => n + Buffer.byteLength(p, "utf8") + 1, 0) });
+    }
+    return info;
+  };
+  const spend = (bytes) => {
+    ctx.pkg.bytes += bytes;
+    return ctx.pkg.bytes > MAX_COMMAND_BYTES;
+  };
   for (const [k, c] of calls.entries()) {
     if (!c.launcher) continue;
     const args = c.args.trim() === "" ? [] : splitLaunchArgs(c.args);
@@ -4287,16 +4316,18 @@ function launchCallsVerdict(text, ctx) {
       }
       const variable = /^\$(\w+)$/.exec(a);
       if (variable === null || c.method !== "start") return denyLaunchArgument();
-      const info = startInfoParts(text, variable[1]);
+      const info = infoOf(variable[1]);
       if (info.unread) return denyLaunchArgument();
-      strings.push(...info.parts);
+      if (spend(info.bytes)) return denyLaunchLarge();
+      for (const p of info.parts) strings.push(p);
     }
     if (args.length === 0 && (c.method === "start" || c.method === "run" || c.method === "exec")) {
       const base = /^\$\{?(\w+)/.exec(c.receiver);
       if (base !== null) {
-        const info = startInfoParts(text, base[1]);
+        const info = infoOf(base[1]);
         if (info.unread) return denyLaunchArgument();
-        strings.push(...info.parts);
+        if (spend(info.bytes)) return denyLaunchLarge();
+        for (const p of info.parts) strings.push(p);
       }
     }
     if (strings.length === 0) continue;
@@ -4321,7 +4352,7 @@ function launchCallsVerdict(text, ctx) {
   }
   for (const l of lines) {
     if (ctx.now() > ctx.workDeadline) return denySlow();
-    const v = l.dialect === "powershell" ? judgeText(l.text, "powershell", ctx) : [judgeText(l.text, "bash", ctx), judgeCmdTexts([{ text: l.text, source: "uncertain" }], ctx), judgeText(l.text, "powershell", ctx)].find(isDeny) ?? ALLOW;
+    const v = l.dialect === "powershell" ? judgeText(l.text, "powershell", ctx) : [() => judgeText(l.text, "bash", ctx), () => judgeCmdTexts([{ text: l.text, source: "uncertain" }], ctx), () => judgeText(l.text, "powershell", ctx)].reduce((found, read) => isDeny(found) ? found : read(), ALLOW);
     if (isDeny(v)) return v;
   }
   return ALLOW;
@@ -4404,7 +4435,8 @@ function withoutPowerShellPrefix(command) {
   let tokens = command;
   let k = 0;
   let changed = false;
-  for (; ; ) {
+  for (let steps = 0; ; steps++) {
+    if (steps > MAX_POWERSHELL_ASSIGNS) return "long";
     tokens = splitGluedAssign(tokens, k);
     let j = k;
     while (isPlainWordToken(tokens[j]) && isAssignTarget(tokens[j])) j++;
@@ -4897,12 +4929,35 @@ function unitId(unit, full, pkg) {
 function unitsId(units, full, pkg) {
   return internedId(pkg, units, full, () => `${full ? "L" : "S"}${units.map((u) => unitId(u, full, pkg)).join(",")}`);
 }
+var objectIds = /* @__PURE__ */ new WeakMap();
+var lastObjectId = 0;
+function objectId(o) {
+  let id = objectIds.get(o);
+  if (id === void 0) objectIds.set(o, id = ++lastObjectId);
+  return id;
+}
+function fitsKey(values, count) {
+  if (count > MAX_KEY_ITEMS) return false;
+  let n = 0;
+  for (const v of values) if ((n += (v?.length ?? 0) + 1) > MAX_KEY_CHARS) return false;
+  return true;
+}
+function wroteKey(unit) {
+  const unknown = unit.wroteUnknown ? "?" : "";
+  return fitsKey(unit.wrote, unit.wrote.size) ? `c${JSON.stringify([...unit.wrote].sort())}${unknown}` : `o${objectId(unit.wrote)}:${unit.wrote.size}${unknown}`;
+}
+function stackKey(stack) {
+  return fitsKey(stack, stack.length) ? `c${JSON.stringify(stack)}` : `o${objectId(stack)}`;
+}
+function folderKey(folder) {
+  return folder === void 0 ? null : textKey(folder);
+}
 function wordState(ctx) {
-  return JSON.stringify([ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
+  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit)]);
 }
 function wordManagerVerdict(call, ctx) {
   const before = wordState(ctx);
-  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, true, ctx.pkg), before]);
+  const key = textKey(JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, true, ctx.pkg), before]));
   const known = ctx.pkg.memo.get(key);
   if (known !== void 0 && known !== null) return known;
   const v = judgeManager(call, ctx, false);
@@ -5171,7 +5226,10 @@ function findVerdict(args, dialect, ctx) {
 }
 function changeFolder(name, args, dialect, folder) {
   if (name === "popd" || name === "pop-location") {
-    if (folder.stack.length > 0) folder.current = folder.stack.pop();
+    if (folder.stack.length > 0) {
+      folder.current = folder.stack[folder.stack.length - 1];
+      folder.stack = folder.stack.slice(0, -1);
+    }
     return;
   }
   let target;
@@ -5188,7 +5246,7 @@ function changeFolder(name, args, dialect, folder) {
     target = args[k];
     break;
   }
-  if (name === "pushd" || name === "push-location") folder.stack.push(folder.current);
+  if (name === "pushd" || name === "push-location") folder.stack = [...folder.stack, folder.current];
   if (target === void 0) {
     if (name === "pushd") folder.current = void 0;
     else if (name !== "push-location") folder.current = homedir();
@@ -6022,11 +6080,15 @@ function judgeCmdTexts(texts, ctx) {
   return ALLOW;
 }
 function cmdMemoKey(t, ctx) {
-  return JSON.stringify(["cmd", t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown, inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null]);
+  return textKey(JSON.stringify(["cmd", t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null]));
 }
+var inputKeys = /* @__PURE__ */ new WeakMap();
 function inputKey(ctx) {
   const input = ctx.input;
-  return input === void 0 ? "" : JSON.stringify([input.pipe, input.file, input.bodies, input.script === true]);
+  if (input === void 0) return "";
+  let key = inputKeys.get(input);
+  if (key === void 0) inputKeys.set(input, key = textKey(JSON.stringify([input.pipe, input.file, input.bodies, input.script === true])));
+  return key;
 }
 function judgeCmdText({ text, source }, ctx) {
   const seen = /* @__PURE__ */ new Set();
