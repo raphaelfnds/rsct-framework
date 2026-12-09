@@ -234,6 +234,8 @@ const MAX_ALIAS_DEPTH = 5
 const DEFAULT_ALIAS_BUDGET_MS = 3000
 const WORK_BUDGET_MS = 5000
 export const MAX_COMMAND_BYTES = 64 * 1024
+export const MAX_CMD_READING_BYTES = 16 * 1024 * 1024
+const MAX_LINE_ENV_VALUES = 64
 export const MAX_COMMAND_WORDS = 2048
 const MAX_FOLDER_LENGTH = 4096
 
@@ -275,6 +277,7 @@ interface PackageState {
   memo: Map<string, TerminalVerdict | null>
   lists: Map<string, PackageListing>
   bytes: number
+  readBytes: number
   running: string[]
   ids: Map<string, number>
   idsOf: WeakMap<object, { full?: number; script?: number }>
@@ -1571,15 +1574,28 @@ function mergeLineEnv(units: readonly ShellUnit[]): LineEnv {
     if (known.writes.size === 0 && known.opaque === null && !known.cachesConfig) continue
     out.opaque ??= known.opaque
     out.cachesConfig ||= known.cachesConfig
-    for (const [key, values] of known.writes) out.writes.set(key, [...(out.writes.get(key) ?? []), ...values])
+    for (const [key, values] of known.writes) {
+      const list = out.writes.get(key)
+      if (list === undefined) out.writes.set(key, [...values])
+      else if (list.length + values.length <= MAX_LINE_ENV_VALUES) list.push(...values)
+      else out.opaque ??= tooManyWrites(key)
+    }
   }
   return out
+}
+
+function tooManyWrites(key: string): string {
+  return `the command sets ${key} more than ${MAX_LINE_ENV_VALUES} times, more ways than the guard reads`
 }
 
 function unitLineEnv(unit: ShellUnit): LineEnv {
   const env: LineEnv = { writes: new Map(), opaque: null, cachesConfig: false }
   const write = (key: string, value: string | null): void => {
-    if (LINE_ENV_KEYS.has(key)) env.writes.set(key, [...(env.writes.get(key) ?? []), value])
+    if (!LINE_ENV_KEYS.has(key)) return
+    const list = env.writes.get(key)
+    if (list === undefined) env.writes.set(key, [value])
+    else if (list.length < MAX_LINE_ENV_VALUES) list.push(value)
+    else env.opaque ??= tooManyWrites(key)
   }
   const setting = (w: Word, unknown = false): boolean => {
     const m = SETTING_NAME.exec(w.value)
@@ -4094,7 +4110,11 @@ function inputKey(ctx: Ctx): string {
 
 function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {
   const seen = new Set<string>()
-  const spend = (bytes: number): string | null => {
+  const spend = (bytes: number, kind: 'fill' | 'read'): string | null => {
+    if (kind === 'read') {
+      ctx.pkg.readBytes += bytes
+      return ctx.pkg.readBytes > MAX_CMD_READING_BYTES ? `the ways cmd may read the text in this command are over ${MAX_CMD_READING_BYTES / 1024 / 1024} MiB together, too long to judge in time; the developer runs it` : null
+    }
     ctx.pkg.bytes += bytes
     return ctx.pkg.bytes > MAX_COMMAND_BYTES ? `the commands a cmd \`for\` line fills in here are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it` : null
   }
@@ -4329,6 +4349,7 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
       memo: new Map(),
       lists: new Map(),
       bytes: Buffer.byteLength(text, 'utf8'),
+      readBytes: 0,
       running: [],
       ids: new Map(),
       idsOf: new WeakMap(),

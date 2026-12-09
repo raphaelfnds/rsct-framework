@@ -1,8 +1,7 @@
-import { MAX_BUILTIN_WORDS, PUSHD_UNKNOWN, STRICT_PREFIX, hostFolder, quoteVariants, rootedLine, slashCut, strictReadings, type RootedFolders } from './cmd-strict.js'
+import { MAX_BUILTIN_WORDS, PUSHD_UNKNOWN, STRICT_PREFIX, hostFolder, quoteVariants, rootedLine, slashCut, spendLines, strictReadings, type CmdSpend, type RootedFolders } from './cmd-strict.js'
 
 export type CmdReading = { bash: string } | { deny: string }
 export type CmdSource = 'switch' | 'stdin' | 'script' | 'uncertain'
-export type CmdSpend = (bytes: number) => string | null
 
 export interface CmdCommandText {
   afterSwitch: string[] | null
@@ -90,9 +89,9 @@ export function cmdReadings(text: string, source: CmdSource, expired: () => bool
 }
 
 function readingsOf(text: string, source: CmdSource, expired: () => boolean, spend: CmdSpend): CmdReading[] {
-  if (source === 'switch') return strictReadings(text, 'switch')
-  if (source === 'stdin') return strictReadings(text, 'none')
-  if (source === 'script') return strictReadings(text, 'both')
+  if (source === 'switch') return strictReadings(text, 'switch', spend)
+  if (source === 'stdin') return strictReadings(text, 'none', spend)
+  if (source === 'script') return strictReadings(text, 'both', spend)
   return imitationReadings(text, expired, spend)
 }
 
@@ -109,8 +108,8 @@ function imitationReadings(text: string, expired: () => boolean, spend: CmdSpend
       const commands = commandsOf(tokenize(v, loose, split))
       const real = !loose && (!split || modes.length === 2)
       const rooted = { unknown: false, seen: false }
-      const first = translate(commands, real, rooted)
-      for (const r of rooted.seen ? [first, translate(commands, real, { unknown: true, seen: false })] : [first]) {
+      const first = translate(commands, real, rooted, spend)
+      for (const r of rooted.seen ? [first, translate(commands, real, { unknown: true, seen: false }, spend)] : [first]) {
         const key = 'deny' in r ? `deny:${r.deny}` : r.lines.join('\n')
         if (seen.has(key)) continue
         seen.add(key)
@@ -178,7 +177,6 @@ function forVariants(text: string, spend: CmdSpend): string[] | { deny: string }
     return { end: h.end, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, 'g'), items: forItems(h.set).slice(0, MAX_FOR_ITEMS) }
   })
   if (headers.length === 0) return [text]
-  const textBytes = Buffer.byteLength(text, 'utf8')
   const sizes = new Map<string, number>()
   const bytesOf = (s: string): number => {
     let b = sizes.get(s)
@@ -187,14 +185,15 @@ function forVariants(text: string, spend: CmdSpend): string[] | { deny: string }
   }
   const state: { over: string | null } = { over: null }
   const apply = (pick: (n: number) => string): string | null => {
-    state.over = spend(textBytes)
+    state.over = null
     let t = text
     for (let n = headers.length - 1; n >= 0 && state.over === null; n--) {
       const h = headers[n]!
       t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, (m) => {
         if (state.over !== null) return m
         const s = pick(n)
-        state.over = spend(bytesOf(s) - Buffer.byteLength(m, 'utf8'))
+        const grows = bytesOf(s) - Buffer.byteLength(m, 'utf8')
+        if (grows > 0) state.over = spend(grows, 'fill')
         return s
       })
     }
@@ -519,12 +518,16 @@ function isForF(w: CmdWord): boolean {
   return /^\/f/.test(lower(w) ?? '')
 }
 
-function commandLines(words: CmdWord[], redirs: Redir[], real: boolean, rooted: RootedFolders): Lines {
+function commandLines(words: CmdWord[], redirs: Redir[], real: boolean, rooted: RootedFolders, spend: CmdSpend): Lines {
   const w = normalizeHead(words)
   const redir = redirText(redirs)
   if (w.length === 0) return { lines: redirs.some((r) => r.target !== null) ? [`':'${redir}`] : [] }
   const name = lower(w[0])
-  if (name === null || !RUNNERS.has(name)) return { lines: plainLines(w, redir, true, real, rooted) }
+  if (name === null || !RUNNERS.has(name)) {
+    const plain = plainLines(w, redir, true, real, rooted)
+    const over = spendLines(plain, spend)
+    return over === null ? { lines: plain } : { deny: over }
+  }
   const rest = w.slice(1).flatMap(splitDelims)
   if (rest.length > MAX_BUILTIN_WORDS) return { deny: DENY_LONG }
   const conditional = name !== 'call' && name !== 'do' ? true : rest.some((x) => /^(if|else|start|for)$/.test(lower(x) ?? ''))
@@ -534,7 +537,10 @@ function commandLines(words: CmdWord[], redirs: Redir[], real: boolean, rooted: 
   const lines = new Set<string>()
   for (let k = 0; k < rest.length; k++) {
     if (rest[k]!.dyn && !starts.has(k)) continue
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', real, rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
+    const plain = plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', real, rooted)
+    const over = spendLines(plain, spend)
+    if (over !== null) return { deny: over }
+    for (const l of plain) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
   }
   return { lines: [...lines] }
 }
@@ -600,7 +606,7 @@ function opensAfter(words: CmdWord[], openedBy: CmdCommand['openedBy'], closedBl
   return valueStarts(name, rest).has(rest.length)
 }
 
-function translate(commands: CmdCommand[], real: boolean, rooted: RootedFolders): Lines {
+function translate(commands: CmdCommand[], real: boolean, rooted: RootedFolders, spend: CmdSpend): Lines {
   const lines: string[] = []
   const blocks: boolean[] = []
   let open = 0
@@ -622,7 +628,7 @@ function translate(commands: CmdCommand[], real: boolean, rooted: RootedFolders)
       if (popped) open--
       closed = popped || open > 0
     }
-    const r = commandLines(c.words, c.redirs, real || block, rooted)
+    const r = commandLines(c.words, c.redirs, real || block, rooted, spend)
     if (c.words.length > 0 || c.openedBy !== '(') {
       before = k
       closedBlock = closed

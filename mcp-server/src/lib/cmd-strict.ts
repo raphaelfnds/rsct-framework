@@ -233,6 +233,14 @@ export function hostFolder(target: string, platform: string = process.platform):
   return target.replace(/\\/g, '/')
 }
 
+export type CmdSpend = (bytes: number, kind: 'fill' | 'read') => string | null
+
+export function spendLines(lines: readonly string[], spend: CmdSpend): string | null {
+  let bytes = 0
+  for (const l of lines) bytes += Buffer.byteLength(l, 'utf8')
+  return bytes === 0 ? null : spend(bytes, 'read')
+}
+
 export function slashCut(program: string, rest: string[], redir: string): string[] {
   const slash = program.indexOf('/')
   if (slash <= 0) return []
@@ -250,7 +258,7 @@ function plainLines(words: W[], redir: string, folderKnown: boolean, rooted: Roo
   return [[q(head.v), ...rest].join(' ') + redir, ...(head.q ? [] : slashCut(head.v, rest, redir))]
 }
 
-function commandLines(c: Cmd, rooted: RootedFolders): string[] | string {
+function commandLines(c: Cmd, rooted: RootedFolders, spend: CmdSpend): string[] | string | { deny: string } {
   const words = normalizeHead(c.words)
   const redir = redirText(c)
   if (words.length === 0) return c.redirs.some((r) => r.target !== null) ? [`':'${redir}`] : []
@@ -258,7 +266,11 @@ function commandLines(c: Cmd, rooted: RootedFolders): string[] | string {
   if (GLUED.test(head.raw)) return 'a cmd builtin glued to a symbol'
   const name = head.q ? null : head.v.toLowerCase()
   if (name === 'for') return '`for`'
-  if (name === null || !RUNNERS.has(name)) return plainLines(words, redir, true, rooted)
+  if (name === null || !RUNNERS.has(name)) {
+    const plain = plainLines(words, redir, true, rooted)
+    const over = spendLines(plain, spend)
+    return over === null ? plain : { deny: over }
+  }
   const rest = words.slice(1).flatMap(splitDelims)
   if (rest.length > MAX_BUILTIN_WORDS) return `an \`if\`, \`else\`, \`call\`, \`start\` or \`do\` line longer than ${MAX_BUILTIN_WORDS} words`
   if (rest.some((w) => !w.q && /^for$/i.test(w.v))) return '`for`'
@@ -267,16 +279,19 @@ function commandLines(c: Cmd, rooted: RootedFolders): string[] | string {
   const startFolder = started && rest.some((w) => /^\/d/i.test(w.v))
   const lines = new Set<string>()
   for (let k = 0; k < rest.length; k++) {
-    for (const l of plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', rooted)) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
+    const plain = plainLines(rest.slice(k), redir, !conditional && k === 0 && name === 'call', rooted)
+    const over = spendLines(plain, spend)
+    if (over !== null) return { deny: over }
+    for (const l of plain) lines.add(startFolder ? `( ${FOLDER_UNKNOWN} && ${l} )` : l)
   }
   return [...lines]
 }
 
-function translate(text: string, loose: boolean, split: boolean, rooted: RootedFolders): string[] | string {
+function translate(text: string, loose: boolean, split: boolean, rooted: RootedFolders, spend: CmdSpend): string[] | string | { deny: string } {
   const lines: string[] = []
   for (const c of commandsOf(tokenize(text, loose, split))) {
-    const r = commandLines(c, rooted)
-    if (typeof r === 'string') return r
+    const r = commandLines(c, rooted, spend)
+    if (typeof r === 'string' || !Array.isArray(r)) return r
     if (r.length === 0) continue
     if (c.piped) {
       const [first, ...more] = r
@@ -298,7 +313,7 @@ export function quoteVariants(text: string, quote: StrictQuote): string[] {
   return keeps ? [trimmed, stripped] : [stripped]
 }
 
-export function strictReadings(text: string, quote: StrictQuote): CmdReading[] {
+export function strictReadings(text: string, quote: StrictQuote, spend: CmdSpend = () => null): CmdReading[] {
   const construct = strictConstruct(text)
   if (construct !== null) return [deny(construct)]
   let variants = quoteVariants(text, quote)
@@ -311,14 +326,16 @@ export function strictReadings(text: string, quote: StrictQuote): CmdReading[] {
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]]
     for (const [loose, split] of modes) {
       const rooted = { unknown: false, seen: false }
-      const r = translate(v, loose, split, rooted)
+      const r = translate(v, loose, split, rooted, spend)
       if (typeof r === 'string') {
         if (loose || split) continue
         return [deny(r)]
       }
-      const results = rooted.seen ? [r, translate(v, loose, split, { unknown: true, seen: false })] : [r]
+      if (!Array.isArray(r)) return [r]
+      const results = rooted.seen ? [r, translate(v, loose, split, { unknown: true, seen: false }, spend)] : [r]
       for (const x of results) {
         if (typeof x === 'string') continue
+        if (!Array.isArray(x)) return [x]
         const key = x.join('\n')
         if (x.length === 0 || seen.has(key)) continue
         seen.add(key)
