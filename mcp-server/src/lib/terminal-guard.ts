@@ -252,6 +252,7 @@ interface Command {
   closes: number
   from: number
   called?: true
+  fed?: true
 }
 
 interface Folder {
@@ -967,6 +968,20 @@ function splitCommands(tokens: Token[], firstPiped = false): Command[] {
   return commands.filter((c) => c.tokens.length > 0)
 }
 
+function feedGroups(commands: Command[]): boolean {
+  const stack: boolean[] = []
+  let any = false
+  for (const c of commands) {
+    for (let n = 0; n < c.opens; n++) stack.push(c.piped || stack[stack.length - 1] === true)
+    if (stack[stack.length - 1] === true) {
+      c.fed = true
+      any = true
+    }
+    for (let n = 0; n < c.closes && stack.length > 0; n++) stack.pop()
+  }
+  return any
+}
+
 type Word = { value: string; expansion: boolean; glob?: true; spliced?: true; quoted?: true; listed?: true; procsub?: true }
 
 function programPositions(values: string[], program: number, dialect: ShellDialect, launchers = false, walked?: Set<number>): { at: boolean[]; xargs: boolean[] } {
@@ -1086,7 +1101,7 @@ function dbUnwrap(name: string, args: Word[], scriptPath: string | null, depth =
   if (PHP_NAME.test(name)) {
     const f = values.indexOf('-f')
     const php = INTERPRETER_FLAGS.get('php')!
-    const ats = f !== -1 ? [f + 1] : [...new Set([scriptIndex(values, php), scriptIndex(values, php, PHP_LONG_VALUES), scriptIndex(values, PHP_ALL_SWITCHES, PHP_LONG_VALUES)])]
+    const ats = f !== -1 ? [f + 1] : [...new Set([scriptIndex(values, php), scriptIndex(values, PHP_ALL_SWITCHES, PHP_LONG_VALUES)])]
     const laravel = ats.filter((at) => {
       const script = programName(values[at] ?? '')
       return script === 'artisan' || LARAVEL_TEST.has(script)
@@ -1828,7 +1843,7 @@ function isDynamicWord(w: Word): boolean {
   return w.expansion || w.spliced === true
 }
 
-const SINGLE_EXPANSION = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|\([\s\S]*\))$/
+const SINGLE_EXPANSION = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]|\{[^}]*\}|\([\s\S]*\))$/
 const BASH_MULTI_WORD = /\$(?:@|\{@[^}]*\}|\{!?[A-Za-z_][A-Za-z0-9_]*\[@\][^}]*\}|\{![A-Za-z_][A-Za-z0-9_]*@\})/
 const BASH_MULTI_WORD_WHOLE = new RegExp(`^(?:${BASH_MULTI_WORD.source})$`)
 
@@ -1976,8 +1991,13 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     const k = commandAt(commands, n.at)
     if (k !== -1) nestedAt[k]!.push(n)
   }
-  const unitBefore = dialect === 'powershell' ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit
+  const fed = feedGroups(commands) || (dialect === 'bash' && commands.some((c, k) => c.piped && nestedAt[k]!.length > 0))
+  const unitBefore = dialect === 'powershell' || fed ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit
   const v = judgeCommandList(commands, dialect, inner, nestedAt, here)
+  if (!isDeny(v) && fed) {
+    const late = judgeCommandList(commands, dialect, { ...inner, folder: { start, current: here, stack: [] }, unit: unitBefore }, nestedAt, here, true)
+    if (isDeny(late)) ctx.late.verdict ??= late
+  }
   if (isDeny(v) || dialect !== 'powershell') return v
   const launched = launchCallsVerdict(text, inner)
   if (isDeny(launched)) ctx.late.verdict ??= launched
@@ -2240,24 +2260,25 @@ function commandAt(commands: Command[], at: number): number {
   return found
 }
 
-function judgeCommandList(commands: Command[], dialect: ShellDialect, inner: Ctx, nestedAt: Array<Lexed['nested']>, here: string | undefined): TerminalVerdict {
+function judgeCommandList(commands: Command[], dialect: ShellDialect, inner: Ctx, nestedAt: Array<Lexed['nested']>, here: string | undefined, groups = false): TerminalVerdict {
   const saved: Array<string | undefined> = []
   for (let k = 0; k < commands.length; k++) {
     const command = commands[k]!
     for (let n = 0; n < command.opens; n++) saved.push(inner.folder.current)
     const before = inner.folder.current
-    if (before !== here) {
+    const fedNested = groups && (command.piped || command.fed === true)
+    if (before !== here || fedNested) {
       for (const n of nestedAt[k]!) {
-        const v = judgeText(n.text, n.dialect, { ...inner, folder: { start: before ?? inner.folder.start, current: before, stack: [] } }, n.piped === true)
+        const v = judgeText(n.text, n.dialect, { ...inner, folder: { start: before ?? inner.folder.start, current: before, stack: [] } }, n.piped === true || fedNested)
         if (isDeny(v)) {
           inner.late.verdict ??= v
           break
         }
       }
     }
-    const v = judgeCommandWords(command.tokens, dialect, inner, command.piped, command.called === true)
+    const v = judgeCommandWords(command.tokens, dialect, inner, command.piped || (groups && command.fed === true), command.called === true)
     if (isDeny(v)) return v
-    if (dialect === 'bash' && (command.piped || commands[k + 1]?.piped === true)) inner.folder.current = before
+    if (dialect === 'bash' && ((command.piped && !(groups && command.opens > 0)) || commands[k + 1]?.piped === true)) inner.folder.current = before
     for (let n = 0; n < command.closes && saved.length > 0; n++) inner.folder.current = saved.pop()
   }
   return ALLOW
