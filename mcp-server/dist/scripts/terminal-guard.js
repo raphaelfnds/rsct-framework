@@ -930,20 +930,21 @@ function cmdLines(words) {
   const quoted = words.map((w) => w.length === 0 || /[\s"]/.test(w) ? `"${w}"` : w).join(" ");
   return plain === quoted ? [plain] : [plain, quoted];
 }
-function cmdReadings(text, source, expired = () => false) {
-  const out = readingsOf(text, source, expired);
+function cmdReadings(text, source, expired = () => false, spend = () => null) {
+  const out = readingsOf(text, source, expired, spend);
   if (!text.includes("\r") || out.some((r) => "deny" in r)) return out;
-  return [...out, ...readingsOf(text.replace(/\r/g, ""), source, expired)];
+  return [...out, ...readingsOf(text.replace(/\r/g, ""), source, expired, spend)];
 }
-function readingsOf(text, source, expired) {
+function readingsOf(text, source, expired, spend) {
   if (source === "switch") return strictReadings(text, "switch");
   if (source === "stdin") return strictReadings(text, "none");
   if (source === "script") return strictReadings(text, "both");
-  return imitationReadings(text, expired);
+  return imitationReadings(text, expired, spend);
 }
-function imitationReadings(text, expired) {
-  const variants = textVariants(text);
+function imitationReadings(text, expired, spend) {
+  const variants = textVariants(text, spend);
   if (variants === null) return [{ deny: DENY_MANY }];
+  if ("deny" in variants) return [variants];
   const out = [];
   const seen = /* @__PURE__ */ new Set();
   for (const v of variants) {
@@ -965,14 +966,14 @@ function imitationReadings(text, expired) {
   }
   return out;
 }
-function textVariants(text) {
+function textVariants(text, spend) {
   let set = new Set(quoteVariants(text, "both"));
-  const steps = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]];
+  const steps = [(t) => forVariants(t, spend), caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]];
   for (const step of steps) {
     const next = /* @__PURE__ */ new Set();
     for (const t of set) {
       const xs = step(t);
-      if (xs === null) return null;
+      if (xs === null || !Array.isArray(xs)) return xs;
       for (const x of xs) next.add(x);
     }
     if (next.size > MAX_VARIANTS) return null;
@@ -1010,7 +1011,7 @@ function forHeaders(text) {
   }
   return out;
 }
-function forVariants(text) {
+function forVariants(text, spend) {
   const found = forHeaders(text);
   if (found.length > MAX_FOR_HEADERS) return null;
   const headers = found.map((h) => {
@@ -1019,18 +1020,38 @@ function forVariants(text) {
     return { end: h.end, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, "g"), items: forItems(h.set).slice(0, MAX_FOR_ITEMS) };
   });
   if (headers.length === 0) return [text];
-  const apply = (pick) => {
-    let t = text;
-    for (let n = headers.length - 1; n >= 0; n--) {
-      const h = headers[n];
-      t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, () => pick(n));
-    }
-    return t;
+  const textBytes = Buffer.byteLength(text, "utf8");
+  const sizes = /* @__PURE__ */ new Map();
+  const bytesOf = (s) => {
+    let b = sizes.get(s);
+    if (b === void 0) sizes.set(s, b = Buffer.byteLength(s, "utf8"));
+    return b;
   };
-  const out = [text, apply(() => UNREADABLE)];
+  const state = { over: null };
+  const apply = (pick) => {
+    state.over = spend(textBytes);
+    let t = text;
+    for (let n = headers.length - 1; n >= 0 && state.over === null; n--) {
+      const h = headers[n];
+      t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, (m) => {
+        if (state.over !== null) return m;
+        const s = pick(n);
+        state.over = spend(bytesOf(s) - Buffer.byteLength(m, "utf8"));
+        return s;
+      });
+    }
+    return state.over === null ? t : null;
+  };
+  const out = [text];
+  const picks = [() => UNREADABLE];
   headers.forEach((h, n) => {
-    for (const item of h.items) out.push(apply((k) => k === n ? item : UNREADABLE));
+    for (const item of h.items) picks.push((k) => k === n ? item : UNREADABLE);
   });
+  for (const pick of picks) {
+    const t = apply(pick);
+    if (t === null) return { deny: state.over };
+    out.push(t);
+  }
   return out;
 }
 function forItems(set) {
@@ -5974,7 +5995,11 @@ function inputKey(ctx) {
 }
 function judgeCmdText({ text, source }, ctx) {
   const seen = /* @__PURE__ */ new Set();
-  for (const r of cmdReadings(text, source, () => ctx.now() > ctx.workDeadline)) {
+  const spend = (bytes) => {
+    ctx.pkg.bytes += bytes;
+    return ctx.pkg.bytes > MAX_COMMAND_BYTES ? `the commands a cmd \`for\` line fills in here are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it` : null;
+  };
+  for (const r of cmdReadings(text, source, () => ctx.now() > ctx.workDeadline, spend)) {
     if ("deny" in r) return deny2(r.deny);
     if (seen.has(r.bash)) continue;
     seen.add(r.bash);
