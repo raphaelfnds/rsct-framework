@@ -718,6 +718,41 @@ rows('a word that only names ssh, su, script, wsl or a distro launcher is not re
   ['b', 'safe', "grep ubuntu -c 'git push' log.txt", 'allow', false],
 ])
 
+rows('wsl --parent-console is read as a flag, as 2.27.0 reads it, and also as an option that takes a value', [
+  ['b', 'bad', 'wsl --parent-console npm run x', 'deny', false],
+  ['p', 'bad', 'wsl --parent-console npm run x', 'deny', false],
+  ['b', 'bad', 'wsl --parent-console yarn x', 'deny', false],
+  ['b', 'plain', 'wsl --parent-console psql -c "DROP TABLE x"', 'deny'],
+  ['b', 'bad', 'wsl --parent-console 1234 npm run x', 'deny', false],
+  ['b', 'plain', 'wsl --parent-console 1234 psql -c "DROP TABLE x"', 'deny'],
+  ['b', 'bad', 'wsl -d Ubuntu --parent-console 7 npm run x', 'deny', false],
+  ['b', 'bad', 'wsl --parent-console echo npm run x', 'deny', false],
+  ['b', 'bad', 'wsl --parent-console echo npm run tidy', 'allow', false],
+  ['b', 'plain', 'wsl --parent-console uname -a', 'allow', false],
+  ['b', 'plain', 'wsl --parent-console 1234 uname -a', 'allow', false],
+])
+
+rows('the words after an exec runner are read once per state, not once per path that reaches them', [
+  ['b', 'bad', 'foo npx a npx a npm run x', 'deny', false],
+  ['b', 'bad', 'foo npx a npx a npm run tidy', 'allow', false],
+  ['b', 'mono', 'foo npx npm run x; cd packages/a && foo npx npm run x', 'deny', false],
+  ['b', 'mono', 'foo npx npm run x; cd packages/b && foo npx npm run x', 'allow', false],
+  ['b', 'bad', 'foo npx npm run tidy; echo x > package.json; foo npx npm run tidy', 'deny', false],
+  ['b', 'bad', 'foo npx npm run tidy; foo npx npm run tidy', 'allow', false],
+  ['b', 'safe', `foo${' npx a'.repeat(40)}`, 'allow', false],
+  ['b', 'safe', `hyperfine "${'npx a '.repeat(21)}"`, 'allow', false],
+])
+
+rows('a $(( that is not arithmetic is read inside another one up to the nesting limit', [
+  ['b', 'safe', 'x $((a) && y $((a) && echo))', 'allow', false],
+  ['b', 'safe', 'x $((a) && y $((a) && y $((a) && echo)))', 'allow', false],
+  ['b', 'safe', 'x "$((a) && y "$((a) && echo)")"', 'allow', false],
+  ['b', 'safe', 'x $((a) && y $((a) && git push))', 'deny', false],
+  ['b', 'safe', `x ${'$((a) && y '.repeat(7)}git push${')'.repeat(7)}`, 'deny', false],
+  ['b', 'safe', `cat <<EOF\n${'$((a) && echo)\n'.repeat(9)}$((cd x && git push) 2>&1)\nEOF`, 'deny', false],
+  ['b', 'safe', `cat <<EOF\n${'$((a) && echo)\n'.repeat(9)}$((cd x && git status) 2>&1)\nEOF`, 'allow', false],
+])
+
 rows('readings ADR-051 names that no other row pins', [
   ['b', 'bad', "find . -ok npm run x ';'", 'deny'],
   ['b', 'mono', "find . -name package.json -okdir npm run x ';'", 'deny'],
@@ -787,6 +822,27 @@ describe('input built to be slow in the new readings is judged in bounded time',
     const r = timed('b', 'redos', `npx run-s '${'{'.repeat(8000)}a${'}'.repeat(8000)}'`)
     expect(r.verdict).toBe('deny')
     expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
+  it.each([
+    ['forty exec runner words', `foo${' npx a'.repeat(40)}`, 'allow'],
+    ['exec runner words in a quoted argument', `aws sns publish --topic-arn x --message "CI ran${' npx prettier'.repeat(30)}"`, 'allow'],
+  ] as const)('%s', (_name, command, verdict) => {
+    const r = timed('b', 'safe', command)
+    expect(r.verdict).toBe(verdict)
+    expect(r.ms).toBeLessThan(BOUND_MS)
+  })
+
+  it.each([
+    ['a $(( that is not arithmetic, nested twelve thousand deep', '$((x)'.repeat(12000)],
+    ['a quoted $(( nested eight thousand deep', `"${'$(('.repeat(8000)}${')'.repeat(8000)}"`],
+    ['parentheses nested twenty thousand deep', `echo ${'('.repeat(20000)}${')'.repeat(20000)}`],
+  ])('%s is refused with the nesting reason, not a failure', (_name, command) => {
+    const start = performance.now()
+    const v = judge('b', 'safe', command, false)
+    expect(v.verdict).toBe('deny')
+    expect(v.verdict === 'deny' ? v.reason : '').toMatch(/too deeply/)
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
   })
 
   it('a 62 KB JSON argument', () => {
