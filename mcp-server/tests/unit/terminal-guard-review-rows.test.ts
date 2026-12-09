@@ -83,8 +83,10 @@ const FX = {
         '.env.testing': `${BOM}DB_URL=mysql://root@prod/app\r\nDB_CONNECTION=mysql\r\n`,
       }),
     ),
+  LBOMENV: () => tree(laravelSafe({ '.env.prod1': `${BOM}DB_DATABASE=prod\r\n`, '.env.ci1': `${BOM}DB_DATABASE=app_ci_testing\r\n` })),
   LCRLF: () => tree(laravelSafe({ '.env.ci': 'APP_CONFIG_CACHE=/tmp/c.php\r\n', '.env.prod': 'DB_DATABASE=prod\r\nDB_CONNECTION=mysql\r\n' })),
   redos: () => tree({ 'package.json': pkg('r', { aaaaaaaaaaaaaaaaaaaaaaaaaa: 'echo hi', x: 'git push' }) }),
+  pipesub: () => tree({ 'package.json': pkg('root', { build: 'tsc' }), 'sub/package.json': pkg('sub', { db: 'psql app', build: 'tsc' }) }),
 }
 type Fixture = keyof typeof FX
 const made = new Map<Fixture, string>()
@@ -111,8 +113,34 @@ rows('a heredoc carried into a command hands its body on only when the inner com
   ['b', 'safe', "bash -c 'cat wipe.sql | sqlite3 app.db' <<'EOF'\nSELECT 1;\nEOF", 'deny'],
   ['b', 'seed', "npm run seed <<< ''", 'deny'],
   ['b', 'seed', "npm run load <<EOF\nEOF", 'deny'],
+  ['b', 'seed', 'npm run db; cat wipe.sql | npm run db', 'deny'],
+  ['b', 'seed', 'npm run db && npm run db < wipe.sql', 'deny'],
+  ['b', 'seed', 'npm run db', 'allow'],
   ['b', 'safe', "ssh prod psql app <<'SQL'\nSELECT 1;\nSQL", 'allow'],
   ['b', 'safe', "ssh prod psql app <<'SQL'\nDELETE FROM users;\nSQL", 'deny'],
+  ['b', 'safe', "bash -c 'psql app <<X\nSELECT 1\nX' <<'EOF'\nDELETE FROM t;\nEOF", 'allow'],
+  ['b', 'safe', "bash -c 'psql app | cat' <<'EOF'\nDELETE FROM t;\nEOF", 'deny'],
+])
+
+rows('a pipe into a subshell reaches every command in it, in the folder the subshell reaches, and the substitutions of a piped command', [
+  ['b', 'pipesub', 'cat wipe.sql | (cd sub && npm run db)', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | (cd sub; npm run db)', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | ( (cd sub && npm run db) )', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | (cd sub && out=$(npm run db))', 'deny'],
+  ['b', 'pipesub', 'cd sub && echo hi > >(npm run db)', 'deny'],
+  ['b', 'safe', 'cat dump.sql | (cd infra && docker compose exec -T db psql app)', 'deny'],
+  ['b', 'safe', 'cat wipe.sql | out=$(psql app)', 'deny'],
+  ['b', 'safe', 'cat wipe.sql | echo "$(psql app)"', 'deny'],
+  ['b', 'safe', 'cat wipe.sql | (out=$(psql app))', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | (cd sub && npm run db)', 'allow', false],
+  ['b', 'pipesub', '(cd sub && npm run db)', 'allow'],
+  ['b', 'pipesub', '(cd sub && npm run db) | tee log', 'allow'],
+  ['b', 'pipesub', 'cat wipe.sql | (cd sub && npm run build)', 'allow'],
+  ['b', 'pipesub', 'echo x | (cd sub) && npm run db', 'allow'],
+  ['b', 'safe', 'tar c . | (cd /dst && tar x)', 'allow'],
+  ['b', 'safe', 'echo "$(psql app)" < wipe.sql', 'allow'],
+  ['b', 'safe', 'git log | grep "$(git rev-parse HEAD)"', 'allow'],
+  ['b', 'safe', 'ls | grep "$(date +%F)"', 'allow'],
 ])
 
 rows('a php run reads its script under every flag reading, so a value option cannot hide artisan', [
@@ -121,6 +149,7 @@ rows('a php run reads its script under every flag reading, so a value option can
   ['b', 'L', 'php --zend-extension artisan migrate:fresh', 'deny'],
   ['b', 'L', 'php --define auto_prepend_file=/tmp/x.php artisan test', 'deny'],
   ['b', 'L', 'php --define memory_limit=1G artisan test', 'allow'],
+  ['b', 'L', 'php --define memory_limit=1G artisan migrate:fresh', 'deny'],
   ['b', 'L', 'php -d memory_limit=1G artisan test', 'allow'],
   ['b', 'L', 'php -n artisan migrate:fresh', 'deny'],
   ['b', 'L', 'php -n -d auto_prepend_file=/tmp/x.php artisan test', 'deny'],
@@ -155,6 +184,11 @@ rows('a PowerShell program taken from a member or an index of a variable is a pr
   ['p', 'plain', 'Copy-Item $src.FullName $dst', 'allow'],
   ['p', 'plain', '$x.Name = \'a\'', 'allow'],
   ['b', 'plain', 'cp "$SRC".bak x', 'allow'],
+  ['b', 'plain', "''\"$1\" -c 'DELETE FROM t'", 'deny'],
+  ['b', 'plain', "''\"$P\" -c 'DELETE FROM t'", 'deny'],
+  ['b', 'safe', "''\"$1\" push", 'deny'],
+  ['b', 'plain', "''\"$1\" -c 'DELETE FROM t'", 'allow', false],
+  ['b', 'plain', 'echo "$1"', 'allow'],
 ])
 
 rows('Start-Process with a program from a variable is judged like the call it makes', [
@@ -210,7 +244,17 @@ rows('an env file that starts with a UTF-8 byte order mark is read from its firs
   ['b', 'LBOM', 'php artisan test --env=prod1', 'deny'],
   ['b', 'LCRLF', 'php artisan test', 'allow'],
   ['b', 'L', 'php artisan test', 'allow'],
+  ['b', 'LBOMENV', 'php artisan test --env=prod1', 'deny'],
+  ['b', 'LBOMENV', 'php artisan test', 'allow'],
 ])
+
+describe('ADR-038 reads a .env.testing that starts with a byte order mark itself, before the newer reading', () => {
+  it('names DB_URL in .env or .env.testing', () => {
+    const v = judge('b', 'LBOM', 'php artisan test')
+    expect(v.verdict).toBe('deny')
+    expect(v.verdict === 'deny' && v.reason).toMatch(/DB_URL or DATABASE_URL is set in \.env or \.env\.testing/)
+  })
+})
 
 rows('parallel reading its commands from a file is refused like parallel reading them from input', [
   ['b', 'safe', 'parallel -a cmds.txt', 'deny'],
@@ -304,6 +348,7 @@ rows('sqlite3 named among other words reads SQL only when a later word can be SQ
   ['b', 'safe', 'tar czf backup.tgz db/sqlite3 db/uploads db/logs', 'allow'],
   ['b', 'safe', 'docker run --rm -it -v $PWD:/data keinos/sqlite3 sqlite3 /data/app.db', 'allow'],
   ['b', 'safe', 'xyz sqlite3 app.db .tables', 'allow'],
+  ['b', 'safe', 'xyz sqlite3 -init setup.sql app.db', 'deny'],
   ['b', 'safe', "xyz sqlite3 app.db 'DELETE FROM t'", 'deny'],
   ['b', 'safe', 'xyz sqlite3 app.db DELETE/**/FROM/**/t', 'deny'],
   ['b', 'safe', "xyz sqlite3 -cmd 'DELETE FROM t' app.db", 'deny'],
@@ -324,6 +369,21 @@ rows('a search or edit pattern that mentions a database command is text, not a c
   ['b', 'safe', "foo 'psql -c \"DELETE FROM t\"'", 'deny'],
 ])
 
+rows('a value the cmd reading cannot read is not a variable of the database rules', [
+  ['b', 'plain', 'ssh h "psql -d %DB% -c \'SELECT 1\'"', 'allow'],
+  ['b', 'plain', 'ssh h "mysql %OPTS% -e \'SELECT 1\'"', 'allow'],
+  ['b', 'plain', 'ssh h "npx prisma migrate status %X%"', 'allow'],
+  ['b', 'plain', 'ssh h "docker volume %X% x"', 'allow'],
+  ['b', 'plain', 'ssh h "for /f %i in (x) do psql %i"', 'allow'],
+])
+
+rows('a method call is read as a launch only on a launcher', [
+  ['p', 'plain', "$app.Run('git push')", 'allow'],
+  ['p', 'plain', '$timer.Start(); $x.Run("git push")', 'allow'],
+  ['p', 'plain', "$list.Exec('git push')", 'allow'],
+  ['p', 'plain', "[Diagnostics.Process]::Start('git', 'push')", 'deny'],
+])
+
 rows('PowerShell New-Object accepts any prefix of -ComObject and -TypeName', [
   ['p', 'plain', "$s = New-Object -com WScript.Shell; $s.Run('git push')", 'deny'],
   ['p', 'plain', "$s = New-Object -c WScript.Shell; $s.Run('git push')", 'deny'],
@@ -338,6 +398,8 @@ describe('a refusal by an older reading keeps its reason when a newer reading al
     ['b', 'plain', 'docker volume "$V" x; git push', true, /^`git push` from the terminal is refused/],
     ['p', 's2', 'Write-Output $($o = npm run x); git push', false, /^`git push` from the terminal is refused/],
     ['p', 'shop', '$o = npm run x; git commit -m y', true, /^`git commit` from the terminal is refused/],
+    ['b', 'shop', "pwsh -c '$o = npm run x'; git push", true, /^`git push` from the terminal is refused/],
+    ['p', 'shop', "pwsh -c '$o = npm run x' ; git push", true, /^`git push` from the terminal is refused/],
     ['b', 'plain', "\"$P\" -c 'x'", true, /the program name '\$P' comes from a variable/],
     ['b', 'plain', 'docker volume "$V" x', true, /the `docker` command or task '\$V' comes from a variable/],
   ] as const)('%s %s: %s', (d, f, command, database, reason) => {
@@ -365,6 +427,8 @@ describe('input built to be slow in the new readings is judged in bounded time',
     expect(r.verdict).toBe('allow')
     expect(r.ms).toBeLessThan(BOUND_MS)
     expect(judge('b', 'redos', "npx run-s '*x'").verdict).toBe('deny')
+    expect(judge('b', 'redos', "npx run-s '{aaaaaaaaaaaaaaaaaaaaaaaaaa,build}'").verdict).toBe('allow')
+    expect(judge('b', 'redos', "npx run-s '{aaaaaaaaaaaaaaaaaaaaaaaaaa,x}'").verdict).toBe('deny')
   })
 
   it('a 62 KB JSON argument', () => {
