@@ -3683,12 +3683,12 @@ unchanged and still run first.
   is cheap. This ADR fixes the habit forms found so far and the cheap definitions; the rest of the
   same causes is left to later releases.
 - MEASURED 2026-12-08, and again 2026-12-09 after four review rounds, two final reviews of the
-  whole change and a review of their fixes, on Linux, the compiled guard (the guard only decides;
+  whole change and two reviews of their fixes, on Linux, the compiled guard (the guard only decides;
   nothing runs): every row that 2.27.0 or the ADR-050 guard refuses is still refused, over 4,526
   distinct rows (review rows,
   refuter rows, the habit rows, each block's own rows and controls, and the reviewers' generated
   sweeps), 450,000 generated commands, the first final reviewer's 466,248 commands, more than
-  200,000 from the second and about 549,000 from the review of their fixes; of the 3,875
+  200,000 from the second and about 718,000 from two reviews of their fixes; of the 3,875
   package scripts of the corpus, none is newly refused beyond ADR-050's; the 101 bash blocks of
   `prompts/*.md` (each with the database rules on and off) and 266 Windows one-liners are judged
   as before. On the 64 KiB nested-`cmd` limit case the guard takes about 165 ms, against about
