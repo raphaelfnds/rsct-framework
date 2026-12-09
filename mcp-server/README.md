@@ -1372,20 +1372,22 @@ Since 2.27.1 (ADR-051) the guard also reads: a PowerShell command behind an
 assignment (`$out = npm run x`, `$r += …`) or after `return`, `throw` or
 `exit`; a substitution at its own command, in the folder current there; the
 input of a command — a pipe, a `<` file, a here-document — handed to the texts
-it re-reads, so `ssh prod psql app < x.sql` is read as `psql` fed a file; the
-programs that launchers, watchers and script runners start (`setsid`, `flock`,
-`nvm exec`, `op run --`, `direnv exec`, `watch`, `parallel`, `screen`, `tmux`,
-`pm2`, `nodemon --exec`, `concurrently`, `npm-run-all`, `run-s`, `run-p`,
+it re-reads and to the commands inside a subshell, so `ssh prod psql app < x.sql`
+is read as `psql` fed a file; the programs that launchers, watchers and script
+runners start (`setsid`, `flock`, `nvm exec`, `op run --`, `direnv exec`,
+`watch`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
 `find -exec|-execdir|-ok|-okdir`) and every argument word of a program outside
 the print-or-search list, read as a possible package script, script runner or
-database command; every package under the start folder when a script runs
+database command (also the texts of `nodemon --exec`, `concurrently`, `screen`,
+`tmux` and `pm2`; the words of programs that never run them, such as `ls` or
+`brew install`, are not read); every package under the start folder when a script runs
 after a `cd` the guard cannot follow; `wsl ~` and a leading distribution GUID;
 a command written as literal text for a .NET, COM or WMI launcher
 (`[Diagnostics.Process]::Start`, `AddScript`, `[scriptblock]::Create`,
 `WScript.Shell`, `Win32_Process`, `wmic … call create`), refusing one it cannot
 tie to literal text; and the text after PowerShell's `--%`. It refuses alias
 and command-table definitions (`alias x=…`, `BASH_ALIASES`, `hash -p`,
-`BASH_CMDS`, `Set-Alias`, the alias drive, a function-drive write that names
+`BASH_CMDS`, `Set-Alias`, the alias drive, a function-drive string that names
 git, a package manager or a database tool) and, with the database rules on, a
 command run from a variable. These readings run after the ones above and only
 add refusals: a command those refuse keeps their reason.

@@ -52,16 +52,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PowerShell command behind an assignment (`$out = php artisan test`) or after `return`, `throw`
   or `exit`; a substitution at its own command, in the folder current there
   (`cd ../app && out=$(npm run x)`); the input of a command handed to the texts it re-reads
-  (`ssh prod psql app < cleanup.sql`); the programs launchers, watchers and script runners start
-  (`watch`, `setsid`, `flock`, `nvm exec`, `op run --`, `direnv exec`, `parallel`, `tmux`, `pm2`,
-  `nodemon --exec`, `concurrently`, `npm-run-all`, `run-s`, `run-p`, `find -exec|-execdir`) and
-  every argument word read as a possible package script or database command; every package under
-  the start folder when a script runs after a `cd` the guard cannot follow
+  (`ssh prod psql app < cleanup.sql`), also into a subshell (`(cd infra && psql app) < x.sql`);
+  the programs launchers, watchers and script runners start (`watch`, `setsid`, `flock`,
+  `nvm exec`, `op run --`, `direnv exec`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
+  `find -exec|-execdir`) and every argument word read as a possible package script or database
+  command (also the texts of `nodemon --exec`, `concurrently`, `screen`, `tmux` and `pm2`); every
+  package under the start folder when a script runs after a `cd` the guard cannot follow
   (`for d in packages/*; do (cd "$d" && npm run x); done`); `wsl ~` and a leading distribution GUID;
   a command written as literal text for a .NET, COM or WMI launcher, refusing one it cannot tie to
   literal text; the text after PowerShell's `--%`; and a git alias in the folder a `cd` reaches. It
   refuses alias and command-table definitions (`alias`, `BASH_ALIASES`, `hash -p`, `Set-Alias`, the
-  alias drive, a function-drive write naming git, a package manager or a database tool) and, with
+  alias drive, a function-drive string naming git, a package manager or a database tool) and, with
   the database rules on, a command run from a variable (`"$PSQL" -c …`). A Laravel test run is also
   judged with the environment the command gives it: a database variable the command sets
   (`DB_URL=… ./vendor/bin/phpunit`), a write the guard cannot read (`set -a`, `source`, `eval`,
