@@ -307,6 +307,7 @@ interface ShellUnit {
   dialect: ShellDialect
   words: string
   chain?: true
+  arithmetic?: true
 }
 
 const ALLOW: TerminalVerdict = { verdict: 'allow' }
@@ -466,29 +467,24 @@ function arithmeticReading(text: string, at: number, end: number, dialect: Shell
 }
 
 function substitutionsIn(text: string, dialect: ShellDialect): string[] {
+  const older = olderSubstitutionsIn(text, dialect)
+  const seen = new Set(older)
+  return [...older, ...addedSubstitutionsIn(text, dialect).filter((s) => !seen.has(s))]
+}
+
+function olderSubstitutionsIn(text: string, dialect: ShellDialect): string[] {
   const found: string[] = []
-  const open: number[] = []
   let i = 0
   while (i < text.length) {
-    while (open.length > 0 && open[open.length - 1]! <= i) open.pop()
     const c = text[i]!
     if (c === '\\') {
       i += 2
       continue
     }
-    if (c === '$' && text[i + 1] === '(' && text[i + 2] === '(' && open.length >= MAX_DEPTH) {
-      i++
-      continue
-    }
-    if (c === '$' && text[i + 1] === '(' && !isArithmetic(text, i, dialect)) {
+    if (c === '$' && text[i + 1] === '(' && text[i + 2] !== '(') {
       const { inner, end } = readBalanced(text, i + 2, '(', ')')
       found.push(inner)
-      if (text[i + 2] !== '(') {
-        i = end
-        continue
-      }
-      open.push(end)
-      i++
+      i = end
       continue
     }
     if (dialect === 'bash' && c === '`') {
@@ -502,7 +498,49 @@ function substitutionsIn(text: string, dialect: ShellDialect): string[] {
   return found
 }
 
-function lex(text: string, dialect: ShellDialect, chain = false): Lexed {
+function addedSubstitutionsIn(text: string, dialect: ShellDialect): string[] {
+  const found: string[] = []
+  const open: number[] = []
+  let view = text
+  let i = 0
+  while (i < text.length) {
+    while (open.length > 0 && open[open.length - 1]! <= i) {
+      open.pop()
+      view = open.length > 0 ? text.slice(0, open[open.length - 1]) : text
+    }
+    const c = view[i]!
+    if (c === '\\') {
+      i += 2
+      continue
+    }
+    if (c === '$' && view[i + 1] === '(' && view[i + 2] === '(' && open.length >= MAX_DEPTH) {
+      i++
+      continue
+    }
+    if (c === '$' && view[i + 1] === '(' && !isArithmetic(view, i, dialect)) {
+      const { inner, end } = readBalanced(view, i + 2, '(', ')')
+      found.push(inner)
+      if (view[i + 2] !== '(') {
+        i = end
+        continue
+      }
+      open.push(end)
+      view = text.slice(0, end)
+      i++
+      continue
+    }
+    if (dialect === 'bash' && c === '`') {
+      const { inner, end } = readBacktick(view, i + 1)
+      found.push(inner)
+      i = end
+      continue
+    }
+    i++
+  }
+  return found
+}
+
+function lex(text: string, dialect: ShellDialect, chain = false, mainArithmetic = false): Lexed {
   const tokens: Token[] = []
   const nested: Lexed['nested'] = []
   const pendingHeredocs: Array<Heredoc & { at: number; seps: number; token: Extract<Token, { kind: 'body' }> }> = []
@@ -716,7 +754,7 @@ function lex(text: string, dialect: ShellDialect, chain = false): Lexed {
           continue
         }
         if (d === '"') break
-        if (d === '$' && text[j + 1] === '(' && !isArithmetic(text, j, dialect)) {
+        if (d === '$' && text[j + 1] === '(' && !(mainArithmetic ? text[j + 2] === '(' : isArithmetic(text, j, dialect))) {
           const { inner, end } = readBalanced(text, j + 2, '(', ')')
           pushNested({ text: inner, dialect })
           for (const s of arithmeticReading(text, j, end, dialect)) pushNested({ text: s, dialect })
@@ -778,7 +816,7 @@ function lex(text: string, dialect: ShellDialect, chain = false): Lexed {
     }
     if (c === '$') {
       if (next === '(') {
-        if (isArithmetic(text, i, dialect)) {
+        if (mainArithmetic ? text[i + 2] === '(' : isArithmetic(text, i, dialect)) {
           const { inner, end } = readBalanced(text, i + 3, '(', ')')
           for (const s of substitutionsIn(inner, dialect)) pushNested({ text: s, dialect })
           i = text[end] === ')' ? end + 1 : end
@@ -1553,7 +1591,7 @@ function unitLineEnv(unit: ShellUnit): LineEnv {
   if (powershell && /setenvironmentvariable/i.test(unit.text)) opaque('[Environment]::SetEnvironmentVariable sets an environment variable the guard does not read')
   let reads = false
   let exports = false
-  for (const command of splitCommands(lex(unit.text, unit.dialect, unit.chain === true).tokens)) {
+  for (const command of splitCommands(lex(unit.text, unit.dialect, unit.chain === true, unit.arithmetic === true).tokens)) {
     const words = wordsOf(command.tokens)
     const values = words.map((w) => w.value)
     const names = values.map(programName)
@@ -2071,8 +2109,10 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     if (k !== -1) nestedAt[k]!.push(n)
   }
   const fed = feedGroups(commands) || (dialect === 'bash' && commands.some((c, k) => c.piped && nestedAt[k]!.length > 0))
-  const unitBefore = dialect === 'powershell' || fed ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit
+  const arithmetic = text.includes('$((')
+  const unitBefore = dialect === 'powershell' || fed || arithmetic ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit
   const v = judgeCommandList(commands, dialect, inner, nestedAt, here)
+  if (!isDeny(v) && arithmetic) mainArithmeticReading(text, dialect, ctx, lexed, firstPiped, start, here, unitBefore)
   if (!isDeny(v) && fed) {
     const late = judgeCommandList(commands, dialect, { ...inner, folder: { start, current: here, stack: [] }, unit: unitBefore }, nestedAt, here, true)
     if (isDeny(late)) ctx.late.verdict ??= late
@@ -2095,6 +2135,32 @@ function judgeText(text: string, dialect: ShellDialect, ctx: Ctx, firstPiped = f
     powerShellPasses(chained, chainedAt, true, () => ({ ...fresh(), units }), here, ctx)
   }
   return ALLOW
+}
+
+function mainArithmeticReading(text: string, dialect: ShellDialect, ctx: Ctx, lexed: Lexed, firstPiped: boolean, start: string | undefined, here: string | undefined, unitBefore: ScriptUnit): void {
+  const relexed = lex(text, dialect, false, true)
+  if (sameTokens(relexed.tokens, lexed.tokens)) return
+  const commands = splitCommands(relexed.tokens, firstPiped)
+  const words = commands.map((c) => wordsOf(c.tokens).map((w) => w.value).join(' ')).join('\n')
+  const inner: Ctx = {
+    ...ctx,
+    depth: ctx.depth + 1,
+    folder: { start, current: here, stack: [] },
+    unit: { wrote: new Set(unitBefore.wrote), wroteUnknown: unitBefore.wroteUnknown },
+    units: [...ctx.units, { text, dialect, words, arithmetic: true as const }],
+  }
+  const nestedAt: Array<Lexed['nested']> = commands.map(() => [])
+  for (const n of relexed.nested) {
+    const v = judgeText(n.text, n.dialect, inner, n.piped === true)
+    if (isDeny(v)) {
+      ctx.late.verdict ??= v
+      return
+    }
+    const k = commandAt(commands, n.at)
+    if (k !== -1) nestedAt[k]!.push(n)
+  }
+  const v = judgeCommandList(commands, dialect, inner, nestedAt, here)
+  if (isDeny(v)) ctx.late.verdict ??= v
 }
 
 function sameTokens(a: Token[], b: Token[]): boolean {
@@ -2821,12 +2887,26 @@ function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdic
   return ALLOW
 }
 
+const unitsIds = new WeakMap<readonly ShellUnit[], number>()
+let unitsCount = 0
+
+function unitsId(units: readonly ShellUnit[]): number {
+  let id = unitsIds.get(units)
+  if (id === undefined) unitsIds.set(units, (id = ++unitsCount))
+  return id
+}
+
+function wordState(ctx: Ctx): string {
+  return JSON.stringify([ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown])
+}
+
 function wordManagerVerdict(call: ManagerCall, ctx: Ctx): TerminalVerdict {
-  const key = JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, ctx.units.map((u) => [u.text, u.dialect, u.chain === true]), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown])
+  const before = wordState(ctx)
+  const key = JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units), before])
   const known = ctx.pkg.memo.get(key)
   if (known !== undefined && known !== null) return known
   const v = judgeManager(call, ctx, false)
-  ctx.pkg.memo.set(key, v)
+  if (wordState(ctx) === before) ctx.pkg.memo.set(key, v)
   return v
 }
 
@@ -4077,12 +4157,17 @@ function scriptBodies(bodies: string[], judge: (body: string) => TerminalVerdict
 }
 
 function judgeWslRunner(args: string[], ctx: Ctx, bodies: string[] | null): TerminalVerdict {
-  const today = wslReading(args, ctx, false, bodies)
-  if (isDeny(today) || !args.some((a) => a === '~' || WSL_GUID.test(a) || a === '--parent-console')) return today
-  return wslReading(args, ctx, true, bodies)
+  const today = wslReading(args, ctx, false, WSL_VALUE_OPTIONS, bodies)
+  if (isDeny(today)) return today
+  if (args.some((a) => a === '~' || WSL_GUID.test(a))) {
+    const skipped = wslReading(args, ctx, true, WSL_VALUE_OPTIONS, bodies)
+    if (isDeny(skipped)) return skipped
+  }
+  if (!args.includes('--parent-console')) return today
+  return wslReading(args, ctx, true, WSL_LATER_VALUE_OPTIONS, bodies)
 }
 
-function wslReading(args: string[], ctx: Ctx, later: boolean, bodies: string[] | null): TerminalVerdict {
+function wslReading(args: string[], ctx: Ctx, later: boolean, valueOptions: ReadonlySet<string>, bodies: string[] | null): TerminalVerdict {
   let j = 0
   let cwdChanged = false
   while (j < args.length) {
@@ -4095,7 +4180,7 @@ function wslReading(args: string[], ctx: Ctx, later: boolean, bodies: string[] |
     const inner = cwdChanged ? remoteCtx(ctx) : ctx
     if (a === '-e' || a === '--exec') return judgeText(joinWords(args.slice(j + 1), 'bash'), 'bash', inner)
     if (a === '--') return judgeText(args.slice(j + 1).join(' '), 'bash', inner)
-    if ((later ? WSL_LATER_VALUE_OPTIONS : WSL_VALUE_OPTIONS).has(a)) {
+    if (valueOptions.has(a)) {
       if (a === '--cd') cwdChanged = true
       j += 2
       continue
