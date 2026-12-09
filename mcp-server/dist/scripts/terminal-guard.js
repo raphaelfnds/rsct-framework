@@ -4818,25 +4818,31 @@ function everyWordVerdict(words, main, ctx) {
   }
   return ALLOW;
 }
-function unitKey(unit) {
-  return `${unit.arithmetic === true ? "a" : ""}${unit.text}`;
-}
-function unitsId(units, pkg) {
-  let id = pkg.unitsIds.get(units);
+function internedId(pkg, of, full, content) {
+  const known = pkg.idsOf.get(of) ?? {};
+  const kind = full ? "full" : "script";
+  let id = known[kind];
   if (id === void 0) {
-    const content = units.map(unitKey).join("");
-    id = pkg.unitsByContent.get(content);
-    if (id === void 0) pkg.unitsByContent.set(content, id = pkg.unitsByContent.size + 1);
-    pkg.unitsIds.set(units, id);
+    const key = content();
+    id = pkg.ids.get(key);
+    if (id === void 0) pkg.ids.set(key, id = pkg.ids.size + 1);
+    known[kind] = id;
+    pkg.idsOf.set(of, known);
   }
   return id;
+}
+function unitId(unit, full, pkg) {
+  return internedId(pkg, unit, full, () => `${full ? `u${unit.dialect}${unit.chain === true ? "c" : ""}` : "s"}${unit.arithmetic === true ? "a" : ""}${unit.text}`);
+}
+function unitsId(units, full, pkg) {
+  return internedId(pkg, units, full, () => `${full ? "L" : "S"}${units.map((u) => unitId(u, full, pkg)).join(",")}`);
 }
 function wordState(ctx) {
   return JSON.stringify([ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
 }
 function wordManagerVerdict(call, ctx) {
   const before = wordState(ctx);
-  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, ctx.pkg), before]);
+  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, true, ctx.pkg), before]);
   const known = ctx.pkg.memo.get(key);
   if (known !== void 0 && known !== null) return known;
   const v = judgeManager(call, ctx, false);
@@ -5345,7 +5351,7 @@ function judgePackageScripts(manager, plan, dir, ctx) {
 }
 function judgeScriptName(manager, path, json, name, ctx) {
   const running = `${path}\0${name}`;
-  const key = `${running}\0${ctx.units.map(unitKey).join("")}\0${inputKey(ctx)}`;
+  const key = `${running}\0${unitsId(ctx.units, false, ctx.pkg)}\0${inputKey(ctx)}`;
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW;
   const texts = scriptTexts(manager, json, name);
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames("init or clone", ctx.units) : ALLOW;
@@ -6169,8 +6175,8 @@ function judgeCommand(text, options = {}) {
       lists: /* @__PURE__ */ new Map(),
       bytes: Buffer.byteLength(text, "utf8"),
       running: [],
-      unitsIds: /* @__PURE__ */ new WeakMap(),
-      unitsByContent: /* @__PURE__ */ new Map()
+      ids: /* @__PURE__ */ new Map(),
+      idsOf: /* @__PURE__ */ new WeakMap()
     },
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
