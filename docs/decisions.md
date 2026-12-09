@@ -3682,16 +3682,17 @@ unchanged and still run first.
   is fixed; a form that only an intent to evade would produce becomes a named limit, fixed when it
   is cheap. This ADR fixes the habit forms found so far and the cheap definitions; the rest of the
   same causes is left to later releases.
-- MEASURED 2026-12-08, and again 2026-12-09 after four review rounds and two final reviews of the
-  whole change, on Linux, the compiled guard (the guard only decides; nothing runs): every row
-  that 2.27.0 or the ADR-050 guard refuses is still refused, over 4,526 distinct rows (review rows,
+- MEASURED 2026-12-08, and again 2026-12-09 after four review rounds, two final reviews of the
+  whole change and a review of their fixes, on Linux, the compiled guard (the guard only decides;
+  nothing runs): every row that 2.27.0 or the ADR-050 guard refuses is still refused, over 4,526
+  distinct rows (review rows,
   refuter rows, the habit rows, each block's own rows and controls, and the reviewers' generated
-  sweeps), 450,000 generated commands, the first final reviewer's 466,248 commands and more than
-  200,000 from the second; of the 3,875
+  sweeps), 450,000 generated commands, the first final reviewer's 466,248 commands, more than
+  200,000 from the second and about 549,000 from the review of their fixes; of the 3,875
   package scripts of the corpus, none is newly refused beyond ADR-050's; the 101 bash blocks of
   `prompts/*.md` (each with the database rules on and off) and 266 Windows one-liners are judged
-  as before. On the 64 KiB nested-`cmd` limit case the guard takes about 180 ms, against about
-  130 ms for the ADR-050 guard and 29 ms for 2.27.0.
+  as before. On the 64 KiB nested-`cmd` limit case the guard takes about 165 ms, against about
+  115 ms for the ADR-050 guard and 26 ms for 2.27.0.
 
 **Decision**:
 1. Added, never replaced. Each reading below runs after the readings of 2.27.0 and ADR-050. A
@@ -3718,7 +3719,9 @@ unchanged and still run first.
    A text that holds a `$((` is also read whole with the rule of 2.27.0, where every `$((` opens
    arithmetic, and where the guard looks for substitutions inside a text (a here-document body, a
    `${…}`, a here-string, an arithmetic `$((`) it takes those 2.27.0 found and adds those the
-   reading above finds, so every command 2.27.0 judged is still judged. Within one text, such a `$((` nested more than eight deep in others is read only as 2.27.0
+   reading above finds, so every command 2.27.0 judged is still judged; a package-file write
+   that only the reading with the rule of 2.27.0 sees counts for the commands after it, as it
+   did in 2.27.0. Within one text, such a `$((` nested more than eight deep in others is read only as 2.27.0
    read it; the guard meets it again when it judges the outer ones, and nesting past its depth
    limit is refused. A command nested so deeply that the guard runs out of stack (thousands of
    parentheses) is refused with that reason instead of failing the guard.
