@@ -2447,6 +2447,7 @@ function lex(text, dialect) {
       const token = { kind: "word", value: word, expansion: pattern !== null || expansion && word.length > 0 };
       if (pattern === "glob") token.glob = true;
       if (spliced) token.spliced = true;
+      if (spliced && dialect === "powershell" && MEMBER_EXPANSION.test(word)) token.member = true;
       if (quoted) token.quoted = true;
       if (string) token.string = true;
       if (afterComma) token.listed = true;
@@ -2818,7 +2819,7 @@ ${next}@`;
       i += 2;
       continue;
     }
-    if (dialect === "powershell" && c === "&" && next !== "&" && !inWord && (tokens.length === 0 || tokens[tokens.length - 1].kind === "sep")) {
+    if (dialect === "powershell" && c === "&" && next !== "&" && text[i - 1] !== "&" && !inWord && (tokens.length === 0 || tokens[tokens.length - 1].kind === "sep")) {
       literal("&");
       endWord();
       i++;
@@ -2864,7 +2865,7 @@ ${next}@`;
     if (c === ";" || c === "&" || c === "{" || c === "}") {
       sep();
       const last = tokens[tokens.length - 1];
-      if (dialect === "powershell" && c === "&" && next !== "&" && last?.kind === "sep") last.call = true;
+      if (dialect === "powershell" && c === "&" && next !== "&" && text[i - 1] !== "&" && last?.kind === "sep") last.call = true;
       i++;
       continue;
     }
@@ -2913,16 +2914,39 @@ function splitCommands(tokens, firstPiped = false) {
   }
   return commands.filter((c) => c.tokens.length > 0);
 }
+function redirectOnly(c) {
+  if (c === void 0) return null;
+  let file = false;
+  const bodies = [];
+  for (const t of c.tokens) {
+    if (t.kind === "body") bodies.push(t.text);
+    else if (t.kind === "word" && t.stdin === true) file = true;
+    else if (t.kind !== "word" || t.redirect !== true) return null;
+  }
+  return file || bodies.length > 0 ? { pipe: false, file, bodies } : null;
+}
 function feedGroups(commands) {
   const stack = [];
+  const starts = [];
   let any = false;
-  for (const c of commands) {
-    for (let n = 0; n < c.opens; n++) stack.push(c.piped || stack[stack.length - 1] === true);
+  for (let k = 0; k < commands.length; k++) {
+    const c = commands[k];
+    for (let n = 0; n < c.opens; n++) {
+      stack.push(c.piped || stack[stack.length - 1] === true);
+      starts.push(k);
+    }
     if (stack[stack.length - 1] === true) {
       c.fed = true;
       any = true;
     }
-    for (let n = 0; n < c.closes && stack.length > 0; n++) stack.pop();
+    for (let n = 0; n < c.closes && stack.length > 0; n++) {
+      stack.pop();
+      const first = starts.pop();
+      const feed = redirectOnly(commands[k + 1]);
+      if (feed === null) continue;
+      for (let j = first; j <= k; j++) commands[j].feed ??= feed;
+      any = true;
+    }
   }
   return any;
 }
@@ -3751,7 +3775,7 @@ var BASH_MULTI_WORD = /\$(?:@|\{@[^}]*\}|\{!?[A-Za-z_][A-Za-z0-9_]*\[@\][^}]*\}|
 var BASH_MULTI_WORD_WHOLE = new RegExp(`^(?:${BASH_MULTI_WORD.source})$`);
 var MEMBER_EXPANSION = /^\$(?:[A-Za-z_]\w*|\{[^}]*\})(?:\.[A-Za-z_]\w*|\[[^\]]*\])+$/;
 function isWholeExpansion(w) {
-  return w.expansion || w.spliced === true && (SINGLE_EXPANSION.test(w.value) || MEMBER_EXPANSION.test(w.value));
+  return w.expansion || w.spliced === true && (SINGLE_EXPANSION.test(w.value) || w.member === true);
 }
 function isDynamicProgramWord(w) {
   return isWholeExpansion(w) && w.value !== "$RSCT_CMD_VALUE";
@@ -3844,7 +3868,7 @@ function judgeStartProcess(after, ctx) {
     else program2 = w;
   }
   if (program2 === null) return ALLOW;
-  const toToken = (x) => ({ kind: "word", value: x.value, expansion: x.expansion, ...x.spliced ? { spliced: true } : {} });
+  const toToken = (x) => ({ kind: "word", value: x.value, expansion: x.expansion, ...x.spliced ? { spliced: true } : {}, ...x.member ? { member: true } : {} });
   const v = judgeCommandWords([program2, ...splitJoined(args)].map(toToken), "powershell", ctx, false, true);
   if (isDeny(v)) return v;
   const windows = args.flatMap((w) => !w.expansion && /\s/.test(w.value) ? splitWindowsCommandLine(w.value).map((value) => ({ value, expansion: false })) : [w]);
@@ -4135,17 +4159,19 @@ function judgeCommandList(commands, dialect, inner, nestedAt, here, groups = fal
     const command = commands[k];
     for (let n = 0; n < command.opens; n++) saved.push(inner.folder.current);
     const before = inner.folder.current;
-    const fedNested = groups && (command.piped || command.fed === true);
-    if (before !== here || fedNested) {
+    const piped = groups && (command.piped || command.fed === true);
+    const feed = groups ? command.feed : void 0;
+    const given = piped ? { pipe: true, file: false, bodies: [] } : feed;
+    if (groups ? given !== void 0 : before !== here) {
       for (const n of nestedAt[k]) {
-        const v2 = judgeText(n.text, n.dialect, { ...inner, folder: { start: before ?? inner.folder.start, current: before, stack: [] } }, n.piped === true || fedNested);
+        const v2 = judgeText(n.text, n.dialect, { ...inner, folder: { start: before ?? inner.folder.start, current: before, stack: [] }, ...given !== void 0 ? { input: given } : {} }, n.piped === true);
         if (isDeny(v2)) {
           inner.late.verdict ??= v2;
           break;
         }
       }
     }
-    const v = judgeCommandWords(command.tokens, dialect, inner, command.piped || groups && command.fed === true, command.called === true);
+    const v = judgeCommandWords(command.tokens, dialect, feed !== void 0 ? { ...inner, input: feed } : inner, command.piped || piped, command.called === true);
     if (isDeny(v)) return v;
     if (dialect === "bash" && (command.piped && !(groups && command.opens > 0) || commands[k + 1]?.piped === true)) inner.folder.current = before;
     for (let n = 0; n < command.closes && saved.length > 0; n++) inner.folder.current = saved.pop();
@@ -4260,7 +4286,7 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
     if (dialect === "bash" && w.expansion && !w.quoted && w.glob !== true && (runsHere[i] || runner.at[i] === true)) {
       return deny2(`a command run from an unquoted variable, substitution or brace or glob pattern ('${w.value}') cannot be read: the shell splits it into a whole command line, so the command was refused \u2014 write the program name out (or quote the variable when it holds only a program path)`);
     }
-    const statementStart = dialect === "powershell" && i === program2 && !called;
+    const statementStart = dialect === "powershell" && i === program2 && (!called || POWERSHELL_ASSIGN.test(values[i + 1] ?? ""));
     const casePattern = w.glob === true && words.length === 1;
     if (ctx.database && runner.at[i] === true && !statementStart && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
       const fed = piped || bodies.length > 0 || stdinFile;
@@ -4432,7 +4458,69 @@ function stopParsingVerdict(words, ctx) {
   if (raw.length === 0) return ALLOW;
   return judgeCommandWords(raw.map(wordToken), "powershell", { ...ctx, depth: ctx.depth + 1 });
 }
-var EVERY_WORD_SKIP = /* @__PURE__ */ new Set(["which", "whereis", "type", "man", "tldr", "info", "whatis", "apropos", "help", "read", "read-host", "command", "find", "~", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "findstr", "sls", "ugrep", "ast-grep"]);
+var EVERY_WORD_SKIP = /* @__PURE__ */ new Set([
+  "which",
+  "whereis",
+  "type",
+  "man",
+  "tldr",
+  "info",
+  "whatis",
+  "apropos",
+  "help",
+  "read",
+  "read-host",
+  "command",
+  "find",
+  "~",
+  "sed",
+  "gsed",
+  "awk",
+  "gawk",
+  "mawk",
+  "nawk",
+  "findstr",
+  "sls",
+  "ugrep",
+  "ast-grep",
+  "ls",
+  "stat",
+  "tail",
+  "less",
+  "more",
+  "diff",
+  "cmp",
+  "realpath",
+  "readlink",
+  "file",
+  "wc",
+  "du",
+  "mkdir",
+  "rmdir",
+  "rm",
+  "touch",
+  "chmod",
+  "chown",
+  "code",
+  "pgrep",
+  "pkill",
+  "killall",
+  "get-command",
+  "gcm",
+  "stop-process",
+  "spps",
+  "get-process",
+  "gps",
+  "test-path"
+]);
+var INSTALLERS = /* @__PURE__ */ new Set(["brew", "apt", "apt-get", "aptitude", "choco", "scoop", "winget", "pacman", "dnf", "yum", "apk", "port", "snap", "zypper"]);
+var INSTALLER_VERBS = /* @__PURE__ */ new Set(["install", "uninstall", "reinstall", "remove", "purge", "upgrade", "update", "info", "show", "search", "list", "add", "del"]);
+function installerQuery(name, after) {
+  if (!INSTALLERS.has(name)) return false;
+  const verb = after.find((w) => isDynamicWord(w) || !w.value.startsWith("-") || name === "pacman");
+  if (verb === void 0) return false;
+  return INSTALLER_VERBS.has(verb.value) || name === "pacman" && /^-[SRQ][a-z]*$/.test(verb.value);
+}
 var ARGUMENT_DB_SKIP = /* @__PURE__ */ new Set(["migrate"]);
 var MYSQL_CLIENTS = /* @__PURE__ */ new Set(["mysql", "mariadb", "mysqlsh"]);
 var RUN_ALL_PROGRAMS = /* @__PURE__ */ new Set(["npm-run-all", "npm-run-all2", "run-s", "run-p"]);
@@ -4521,7 +4609,7 @@ function habitVerdict(words, main, dialect, ctx, priorUnit) {
   const reader = scriptReaderVerdict(name, after, ctx);
   if (isDeny(reader)) return reader;
   if (TEXT_ONLY_PROGRAMS.has(name) || SELF_JUDGED_PROGRAMS.has(name) || SHELL_BUILTINS.has(name) || DISTRO_LAUNCHERS.test(name) || EVERY_WORD_SKIP.has(name)) return ALLOW;
-  if (managerCall(name, after) !== null) return ALLOW;
+  if (managerCall(name, after) !== null || installerQuery(name, after)) return ALLOW;
   if (dialect === "powershell" && name.startsWith("write-")) return ALLOW;
   if (dialect === "powershell" && (POWERSHELL_EXIT_WORDS.has(name) || after[0] !== void 0 && !isDynamicWord(after[0]) && after[0].value === "=")) return ALLOW;
   if (name === "git") return gitConfigCommands(after).map((c) => judgeText(c, "bash", plain)).find(isDeny) ?? ALLOW;
@@ -4656,7 +4744,11 @@ function launcherVerdict(name, args, dialect, ctx) {
   else if (name === "parallel") {
     const p = parallelLaunch(args);
     if (p === "file") return deny2("`parallel` here runs commands it reads from a file; the guard cannot read them, so the command was refused \u2014 write the commands out");
-    if (p === "reads") return ctx.input?.pipe === true || ctx.input?.file === true ? denyReader("parallel") : ALLOW;
+    if (p === "reads") {
+      if (ctx.input?.pipe === true || ctx.input?.file === true) return denyReader("parallel");
+      const plain = wordCtx(ctx);
+      return (ctx.input?.bodies ?? []).map((body) => judgeText(body, "bash", plain)).find(isDeny) ?? ALLOW;
+    }
     launch = p;
   } else if (name === "wmic") launch = wmicLaunch(args);
   else launch = specLaunch(name, args);
@@ -4899,6 +4991,7 @@ function wordToken(w) {
     value: w.value,
     expansion: w.expansion,
     ...w.spliced ? { spliced: true } : {},
+    ...w.member ? { member: true } : {},
     ...w.quoted ? { quoted: true } : {},
     ...w.glob ? { glob: true } : {}
   };
@@ -4970,11 +5063,12 @@ function scriptsLike(json, pattern) {
   const scripts = json.scripts;
   if (scripts === null || typeof scripts !== "object") return [];
   const names = Object.keys(scripts);
-  const globs = expandBraces(pattern);
+  const globs = pattern.length > MAX_SCRIPT_PATTERN ? null : expandBraces(pattern);
   if (globs === null) return names;
   return names.filter((k) => globs.some((g) => globMatches(g, k)));
 }
 var MAX_BRACE_GLOBS = 256;
+var MAX_SCRIPT_PATTERN = 512;
 function expandBraces(pattern) {
   let at = 0;
   const group = (inner) => {
