@@ -325,6 +325,8 @@ export function strictReadings(text: string, quote: StrictQuote, spend: CmdSpend
     if (qc !== null) return [deny(qc)]
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, false], [true, false], [false, true]] : [[false, false], [true, false]]
     for (const [loose, split] of modes) {
+      const over = spend(Buffer.byteLength(v, 'utf8'), 'read')
+      if (over !== null) return [{ deny: over }]
       const rooted = { unknown: false, seen: false }
       const r = translate(v, loose, split, rooted, spend)
       if (typeof r === 'string') {

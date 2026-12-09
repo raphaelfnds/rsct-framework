@@ -236,6 +236,9 @@ const WORK_BUDGET_MS = 5000
 export const MAX_COMMAND_BYTES = 64 * 1024
 export const MAX_CMD_READING_BYTES = 16 * 1024 * 1024
 const MAX_LINE_ENV_VALUES = 64
+const MAX_KEY_ITEMS = 64
+const MAX_POWERSHELL_ASSIGNS = 64
+const MAX_KEY_CHARS = 4096
 export const MAX_COMMAND_WORDS = 2048
 const MAX_FOLDER_LENGTH = 4096
 
@@ -1558,7 +1561,7 @@ function lineEnvEntry(units: readonly ShellUnit[]): { env: LineEnv; key: string 
   if (cached !== undefined) return cached
   const env = mergeLineEnv(units)
   const empty = env.writes.size === 0 && env.opaque === null && !env.cachesConfig
-  const entry = { env, key: empty ? '' : JSON.stringify([[...env.writes], env.opaque, env.cachesConfig]) }
+  const entry = { env, key: empty ? '' : textKey(JSON.stringify([[...env.writes], env.opaque, env.cachesConfig])) }
   lineEnvKeys.set(units, entry)
   return entry
 }
@@ -2191,10 +2194,16 @@ function powerShellPasses(commands: Command[], nestedAt: Array<Lexed['nested']>,
     const v = judgeCommandList(commands, 'powershell', fresh(), nestedAt, here)
     if (isDeny(v)) ctx.late.verdict ??= v
   }
+  let long = false
   const stripped = commands.map((c) => {
     const tokens = withoutPowerShellPrefix(c.tokens)
-    return tokens === null ? c : { ...c, tokens }
+    if (tokens === 'long') long = true
+    return tokens === null || tokens === 'long' ? c : { ...c, tokens }
   })
+  if (long) {
+    ctx.late.verdict ??= deny(`a PowerShell statement assigns more than ${MAX_POWERSHELL_ASSIGNS} times in a row before its command, more than the guard reads; write it plainly`)
+    return
+  }
   if (stripped.every((c, k) => c === commands[k])) return
   const late = judgeCommandList(stripped, 'powershell', fresh(), nestedAt, here)
   if (isDeny(late)) ctx.late.verdict ??= late
@@ -2292,6 +2301,10 @@ function launchLiteral(arg: string): { text: string } | 'other' | null {
   return null
 }
 
+function denyLaunchLarge(): TerminalVerdict {
+  return deny(`the commands a .NET launcher builds here from a ProcessStartInfo are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it`)
+}
+
 function startInfoParts(text: string, name: string): { parts: string[]; unread: boolean } {
   const parts: string[] = []
   let unread = false
@@ -2379,6 +2392,19 @@ function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
   const chains = new Map<number, string[]>()
   const calls = launchCalls(text, ctx)
   if (calls === null) return denySlow()
+  const infos = new Map<string, { parts: string[]; unread: boolean; bytes: number }>()
+  const infoOf = (name: string): { parts: string[]; unread: boolean; bytes: number } => {
+    let info = infos.get(name)
+    if (info === undefined) {
+      const found = startInfoParts(text, name)
+      infos.set(name, (info = { ...found, bytes: found.parts.reduce((n, p) => n + Buffer.byteLength(p, 'utf8') + 1, 0) }))
+    }
+    return info
+  }
+  const spend = (bytes: number): boolean => {
+    ctx.pkg.bytes += bytes
+    return ctx.pkg.bytes > MAX_COMMAND_BYTES
+  }
   for (const [k, c] of calls.entries()) {
     if (!c.launcher) continue
     const args = c.args.trim() === '' ? [] : splitLaunchArgs(c.args)
@@ -2392,16 +2418,18 @@ function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
       }
       const variable = /^\$(\w+)$/.exec(a)
       if (variable === null || c.method !== 'start') return denyLaunchArgument()
-      const info = startInfoParts(text, variable[1]!)
+      const info = infoOf(variable[1]!)
       if (info.unread) return denyLaunchArgument()
-      strings.push(...info.parts)
+      if (spend(info.bytes)) return denyLaunchLarge()
+      for (const p of info.parts) strings.push(p)
     }
     if (args.length === 0 && (c.method === 'start' || c.method === 'run' || c.method === 'exec')) {
       const base = /^\$\{?(\w+)/.exec(c.receiver)
       if (base !== null) {
-        const info = startInfoParts(text, base[1]!)
+        const info = infoOf(base[1]!)
         if (info.unread) return denyLaunchArgument()
-        strings.push(...info.parts)
+        if (spend(info.bytes)) return denyLaunchLarge()
+        for (const p of info.parts) strings.push(p)
       }
     }
     if (strings.length === 0) continue
@@ -2429,7 +2457,7 @@ function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
     const v =
       l.dialect === 'powershell'
         ? judgeText(l.text, 'powershell', ctx)
-        : [judgeText(l.text, 'bash', ctx), judgeCmdTexts([{ text: l.text, source: 'uncertain' }], ctx), judgeText(l.text, 'powershell', ctx)].find(isDeny) ?? ALLOW
+        : [() => judgeText(l.text, 'bash', ctx), () => judgeCmdTexts([{ text: l.text, source: 'uncertain' }], ctx), () => judgeText(l.text, 'powershell', ctx)].reduce<TerminalVerdict>((found, read) => (isDeny(found) ? found : read()), ALLOW)
     if (isDeny(v)) return v
   }
   return ALLOW
@@ -2521,11 +2549,12 @@ function splitLeadingAssign(tokens: Token[], at: number): Token[] {
   return [...tokens.slice(0, at), plainWord(m[1]!), plainWord(m[2]!), ...tokens.slice(at + 1)]
 }
 
-function withoutPowerShellPrefix(command: Token[]): Token[] | null {
+function withoutPowerShellPrefix(command: Token[]): Token[] | null | 'long' {
   let tokens = command
   let k = 0
   let changed = false
-  for (;;) {
+  for (let steps = 0; ; steps++) {
+    if (steps > MAX_POWERSHELL_ASSIGNS) return 'long'
     tokens = splitGluedAssign(tokens, k)
     let j = k
     while (isPlainWordToken(tokens[j]) && isAssignTarget(tokens[j] as WordToken)) j++
@@ -2932,13 +2961,42 @@ function unitsId(units: readonly ShellUnit[], full: boolean, pkg: PackageState):
   return internedId(pkg, units, full, () => `${full ? 'L' : 'S'}${units.map((u) => unitId(u, full, pkg)).join(',')}`)
 }
 
+const objectIds = new WeakMap<object, number>()
+let lastObjectId = 0
+
+function objectId(o: object): number {
+  let id = objectIds.get(o)
+  if (id === undefined) objectIds.set(o, (id = ++lastObjectId))
+  return id
+}
+
+function fitsKey(values: Iterable<string | undefined>, count: number): boolean {
+  if (count > MAX_KEY_ITEMS) return false
+  let n = 0
+  for (const v of values) if ((n += (v?.length ?? 0) + 1) > MAX_KEY_CHARS) return false
+  return true
+}
+
+function wroteKey(unit: ScriptUnit): string {
+  const unknown = unit.wroteUnknown ? '?' : ''
+  return fitsKey(unit.wrote, unit.wrote.size) ? `c${JSON.stringify([...unit.wrote].sort())}${unknown}` : `o${objectId(unit.wrote)}:${unit.wrote.size}${unknown}`
+}
+
+function stackKey(stack: Array<string | undefined>): string {
+  return fitsKey(stack, stack.length) ? `c${JSON.stringify(stack)}` : `o${objectId(stack)}`
+}
+
+function folderKey(folder: string | undefined): string | null {
+  return folder === undefined ? null : textKey(folder)
+}
+
 function wordState(ctx: Ctx): string {
-  return JSON.stringify([ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown])
+  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit)])
 }
 
 function wordManagerVerdict(call: ManagerCall, ctx: Ctx): TerminalVerdict {
   const before = wordState(ctx)
-  const key = JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, true, ctx.pkg), before])
+  const key = textKey(JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, true, ctx.pkg), before]))
   const known = ctx.pkg.memo.get(key)
   if (known !== undefined && known !== null) return known
   const v = judgeManager(call, ctx, false)
@@ -3227,7 +3285,10 @@ function findVerdict(args: Word[], dialect: ShellDialect, ctx: Ctx): TerminalVer
 
 function changeFolder(name: string, args: Word[], dialect: ShellDialect, folder: Folder): void {
   if (name === 'popd' || name === 'pop-location') {
-    if (folder.stack.length > 0) folder.current = folder.stack.pop()
+    if (folder.stack.length > 0) {
+      folder.current = folder.stack[folder.stack.length - 1]
+      folder.stack = folder.stack.slice(0, -1)
+    }
     return
   }
   let target: Word | undefined
@@ -3244,7 +3305,7 @@ function changeFolder(name: string, args: Word[], dialect: ShellDialect, folder:
     target = args[k]
     break
   }
-  if (name === 'pushd' || name === 'push-location') folder.stack.push(folder.current)
+  if (name === 'pushd' || name === 'push-location') folder.stack = [...folder.stack, folder.current]
   if (target === undefined) {
     if (name === 'pushd') folder.current = undefined
     else if (name !== 'push-location') folder.current = homedir()
@@ -4100,12 +4161,17 @@ function judgeCmdTexts(texts: CmdText[], ctx: Ctx): TerminalVerdict {
 }
 
 function cmdMemoKey(t: CmdText, ctx: Ctx): string {
-  return JSON.stringify(['cmd', t.source, t.text, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, plantingFact(ctx.units), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown, inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null])
+  return textKey(JSON.stringify(['cmd', t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null]))
 }
+
+const inputKeys = new WeakMap<Input, string>()
 
 function inputKey(ctx: Ctx): string {
   const input = ctx.input
-  return input === undefined ? '' : JSON.stringify([input.pipe, input.file, input.bodies, input.script === true])
+  if (input === undefined) return ''
+  let key = inputKeys.get(input)
+  if (key === undefined) inputKeys.set(input, (key = textKey(JSON.stringify([input.pipe, input.file, input.bodies, input.script === true]))))
+  return key
 }
 
 function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {

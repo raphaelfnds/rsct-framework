@@ -105,6 +105,8 @@ function imitationReadings(text: string, expired: () => boolean, spend: CmdSpend
     const modes: Array<[boolean, boolean]> = /[()]/.test(v) ? [[false, true], [true, true], [false, false]] : [[false, true], [true, true]]
     for (const [loose, split] of modes) {
       if (expired()) return [{ deny: DENY_SLOW }]
+      const over = spend(Buffer.byteLength(v, 'utf8'), 'read')
+      if (over !== null) return [{ deny: over }]
       const commands = commandsOf(tokenize(v, loose, split))
       const real = !loose && (!split || modes.length === 2)
       const rooted = { unknown: false, seen: false }
