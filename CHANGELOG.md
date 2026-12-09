@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.27.1] - 2026-12-09
+
 ### Changed
 
 - **The terminal guard also reads `cmd` text with cmd's own rules** (ADR-050). Text that cmd
