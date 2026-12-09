@@ -613,6 +613,111 @@ rows('the body fed to ssh, su, script, wsl or a distro launcher with no command 
   ['b', 'safe', "ssh prod cat <<'EOF'\ngit push\nEOF", 'allow'],
 ])
 
+rows('PowerShell statements after && are also read as if && were a plain separator', [
+  ['p', 'lar', 'composer install && $out = php artisan test', 'deny'],
+  ['p', 'safe', 'git status && $x = psql app -c "DELETE FROM t"', 'deny'],
+  ['p', 'safe', 'npm ci && $o = npx prisma migrate reset --force', 'deny'],
+  ['p', 'bad', 'npm ci && $out = npm run x', 'deny', false],
+  ['p', 'bad', 'npm ci && return npm run x', 'deny', false],
+  ['p', 'bad', 'npm ci &&& $o = npm run x', 'deny', false],
+  ['p', 'L', 'composer install && $env:DB_DATABASE = "prod"; php artisan test', 'deny'],
+  ['p', 'L', 'composer install && Set-Item -Path env:DB_DATABASE -Value prod; php artisan test', 'deny'],
+  ['p', 'L', 'composer install && cd env:; php artisan test', 'deny'],
+  ['p', 'L', 'composer install && php artisan test', 'allow'],
+  ['p', 'safe', 'npm ci && & (Get-Command git) push', 'deny', false],
+  ['p', 'safe', "npm ci && & ('git') push", 'deny', false],
+  ['p', 'bad', 'npm ci && $out = npm run tidy', 'allow', false],
+  ['p', 'safe', 'npm ci && $env:CI = "1"; npm run build', 'allow'],
+  ['p', 'safe', 'npm ci && & (Get-Command node) --version', 'allow', false],
+])
+
+rows('a $(( that is not arithmetic keeps the reading main gives the substitutions inside it', [
+  ['b', 'safe', "echo $((echo '$(git push)') )", 'deny', false],
+  ['b', 'safe', "x=$((echo '$(git push)') )", 'deny', false],
+  ['b', 'safe', `echo "$((echo '$(git push)') )"`, 'deny', false],
+  ['b', 'safe', "cat <<EOF\n$((echo '$(git push)') )\nEOF", 'deny', false],
+  ['p', 'safe', "Write-Output $(('$(git push)'))", 'deny', false],
+  ['b', 'safe', 'echo $((1 + 2))', 'allow', false],
+])
+
+rows('a database tool also refuses ${…} forms that can expand to several words, and the first item of a comma list', [
+  ['b', 'plain', 'psql ${*}', 'deny'],
+  ['b', 'plain', 'psql ${*:2}', 'deny'],
+  ['b', 'plain', "psql ${X:--c 'DELETE FROM t'}", 'deny'],
+  ['b', 'plain', 'psql ${X:-a b}', 'deny'],
+  ['b', 'plain', 'psql ${X:-$(cat a)}', 'deny'],
+  ['b', 'plain', 'psql ${X:-$Y}', 'deny'],
+  ['p', 'plain', 'psql $x, app', 'deny'],
+  ['p', 'plain', 'npx prisma migrate a,$x', 'deny'],
+  ['p', 'plain', 'npx psql a,$x', 'deny'],
+  ['b', 'plain', 'psql -h ${PGHOST:-localhost}', 'allow'],
+  ['b', 'plain', 'psql ${a[0]}', 'allow'],
+  ['b', 'plain', 'psql ${X%/}', 'allow'],
+  ['b', 'plain', 'psql "${*}"', 'allow'],
+  ['p', 'plain', 'psql ${env:PGDATABASE}', 'allow'],
+  ['p', 'plain', 'psql "$x", app', 'allow'],
+])
+
+rows('ssh options after the host still leave the body as the remote script', [
+  ['b', 'safe', "ssh deploy@prod -i key.pem <<'EOF'\npsql app -c 'DELETE FROM users'\nEOF", 'deny'],
+  ['b', 'safe', "ssh prod -T <<'EOF'\npsql app -c 'DELETE FROM users'\nEOF", 'deny'],
+  ['b', 'safe', "ssh prod -P tag <<'EOF'\npsql app -c 'DELETE FROM users'\nEOF", 'deny'],
+  ['b', 'safe', "ssh prod -p 2222 -- <<'EOF'\npsql app -c 'DELETE FROM t'\nEOF", 'deny'],
+  ['b', 'safe', "ssh prod -o BatchMode=yes <<'EOF'\nls\nEOF", 'allow'],
+])
+
+rows('a script read from a here-document is read line by line, not searched for git as the input of each of its commands', [
+  ['b', 'safe', "ssh prod <<'EOF'\ncd /srv/app && git pull --ff-only\nEOF", 'allow', false],
+  ['b', 'safe', "ssh prod <<'EOF'\ncd /var/www/app\ngit pull --ff-only\nnpm ci\npm2 restart app\nEOF", 'allow', false],
+  ['b', 'safe', "bash <<'EOF'\ncd x; git pull --ff-only\nEOF", 'allow', false],
+  ['b', 'safe', "ssh prod <<'EOF'\neval 'pm2 restart app'\ngit pull --ff-only\nEOF", 'allow', false],
+  ['b', 'safe', "bash <<'EOF'\neval 'pm2 restart app'\ngit pull --ff-only\nEOF", 'allow', false],
+  ['b', 'safe', "su - deploy <<'EOF'\ncd ~/app && git pull --ff-only\nEOF", 'allow', false],
+  ['b', 'safe', "wsl <<'EOF'\ncd ~/app && git pull --ff-only\nEOF", 'allow', false],
+  ['b', 'safe', "ssh prod <<'EOF'\npsql app\nDELETE FROM users;\nEOF", 'deny'],
+  ['b', 'safe', "bash <<'EOF'\npsql app\nDELETE FROM users;\nEOF", 'deny'],
+  ['b', 'safe', "ssh prod <<'EOF'\ncd /srv/app && git push\nEOF", 'deny', false],
+])
+
+rows('sudo -i or -s, doas -s and a pipe into wsl, a distro launcher or script with no command run the shell that reads the body or the pipe', [
+  ['b', 'safe', "sudo -i <<'EOF'\ngit push\nEOF", 'deny', false],
+  ['b', 'safe', "sudo -s <<'EOF'\ngit push\nEOF", 'deny', false],
+  ['b', 'safe', "sudo -u deploy -i <<'EOF'\ngit push\nEOF", 'deny', false],
+  ['b', 'safe', "sudo -Hi <<'EOF'\ngit push\nEOF", 'deny', false],
+  ['b', 'safe', "sudo --login <<< 'git push'", 'deny', false],
+  ['b', 'safe', "doas -s <<'EOF'\ngit push\nEOF", 'deny', false],
+  ['b', 'safe', "ssh prod sudo -i <<'EOF'\ngit push\nEOF", 'deny', false],
+  ['b', 'safe', "echo 'git push' | sudo -i", 'deny', false],
+  ['b', 'safe', "echo 'git push' | wsl", 'deny', false],
+  ['b', 'safe', "echo 'git push' | ubuntu", 'deny', false],
+  ['b', 'safe', "echo 'git push' | script -q x.log", 'deny', false],
+  ['p', 'safe', "'git push' | wsl", 'deny', false],
+  ['b', 'safe', "sudo -i <<'EOF'\nls\nEOF", 'allow', false],
+  ['b', 'safe', 'sudo -i git status', 'allow', false],
+  ['b', 'safe', 'echo hi | sudo tee /etc/x', 'allow', false],
+  ['b', 'safe', 'echo hi | wsl -e cat', 'allow', false],
+  ['b', 'safe', "echo x | script -c 'wc -l' out.log", 'allow', false],
+])
+
+rows('BSD script runs the command after its file', [
+  ['b', 'safe', "script -q /dev/null psql app -c 'DELETE FROM t'", 'deny'],
+  ['b', 'bad', 'script -q /dev/null npm run x', 'deny', false],
+  ['b', 'safe', 'script -q /dev/null ls -la', 'allow'],
+  ['b', 'safe', "script -c 'ls' out.log", 'allow'],
+])
+
+rows('a word that only names ssh, su, script, wsl or a distro launcher is not read as one', [
+  ['b', 'safe', 'cat log | grep wsl', 'allow', false],
+  ['b', 'safe', 'cat log | grep ubuntu', 'allow', false],
+  ['b', 'safe', 'cat log | grep script', 'allow', false],
+  ['b', 'safe', "grep -c ubuntu <<'EOF'\ngit push\nEOF", 'allow', false],
+  ['b', 'safe', "grep su <<'EOF'\ngit push\nEOF", 'allow', false],
+  ['b', 'safe', "grep wsl <<'EOF'\ngit push\nEOF", 'allow', false],
+  ['b', 'safe', "grep script <<'EOF'\ngit push\nEOF", 'allow', false],
+  ['b', 'safe', "grep ssh host <<'EOF'\ngit push\nEOF", 'allow', false],
+  ['b', 'safe', "grep ubuntu -c 'git push' log.txt", 'allow', false],
+])
+
 rows('readings ADR-051 names that no other row pins', [
   ['b', 'bad', "find . -ok npm run x ';'", 'deny'],
   ['b', 'mono', "find . -name package.json -okdir npm run x ';'", 'deny'],
@@ -639,6 +744,8 @@ describe('a refusal by an older reading keeps its reason when a newer reading al
     ['b', 'safe', "ssh prod <<'EOF'\npsql app -c 'DELETE FROM t'\nEOF\ngit push", true, /^`git push` from the terminal is refused/],
     ['b', 'plain', 'psql "$@"; git push', true, /^`git push` from the terminal is refused/],
     ['b', 'plain', 'npx prisma migrate "$X"; git push', true, /^`git push` from the terminal is refused/],
+    ['p', 'bad', 'npm ci && $out = npm run x; git push', false, /^`git push` from the terminal is refused/],
+    ['b', 'safe', "sudo -i <<'EOF'\ngit commit -m x\nEOF\ngit push", true, /^`git push` from the terminal is refused/],
     ['b', 'plain', "\"$P\" -c 'x'", true, /the program name '\$P' comes from a variable/],
     ['b', 'plain', 'docker volume "$V" x', true, /the `docker` command or task '\$V' comes from a variable/],
   ] as const)('%s %s: %s', (d, f, command, database, reason) => {
