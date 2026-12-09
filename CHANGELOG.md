@@ -66,7 +66,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   judged with the environment the command gives it: a database variable the command sets
   (`DB_URL=… ./vendor/bin/phpunit`), a write the guard cannot read (`set -a`, `source`, `eval`,
   `dotenv`, …), php configuration options, another `--bootstrap`, the file `--env` or `APP_ENV`
-  loads and a configuration cache. These readings run after the existing ones and only add
+  loads and a configuration cache. An env file that starts with a UTF-8 byte order mark (common
+  for files saved on Windows) is now read from its first key, also by ADR-038's `.env.testing`
+  check. These readings run after the existing ones and only add
   refusals; a command refused before keeps its reason. New refusals beyond those forms include
   `alias ll='ls -la'`, `declare -p BASH_ALIASES`, `"$PY" script.py` with the database rules on, and
   a Laravel test run while `bootstrap/cache/config.php` exists or with `--env=testing` and no

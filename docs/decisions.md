@@ -3699,22 +3699,34 @@ unchanged and still run first.
    `$x`, `$x.k`, `$a[0]`, `${x}`, `[cast]$x`, scoped names and chains, with `=`, `+=`, `-=`, `*=`,
    `/=`, `%=` or `??=`, glued or spaced — and with a leading `return`, `throw` or `exit`, when the
    next word starts a command (a letter, `_` or a path character) and is not the first item of a
-   comma list. The pass starts from the folder of the text.
+   comma list. A quoted string there is a value (`$runner = 'phpunit'`); a call operator `&` after
+   an assignment, `return`, a hashtable key or `foreach (… in` runs the command that follows
+   (`$r = & $exe …`). The pass starts from the folder of the text and sees only the package-file
+   writes made before each command, not those made later on the line.
 3. Substitutions where they run: a substitution, and a here-document body with its substitutions,
    is also judged at its own command, in the folder current there, when that differs from the
    folder the text starts in (where it is still judged first). A here-document body is also tied
-   to its `<<` command.
+   to its `<<` command. When the folder there is unknown (after a `cd` the guard cannot follow),
+   the text keeps the start folder, so its package scripts are judged as decision 7 says.
 4. Input reaches the inner command: the pipe, the `<` file and here-document or here-string bodies
-   given to a command are handed, kind by kind, to every text it re-reads — shells, `ssh` (and its
+   given to a command are handed, kind by kind, to every text it re-reads, unless that text's
+   command has input of its own (its own pipe, `<` file or body wins) — shells, `ssh` (and its
    cmd and PowerShell readings), `wsl`, distro launchers, `su`, `script`, `eval`, `env -S`, `iex`,
    `pwsh`, `cmd`, package scripts, `git submodule foreach` and `git bisect run` — and bash
    substitutions inherit it. So `ssh prod psql app < cleanup.sql` is read as `psql` fed a file.
+   A pipe into a subshell also reaches every command inside it, judged in the folder the subshell
+   reaches (`cat dump.sql | (cd infra && npm run db)`), and the substitutions of a command a pipe
+   feeds read that pipe (`cat x | out=$(psql app)`); a `<` file does not reach the substitutions
+   of its own command, which bash expands before it opens the file.
    The memo keys of package scripts and cmd texts hold the input kinds.
 5. Programs and verbs from variables, with the database rules on: a command run from a word that
-   is one variable or substitution (plus only empty literals) is refused unless it asks for
-   `--version` or `--help` (ComSpec excepted, ADR-050); such a word is also a whole-word value in
+   is one variable or substitution (plus only empty literals), or a member or index of one in
+   PowerShell (`& $_.FullName`, `& $tools['psql']`, also as `Start-Process`'s program), is refused
+   unless it asks for `--version` or `--help` (ComSpec excepted, ADR-050); such a word is also a whole-word value in
    the git rule (`''"$G" push`); a database tool's or migration tool's command, task or
-   subcommand that comes from a variable — and a container tool's — is refused at any position the tool reads it; an
+   subcommand that comes from a variable — and a container tool's — is refused at any position the
+   tool reads it (a word that starts with a literal `-`, such as `--schema="$S"`, is an option, and
+   rake's `NAME=value` words are settings); an
    expression, array literal or splat among a database tool's arguments is refused
    (`psql @args`, `& psql @("-c", …)`).
 6. `wsl`: a leading distribution GUID (with or without braces) and `~` are skipped before the
@@ -3726,7 +3738,9 @@ unchanged and still run first.
    - program-word launchers (`setsid`, `flock`, `unbuffer`, `caffeinate`, `chronic`, `pkexec`,
      `runuser`, `firejail`, `faketime`, `nvm exec`, `mise exec`, `op run`, `direnv exec`,
      `aws-vault exec`), `watch`, `parallel`, `screen`, `tmux`, `pm2`, `nodemon --exec` and
-     `concurrently` run the program or text they are given, with the line's input; a text a
+     `concurrently` run the program or text they are given, with the line's input (the version
+     `nvm exec` takes and the user `runuser` takes are not the program, and neither is an option
+     value of a wrapper, quoted or not: `nice -n "$N" make`); a text a
      launcher gets from a variable is refused; `parallel` reading its commands from a file is
      refused, and from its input when the line pipes or redirects into it;
    - `npm-run-all`, `run-s`, `run-p` and `concurrently` name package scripts (`npm:x`), patterns
@@ -3738,8 +3752,12 @@ unchanged and still run first.
    - every argument of a program that is not on the print-or-search list of ADR-036 is read as a
      possible program: a package script, a script runner, a database command (with the database
      rules on; a word right after an option, mysql long options other than `--execute` and
-     `--init-command`, and the word `migrate` are skipped), and an argument holding spaces is read
-     the same way word by word; git's `-c` values that git runs are read as commands.
+     `--init-command`, and the word `migrate` are skipped, and `sqlite3` or `sqlite` reads SQL only
+     when a later word can be SQL: a quoted text, `-cmd`, `-init` or a variable), and an argument
+     holding spaces is read the same way word by word; the words of `sed`, `awk`, `findstr`, `sls`,
+     `ugrep` and `ast-grep` are patterns and are not read; each word's reading looks at the 64 words
+     after it (the program's own argument line is read whole); git's `-c` values that git runs are
+     read as commands.
 8. Definitions: refused wherever the guard reads text — a bash `alias` with `=` (also through
    `builtin`, `command`, quotes or a backslash), `BASH_ALIASES` anywhere except as the argument of
    a print-or-search program (`printf -v` counts as a write), zsh `aliases[…]=`, `hash -p`,
@@ -3754,34 +3772,43 @@ unchanged and still run first.
    `ProcessStartInfo`, `[powershell]::Create().AddScript|AddCommand`, `[scriptblock]::Create`,
    `$ExecutionContext.InvokeCommand`, `WScript.Shell` `Run|Exec`, `Shell.Application`
    `ShellExecute`, `Win32_Process` `Create` through `[wmiclass]`, `Invoke-WmiMethod` or
-   `Invoke-CimMethod` — is read when it is written in the command as literal text (a command line
+   `Invoke-CimMethod`, with `New-Object` taking any prefix of `-ComObject` and `-TypeName` — is
+   read when it is written in the command as literal text (a command line
    in bash, cmd and PowerShell; a script in PowerShell); one the guard cannot tie to literal text
    is refused. `wmic … call create X` reads `X`.
 9. The environment of a Laravel test run (with the database test rule on), after ADR-038's check
    allows it:
    - every write the line makes to `DB_CONNECTION`, `DB_DATABASE`, `DB_URL` or `DATABASE_URL` —
      a bash prefix or `export`/`declare`, `env`, `cross-env`, cmd's `set`, PowerShell `$env:X =`
-     and env-drive writes — overrides phpunit's forced values, since Laravel reads the process
+     and env-drive writes, also after `then`, `do`, `!`, `time`, `builtin` or `command` and through
+     `env` after another wrapper or `sudo` — overrides phpunit's forced values, since Laravel reads the process
      environment first; every combination of the written values must still pass ADR-038's
      disposable-database test, and a value the guard cannot read is refused;
    - refused: a write the guard cannot read (`set -a`, `set -o allexport`, `source`, `.`, `eval`,
      `iex`, `env -S`, a variable read from input or `printf -v` and exported, an exported name
-     built at run time, `dotenv`, `dotenvx`, `env-cmd`, `direnv exec`,
+     built at run time or quoted around a variable (`export "$K"=v`), an export fed by a
+     substitution (`export $(cat .env | xargs)`), `shopt -s allexport`, `dotenv`, `dotenvx`, `env-cmd`, `direnv exec`,
      `[Environment]::SetEnvironmentVariable`, an env-drive name the guard cannot read, a folder
      change into `env:`); `APP_CONFIG_CACHE`, `PHPRC` or `PHP_INI_SCAN_DIR` written; php `-c`,
      `-z`, `--php-ini`, `--zend-extension`, and `-d` or `--define` outside `memory_limit`,
      `max_execution_time`, `display_errors`, `error_reporting`, `zend.assertions`, `xdebug.*`,
-     `pcov.*` and `opcache.*` (php's long value options are now skipped when the guard looks for
-     the script, so `php --define … artisan test` is read as a Laravel run); `--bootstrap` other
+     `pcov.*` and `opcache.*` other than `opcache.preload`; the guard looks for the script under
+     two readings — ADR-038's, and one that skips the values of `--define`, `--php-ini` and
+     `--zend-extension` and takes `-n`, `-l`, `-m` and `-e` as switches — and each reading must
+     allow, so `php --define … artisan test` and `php -n artisan migrate:fresh` are
+     read as what they run; `--bootstrap` other
      than the one the configuration names or `vendor/autoload.php`; `--env` without a name the
      guard can read or naming a missing `.env.<name>` (Laravel then falls back to `.env`),
      otherwise that file's database keys count as writes; a configuration cache present
      (`bootstrap/cache/config.php`) or written by the line (`config:cache`, `optimize`);
    - the `APP_ENV` the line or the phpunit configuration sets adds `.env.<value>` to the files read
-     for `DB_URL`, `DATABASE_URL` and `APP_CONFIG_CACHE`; a value the guard cannot read is refused.
+     for `DB_URL`, `DATABASE_URL` and `APP_CONFIG_CACHE`; a value the guard cannot read is refused;
+   - an env file's leading UTF-8 byte order mark is dropped before its keys are read (it hid the
+     first key, also from ADR-038's `.env.testing` check).
 10. Git aliases: after the lookup in the folder the command starts in, an alias is also looked up
     in the folder the command has reached when that folder is known and differs; a failure or a
-    spent budget there refuses, as in ADR-028.
+    spent budget there refuses, as in ADR-028, unless that folder does not exist yet (the command
+    creates it, as `git clone … r && cd r && git st` does).
 
 **Direction**: stricter. No command refused by 2.27.0 or by ADR-050 passes. New refusals beyond the
 habit forms above, measured and accepted: `alias ll='ls -la'` and every other alias definition;
@@ -3810,13 +3837,26 @@ as ADR-038's application commands); a package script run in a folder outside the
 a variable names; a command `concurrently` gets from a variable; `mise -C`; a `find` that rewrites
 a package file and runs a script in the same `find`; a dynamic `wmic` verb; an env-drive write
 whose whole path is built at run time (`Set-Item $p …`); an environment set by another process;
-an alias after a `cd` the guard cannot follow is looked up only in the start folder. The
+an alias after a `cd` the guard cannot follow is looked up only in the start folder; a command
+written inside another language's string (`awk 'BEGIN { system("psql …") }'`); `iex` of a text
+built from a variable; a substitution joined to literals in a program word (`''"$(echo psql)"`,
+`p"$(echo sql)"`; a variable joined to empty literals is read, `''"$1"` included); a database
+command whose statement follows
+an option word from a variable (`psql "$F" '…'`); php switches grouped with a value option
+(`-qd …`); `ProcessStartInfo` built with `-Property`, `AddCommand` or `AddArgument` not chained to
+`Create()`, `Get-CimClass | Invoke-CimMethod` and `Invoke-WmiMethod -ArgumentList`; colon-bound or
+renamed env-drive paths (`-Path:env:…`, `Rename-Item env:…`), multiple assignment and
+`$function:npm = $s`; `#` after `--%` and a `%…%` that is not a name; a package listing that stops
+at its depth limit is taken as complete; a launcher outside the list of decision 7 does not hand
+the line's input on, and neither does a pipe into a `{ …; }` group; text after a PowerShell launcher type is scanned in time that grows with the
+square of a quoted string's length, so a long one fails closed at the time budget. The
 refusals of decision 5 stay off with the database rules off.
 
 **Consequences**: `tests/unit/terminal-guard-powershell-prefix.test.ts`,
 `-substitution-position.test.ts`, `-input-inner.test.ts`, `-dynamic-program.test.ts`,
 `-wsl-grammar.test.ts`, `-launchers.test.ts`, `-definitions.test.ts`, `-alias-folder.test.ts` (with
-one real-git case) and `tests/unit/database-laravel-env.test.ts`, a named mutation per rule; the
+one real-git case), `-review-rows.test.ts` (the fixes of the first review, each block failing on
+the code before it) and `tests/unit/database-laravel-env.test.ts`, a named mutation per rule; the
 habit rows, each block's rows and the loosening sweep live outside the repository. The guard is a
 hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
 
