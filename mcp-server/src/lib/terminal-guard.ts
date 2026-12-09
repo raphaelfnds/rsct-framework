@@ -4094,7 +4094,11 @@ function inputKey(ctx: Ctx): string {
 
 function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {
   const seen = new Set<string>()
-  for (const r of cmdReadings(text, source, () => ctx.now() > ctx.workDeadline)) {
+  const spend = (bytes: number): string | null => {
+    ctx.pkg.bytes += bytes
+    return ctx.pkg.bytes > MAX_COMMAND_BYTES ? `the commands a cmd \`for\` line fills in here are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it` : null
+  }
+  for (const r of cmdReadings(text, source, () => ctx.now() > ctx.workDeadline, spend)) {
     if ('deny' in r) return deny(r.deny)
     if (seen.has(r.bash)) continue
     seen.add(r.bash)

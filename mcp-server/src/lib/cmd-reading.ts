@@ -2,6 +2,7 @@ import { MAX_BUILTIN_WORDS, PUSHD_UNKNOWN, STRICT_PREFIX, hostFolder, quoteVaria
 
 export type CmdReading = { bash: string } | { deny: string }
 export type CmdSource = 'switch' | 'stdin' | 'script' | 'uncertain'
+export type CmdSpend = (bytes: number) => string | null
 
 export interface CmdCommandText {
   afterSwitch: string[] | null
@@ -82,22 +83,23 @@ export function cmdLines(words: string[]): string[] {
   return plain === quoted ? [plain] : [plain, quoted]
 }
 
-export function cmdReadings(text: string, source: CmdSource, expired: () => boolean = () => false): CmdReading[] {
-  const out = readingsOf(text, source, expired)
+export function cmdReadings(text: string, source: CmdSource, expired: () => boolean = () => false, spend: CmdSpend = () => null): CmdReading[] {
+  const out = readingsOf(text, source, expired, spend)
   if (!text.includes('\r') || out.some((r) => 'deny' in r)) return out
-  return [...out, ...readingsOf(text.replace(/\r/g, ''), source, expired)]
+  return [...out, ...readingsOf(text.replace(/\r/g, ''), source, expired, spend)]
 }
 
-function readingsOf(text: string, source: CmdSource, expired: () => boolean): CmdReading[] {
+function readingsOf(text: string, source: CmdSource, expired: () => boolean, spend: CmdSpend): CmdReading[] {
   if (source === 'switch') return strictReadings(text, 'switch')
   if (source === 'stdin') return strictReadings(text, 'none')
   if (source === 'script') return strictReadings(text, 'both')
-  return imitationReadings(text, expired)
+  return imitationReadings(text, expired, spend)
 }
 
-function imitationReadings(text: string, expired: () => boolean): CmdReading[] {
-  const variants = textVariants(text)
+function imitationReadings(text: string, expired: () => boolean, spend: CmdSpend): CmdReading[] {
+  const variants = textVariants(text, spend)
   if (variants === null) return [{ deny: DENY_MANY }]
+  if ('deny' in variants) return [variants]
   const out: CmdReading[] = []
   const seen = new Set<string>()
   for (const v of variants) {
@@ -120,14 +122,14 @@ function imitationReadings(text: string, expired: () => boolean): CmdReading[] {
   return out
 }
 
-function textVariants(text: string): string[] | null {
+function textVariants(text: string, spend: CmdSpend): string[] | { deny: string } | null {
   let set = new Set(quoteVariants(text, 'both'))
-  const steps: Array<(t: string) => string[] | null> = [forVariants, caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]]
+  const steps: Array<(t: string) => string[] | { deny: string } | null> = [(t) => forVariants(t, spend), caretVariants, percentVariants, (t) => [t, t.replace(BANG_SPAN, UNREADABLE)]]
   for (const step of steps) {
     const next = new Set<string>()
     for (const t of set) {
       const xs = step(t)
-      if (xs === null) return null
+      if (xs === null || !Array.isArray(xs)) return xs
       for (const x of xs) next.add(x)
     }
     if (next.size > MAX_VARIANTS) return null
@@ -167,7 +169,7 @@ function forHeaders(text: string): Array<{ end: number; name: string; set: strin
   return out
 }
 
-function forVariants(text: string): string[] | null {
+function forVariants(text: string, spend: CmdSpend): string[] | { deny: string } | null {
   const found = forHeaders(text)
   if (found.length > MAX_FOR_HEADERS) return null
   const headers = found.map((h) => {
@@ -176,18 +178,38 @@ function forVariants(text: string): string[] | null {
     return { end: h.end, ref: new RegExp(`%%?(?:~[a-zA-Z]*(?:\\$[^:%\\s]*:)?)?${letter}`, 'g'), items: forItems(h.set).slice(0, MAX_FOR_ITEMS) }
   })
   if (headers.length === 0) return [text]
-  const apply = (pick: (n: number) => string): string => {
-    let t = text
-    for (let n = headers.length - 1; n >= 0; n--) {
-      const h = headers[n]!
-      t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, () => pick(n))
-    }
-    return t
+  const textBytes = Buffer.byteLength(text, 'utf8')
+  const sizes = new Map<string, number>()
+  const bytesOf = (s: string): number => {
+    let b = sizes.get(s)
+    if (b === undefined) sizes.set(s, (b = Buffer.byteLength(s, 'utf8')))
+    return b
   }
-  const out = [text, apply(() => UNREADABLE)]
+  const state: { over: string | null } = { over: null }
+  const apply = (pick: (n: number) => string): string | null => {
+    state.over = spend(textBytes)
+    let t = text
+    for (let n = headers.length - 1; n >= 0 && state.over === null; n--) {
+      const h = headers[n]!
+      t = t.slice(0, h.end) + t.slice(h.end).replace(h.ref, (m) => {
+        if (state.over !== null) return m
+        const s = pick(n)
+        state.over = spend(bytesOf(s) - Buffer.byteLength(m, 'utf8'))
+        return s
+      })
+    }
+    return state.over === null ? t : null
+  }
+  const out = [text]
+  const picks: Array<(n: number) => string> = [() => UNREADABLE]
   headers.forEach((h, n) => {
-    for (const item of h.items) out.push(apply((k) => (k === n ? item : UNREADABLE)))
+    for (const item of h.items) picks.push((k) => (k === n ? item : UNREADABLE))
   })
+  for (const pick of picks) {
+    const t = apply(pick)
+    if (t === null) return { deny: state.over! }
+    out.push(t)
+  }
   return out
 }
 
