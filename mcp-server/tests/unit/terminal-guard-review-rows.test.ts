@@ -918,6 +918,17 @@ describe('input built to be slow in the new readings is judged in bounded time',
     expect(r.ms).toBeLessThan(BOUND_MS)
   })
 
+  it('parallel filling a template of eight thousand {} with six inputs of 8 KB is refused by size in bounded time', () => {
+    const inputs = Array.from({ length: 6 }, (_, i) => `${String(i).padStart(4, '0')}${'v'.repeat(7996)}`).join(' ')
+    const start = performance.now()
+    const v = judge('b', 'safe', `parallel 'foo npx x; echo ${'{}'.repeat(8000)}' ::: ${inputs}`)
+    expect(v.verdict).toBe('deny')
+    expect(v.verdict === 'deny' ? v.reason : '').toMatch(/parallel.*too long to judge/)
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+    expect(judge('b', 'safe', "parallel 'foo npx x; echo {}' ::: a b").verdict).toBe('allow')
+    expect(judge('b', 'bad', "parallel 'npm run {}' ::: x").verdict).toBe('deny')
+  })
+
   it('a $(( that is not arithmetic, nested twelve thousand deep, is refused with the nesting reason', () => {
     const start = performance.now()
     const v = judge('b', 'safe', '$((x)'.repeat(12000), false)
