@@ -2153,7 +2153,8 @@ var GIT_BUILTINS = new Set(
 var POSIX_SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "yash", "posh"]);
 var POWERSHELLS = /* @__PURE__ */ new Set(["powershell", "pwsh", "powershell_ise"]);
 var DISTRO_LAUNCHERS = /^(ubuntu[\d.]*|debian|kali|kali-linux|opensuse[\w.-]*|sles[\w.-]*|fedora[\w.-]*|alpine|oraclelinux[\w.-]*|almalinux[\w.-]*)$/;
-var WSL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id", "--parent-console"]);
+var WSL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id"]);
+var WSL_LATER_VALUE_OPTIONS = /* @__PURE__ */ new Set([...WSL_VALUE_OPTIONS, "--parent-console"]);
 var WSL_GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
 var SSH_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B"]);
 var NODE_CODE_FLAG = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s };
@@ -2410,17 +2411,28 @@ function arithmeticReading(text, at, end, dialect) {
 }
 function substitutionsIn(text, dialect) {
   const found = [];
+  const open = [];
   let i = 0;
   while (i < text.length) {
+    while (open.length > 0 && open[open.length - 1] <= i) open.pop();
     const c = text[i];
     if (c === "\\") {
       i += 2;
       continue;
     }
+    if (c === "$" && text[i + 1] === "(" && text[i + 2] === "(" && open.length >= MAX_DEPTH) {
+      i++;
+      continue;
+    }
     if (c === "$" && text[i + 1] === "(" && !isArithmetic(text, i, dialect)) {
       const { inner, end } = readBalanced(text, i + 2, "(", ")");
-      found.push(inner, ...arithmeticReading(text, i, end, dialect));
-      i = end;
+      found.push(inner);
+      if (text[i + 2] !== "(") {
+        i = end;
+        continue;
+      }
+      open.push(end);
+      i++;
       continue;
     }
     if (dialect === "bash" && c === "`") {
@@ -4730,7 +4742,7 @@ function everyWordVerdict(words, main, ctx) {
     if (isDeny(reader)) return reader;
     const call = managerCall(name, after);
     if (call !== null) {
-      const v = judgeManager(call, ctx, false);
+      const v = wordManagerVerdict(call, ctx);
       if (isDeny(v)) return v;
     }
     if (ctx.database && !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name) && !(DB_CLIENTS.get(name)?.mode === "sqlite" && !after.some(mayBeSqliteInput))) {
@@ -4743,6 +4755,14 @@ function everyWordVerdict(words, main, ctx) {
     }
   }
   return ALLOW;
+}
+function wordManagerVerdict(call, ctx) {
+  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, ctx.units.map((u) => [u.text, u.dialect, u.chain === true]), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
+  const known = ctx.pkg.memo.get(key);
+  if (known !== void 0 && known !== null) return known;
+  const v = judgeManager(call, ctx, false);
+  ctx.pkg.memo.set(key, v);
+  return v;
 }
 function argumentLineVerdict(text, ctx) {
   for (const c of splitCommands(lex(text, "bash").tokens)) {
@@ -4760,7 +4780,7 @@ function argumentLineVerdict(text, ctx) {
       if (isDeny(reader)) return reader;
       const call = managerCall(name, after);
       if (call !== null) {
-        const v = judgeManager(call, ctx, false);
+        const v = wordManagerVerdict(call, ctx);
         if (isDeny(v)) return v;
       }
       if (ctx.database && (k === main || !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name))) {
@@ -5252,11 +5272,13 @@ function judgeScriptName(manager, path, json, name, ctx) {
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames("init or clone", ctx.units) : ALLOW;
   if (texts.length === 0) return ALLOW;
   ctx.pkg.memo.set(running, null);
+  ctx.pkg.running.push(running);
   const lateBefore = ctx.late.verdict;
   const v = judgeScriptTexts(texts, dirname(path), ctx);
   const late = ctx.late.verdict;
   if (lateBefore === null && late !== null && isDeny(late)) ctx.late.verdict = deny2(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${late.reason}`);
   ctx.pkg.memo.delete(running);
+  ctx.pkg.running.pop();
   const verdict = isDeny(v) ? deny2(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${v.reason}`) : ALLOW;
   ctx.pkg.memo.set(key, verdict);
   return verdict;
@@ -5936,15 +5958,15 @@ function scriptBodies(bodies, judge, ctx) {
 }
 function judgeWslRunner(args, ctx, bodies) {
   const today = wslReading(args, ctx, false, bodies);
-  if (isDeny(today) || !args.some((a) => a === "~" || WSL_GUID.test(a))) return today;
+  if (isDeny(today) || !args.some((a) => a === "~" || WSL_GUID.test(a) || a === "--parent-console")) return today;
   return wslReading(args, ctx, true, bodies);
 }
-function wslReading(args, ctx, homeAndGuid, bodies) {
+function wslReading(args, ctx, later, bodies) {
   let j = 0;
   let cwdChanged = false;
   while (j < args.length) {
     const a = args[j];
-    if (homeAndGuid && (a === "~" || WSL_GUID.test(a))) {
+    if (later && (a === "~" || WSL_GUID.test(a))) {
       if (a === "~") cwdChanged = true;
       j++;
       continue;
@@ -5952,7 +5974,7 @@ function wslReading(args, ctx, homeAndGuid, bodies) {
     const inner2 = cwdChanged ? remoteCtx(ctx) : ctx;
     if (a === "-e" || a === "--exec") return judgeText(joinWords(args.slice(j + 1)), "bash", inner2);
     if (a === "--") return judgeText(args.slice(j + 1).join(" "), "bash", inner2);
-    if (WSL_VALUE_OPTIONS.has(a)) {
+    if ((later ? WSL_LATER_VALUE_OPTIONS : WSL_VALUE_OPTIONS).has(a)) {
       if (a === "--cd") cwdChanged = true;
       j += 2;
       continue;
@@ -6061,14 +6083,21 @@ function judgeCommand(text, options = {}) {
       list: options.listPackages ?? defaultPackageLister,
       memo: /* @__PURE__ */ new Map(),
       lists: /* @__PURE__ */ new Map(),
-      bytes: Buffer.byteLength(text, "utf8")
+      bytes: Buffer.byteLength(text, "utf8"),
+      running: []
     },
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
     units: [],
     late: { verdict: null }
   };
-  const v = judgeText(text, options.dialect ?? "bash", ctx);
+  let v;
+  try {
+    v = judgeText(text, options.dialect ?? "bash", ctx);
+  } catch (err) {
+    if (err instanceof RangeError && /call stack/i.test(err.message)) return deny2("the command nests shells, substitutions or parentheses too deeply to be read; write it out plainly");
+    throw err;
+  }
   return isDeny(v) ? v : ctx.late.verdict ?? ALLOW;
 }
 function denySlow() {

@@ -4991,6 +4991,8 @@ new Set(
 );
 var POSIX_SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "yash", "posh"]);
 var POWERSHELLS = /* @__PURE__ */ new Set(["powershell", "pwsh", "powershell_ise"]);
+var WSL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id"]);
+/* @__PURE__ */ new Set([...WSL_VALUE_OPTIONS, "--parent-console"]);
 var NODE_CODE_FLAG = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s };
 var PYTHON_CODE_FLAG = {
   separate: /^-[bBdEhiIOPqsSuvVxR]*c$/,
