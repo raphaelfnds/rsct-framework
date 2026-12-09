@@ -3682,14 +3682,15 @@ unchanged and still run first.
   is fixed; a form that only an intent to evade would produce becomes a named limit, fixed when it
   is cheap. This ADR fixes the habit forms found so far and the cheap definitions; the rest of the
   same causes is left to later releases.
-- MEASURED 2026-12-08, and again 2026-12-09 after three review rounds, on Linux, the compiled guard
+- MEASURED 2026-12-08, and again 2026-12-09 after four review rounds, on Linux, the compiled guard
   (the guard only decides; nothing runs): every row that 2.27.0 or the ADR-050 guard refuses is
-  still refused, over 4,502 distinct rows (review rows, refuter rows, the habit rows, each block's
+  still refused, over 4,526 distinct rows (review rows, refuter rows, the habit rows, each block's
   own rows and controls, and the reviewers' generated sweeps) and 450,000 generated commands; of
   the 3,875 package scripts of the corpus, none is newly refused beyond ADR-050's; the 202 bash
   blocks of `prompts/*.md` (with the database rules on and off) and 266 Windows one-liners are
-  judged as before. On the 64 KiB nested-`cmd` limit case the guard takes about 170 ms, against
-  about 115 ms for the ADR-050 guard and 25 ms for 2.27.0.
+  judged as before. On the 64 KiB nested-`cmd` limit case, measured in one run on a loaded
+  machine, the guard takes about 200 ms, against about 150 ms for the ADR-050 guard and 33 ms for
+  2.27.0.
 
 **Decision**:
 1. Added, never replaced. Each reading below runs after the readings of 2.27.0 and ADR-050. A
@@ -3711,7 +3712,8 @@ unchanged and still run first.
    the text keeps the start folder, so its package scripts are judged as decision 7 says. A bash
    `$((` opens arithmetic only when the inner parenthesis closes right before the outer one;
    otherwise (`out=$((cd x && git push) 2>&1)`) it is a substitution that holds a subshell. In
-   PowerShell, which has no `$((` arithmetic, it is always a subexpression (`$((git push))`).
+   PowerShell, which has no `$((` arithmetic, it is always a subexpression (`$((git push))`). The
+   substitutions written inside such a `$((` are also read as 2.27.0 read them, quotes or not.
 4. Input reaches the inner command: the pipe, the `<` file and here-document or here-string bodies
    given to a command are handed, kind by kind, to every text it re-reads, unless that text's
    command has input of its own (its own pipe, `<` file or body wins) — shells, `ssh` (and its
@@ -3723,11 +3725,18 @@ unchanged and still run first.
    `(cd infra && psql app) < cleanup.sql`), and every command in the substitutions of a command a
    pipe feeds reads that pipe (`cat x | out=$(cd infra && psql app)`); a `<` file does not reach
    the substitutions of its own command, which bash expands before it opens the file.
-   When `ssh`, `su`, `script`, `wsl` or a distro launcher is given no command, the shell it opens
-   takes a here-document or here-string body as its script, so the body is read as commands
+   When `ssh` (also with options after the host, `-P` included), `su`, `script`, `wsl`, a distro
+   launcher, `sudo -i`, `-s`, `--login` or `--shell`, or `doas -s` is given no command, the shell it
+   opens takes a here-document or here-string body as its script, so the body is read as commands
    (`ssh prod <<'EOF' … EOF`), remotely for `ssh` and in an unknown folder after `wsl ~` or
-   `--cd`; a `<` file there is not read, as for a local `bash < deploy.sh`. A distro launcher's
-   `-c` text is read like the text after `run`.
+   `--cd`, and a pipe into `wsl`, a distro launcher, `script`, `sudo -i` or `doas -s` is refused like
+   a pipe into `su`; a `<` file there is not read, as for a local `bash < deploy.sh`. A distro
+   launcher's `-c` text is read like the text after `run`, and BSD `script [options] file command`
+   reads the command. Only the word that runs is read this way, not one that only names the
+   program (`grep wsl <<'EOF' … EOF`). The lines of a script read from a here-document, also by a
+   local `bash`, are read as its commands and keep it as their input for database statements, but
+   the script is not searched again for git commands as the input of each of them
+   (`ssh prod <<'EOF'\ncd /srv/app && git pull --ff-only\nEOF` passes).
    The memo keys of package scripts and cmd texts hold the input kinds.
 5. Programs and verbs from variables, with the database rules on: a command run from a word that
    is one variable or substitution (plus only empty literals), or a member or index of one in
@@ -3735,7 +3744,9 @@ unchanged and still run first.
    unless it asks for `--version` or `--help` (ComSpec excepted, ADR-050); such a word is also a whole-word value in
    the git rule (`''"$G" push`). PowerShell's `&&` chains two statements: its second `&` is not a
    call operator for this rule (`npm ci && $env:CI = "1"`), while a `&` written after it is
-   (`npm ci && & $exe`, `npm ci &&& $exe`). A database tool's or migration tool's command, task or
+   (`npm ci && & $exe`, `npm ci &&& $exe`); every reading of this ADR also runs on the text read
+   with `&&` as a plain separator, so an assignment, an environment write or a call after `&&` is
+   read (`npm ci && $out = npm run x`, `npm ci && & (Get-Command git) push`). A database tool's or migration tool's command, task or
    subcommand that comes from a variable — and a container tool's — is refused at any position the
    tool reads it (a word that starts with a literal `-`, such as `--schema="$S"`, is an option, and
    rake's `NAME=value` words are settings); a migration tool reads its next word only while the
@@ -3743,12 +3754,15 @@ unchanged and still run first.
    `supabase db "$X"` and `wrangler d1 "$X"` are refused and `knex migrate:make "$NAME"`,
    `goose postgres "$DSN" status` and `wrangler d1 execute "$DB" …` are not. An argument written
    to expand to several words among a database tool's arguments is refused: in bash `"$@"`, `$*`,
-   `"${a[@]}"`, `"${!a[@]}"`, an unquoted `${a[@]}` or `${a[*]}`, and an unquoted word made only
-   of a substitution or of several variables (`psql $(cat args.txt)`, `psql $X$Y`); in PowerShell
-   a splat, an array literal, a comma list, an expression or a subexpression (`psql @args`,
-   `& psql @("-c", …)`, `psql $a,$b`, `psql (Get-Content args.txt)`). A plain variable, quoted or
-   not, stays an argument as in 2.27.0 (`psql $ARGS`, `psql "$X" app`, `psql $env:PGDATABASE`,
-   `psql -d $db.Name`).
+   `${*}`, `"${a[@]}"`, `"${!a[@]}"`, an unquoted `${a[@]}` or `${a[*]}`, an unquoted `${…}` whose
+   text holds a space, a quote, a `$` or a backtick (`psql ${X:--c 'DELETE FROM t'}`), and an
+   unquoted word made only of a substitution or of several variables (`psql $(cat args.txt)`,
+   `psql $X$Y`); in PowerShell a splat, an array literal, a comma list (its first item included),
+   an expression or a subexpression (`psql @args`, `& psql @("-c", …)`, `psql $a, app`,
+   `psql (Get-Content args.txt)`), also through `npx`; one that wraps a single variable
+   (`@($x)`, `($x)`) is read as that variable. A plain variable, quoted or not, stays an argument
+   as in 2.27.0 (`psql $ARGS`, `psql "$X" app`, `psql -h ${PGHOST:-localhost}`,
+   `psql $env:PGDATABASE`, `psql -d $db.Name`).
 6. `wsl`: a leading distribution GUID (with or without braces) and `~` are skipped before the
    command; `-d`, `--distribution`, `--distribution-id`, `-u`, `--user`, `--cd`, `--shell-type` and
    `--parent-console` take a value; `--system` is a flag; the command starts at `-e`, `--exec`,
@@ -3842,7 +3856,10 @@ habit forms above, measured and accepted: `alias ll='ls -la'` and every other al
 variable (`"$PY" script.py`) and `echo 'SELECT 1' | ssh prod psql app` (as the local form already
 was); a word that alone runs a refused package script or Laravel test, as the argument of a
 program the guard does not know (`with-env yarn`, `foo vendor/bin/phpunit`), in a project whose
-install hook or test run is refused; a `git -c` value that names a refused command; a
+install hook or test run is refused; a `git -c` value that names a refused command; a script fed
+to `ssh`, `su`, `wsl`, `sudo -i` and the like that runs a refused command
+(`ssh prod <<'EOF' … git push … EOF`), a pipe into `wsl` with no command, and BSD
+`script -q /dev/null psql …`; a `script` nested in `script` beyond the nesting limit; a
 Laravel test run after `source`, `eval` or `set -a` in the same command, with `--env=testing` when
 `.env.testing` does not exist, and while a configuration cache exists, also after
 `php artisan config:clear` in the same command (the guard reads the files before anything runs).
@@ -3889,7 +3906,9 @@ the line's input on, and a pipe into a `{ …; }` group or a compound command (`
 while a `<` file or a here-document after one reaches none (`{ psql app; } < wipe.sql`); a plain
 variable among a database tool's arguments that holds an option and its statement
 (`psql $ARGS` with `ARGS='-c …'`), and a PowerShell array kept in a variable
-(`$a = '-c', '…'; psql $a`); a migration tool's verb from a variable after words that cannot begin
+(`$a = '-c', '…'; psql $a`), PowerShell's `$args` and `$input` included; a program inside a script
+read from a here-document that reads the rest of that script as its own code
+(`ssh prod <<'EOF'\npython3\n…\nEOF`), which is not searched for git commands; a migration tool's verb from a variable after words that cannot begin
 one of its refused verbs (`goose postgres "$DSN" "$CMD"`); a package script run by a package
 manager pointed at a folder from a variable (`npm --prefix "$d" run x`, `pnpm -C "$d" run x`,
 `yarn --cwd "$d" run x`);

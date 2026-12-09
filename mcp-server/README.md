@@ -1373,9 +1373,11 @@ assignment (`$out = npm run x`, `$r += …`) or after `return`, `throw` or
 `exit`; a substitution at its own command, in the folder current there; the
 input of a command — a pipe, a `<` file, a here-document — handed to the texts
 it re-reads and to the commands inside a subshell, so `ssh prod psql app < x.sql`
-is read as `psql` fed a file, and the here-document body given to `ssh`, `su`,
-`script`, `wsl` or a distro launcher with no command is read as the script of
-the shell it opens; the programs that launchers, watchers and script
+is read as `psql` fed a file, and the here-document or here-string body given
+to `ssh`, `su`, `script`, `wsl`, a distro launcher, `sudo -i` or `doas -s` with
+no command is read as the script of the shell it opens (a pipe into them is
+refused); PowerShell statements after `&&`; the programs that launchers,
+watchers and script
 runners start (`setsid`, `flock`, `nvm exec`, `op run --`, `direnv exec`,
 `watch`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
 `find -exec|-execdir|-ok|-okdir`) and every argument word of a program outside

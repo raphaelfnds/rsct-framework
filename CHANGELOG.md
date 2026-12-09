@@ -53,8 +53,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or `exit`; a substitution at its own command, in the folder current there
   (`cd ../app && out=$(npm run x)`); the input of a command handed to the texts it re-reads
   (`ssh prod psql app < cleanup.sql`), also into a subshell (`(cd infra && psql app) < x.sql`);
-  the here-document body given to `ssh`, `su`, `script`, `wsl` or a distro launcher with no command
-  (`ssh prod <<'EOF' … EOF`), which the shell it opens runs as its script;
+  the here-document or here-string body given to `ssh`, `su`, `script`, `wsl`, a distro launcher,
+  `sudo -i` or `doas -s` with no command (`ssh prod <<'EOF' … EOF`), which the shell it opens runs
+  as its script, a pipe into them, a distro launcher's `-c` text and BSD `script … file command`;
+  PowerShell statements after `&&` (`npm ci && $out = npm run x`);
   the programs launchers, watchers and script runners start (`watch`, `setsid`, `flock`,
   `nvm exec`, `op run --`, `direnv exec`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
   `find -exec|-execdir`) and every argument word read as a possible package script or database
