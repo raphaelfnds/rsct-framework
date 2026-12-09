@@ -4,6 +4,7 @@ import { readFileSync, statSync, readdirSync, existsSync } from 'fs';
 import { homedir } from 'os';
 import { resolve, join, dirname, basename, isAbsolute } from 'path';
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 
 createRequire(import.meta.url);
 var MAX_PACKAGE_BYTES = 1024 * 1024;
@@ -4831,8 +4832,11 @@ function internedId(pkg, of, full, content) {
   }
   return id;
 }
+function textKey(text) {
+  return text.length < 4096 ? `t${text}` : `h${text.length}:${createHash("sha256").update(text).digest("base64")}`;
+}
 function unitId(unit, full, pkg) {
-  return internedId(pkg, unit, full, () => `${full ? `u${unit.dialect}${unit.chain === true ? "c" : ""}` : "s"}${unit.arithmetic === true ? "a" : ""}${unit.text}`);
+  return internedId(pkg, unit, full, () => `${full ? `u${unit.dialect}${unit.chain === true ? "c" : ""}` : "s"}${unit.arithmetic === true ? "a" : ""}${textKey(unit.text)}`);
 }
 function unitsId(units, full, pkg) {
   return internedId(pkg, units, full, () => `${full ? "L" : "S"}${units.map((u) => unitId(u, full, pkg)).join(",")}`);
@@ -4941,7 +4945,8 @@ function launcherVerdict(name, args, dialect, ctx) {
   let launch;
   if (name === "watch") launch = watchLaunch(args);
   else if (name === "parallel") {
-    const p = parallelLaunch(args);
+    const p = parallelLaunch(args, ctx.pkg);
+    if (p === "large") return deny2(`the commands \`parallel\` builds here are over ${MAX_COMMAND_BYTES / 1024} KiB together with the command, too long to judge in time; the developer runs it`);
     if (p === "file") return deny2("`parallel` here runs commands it reads from a file; the guard cannot read them, so the command was refused \u2014 write the commands out");
     if (p === "reads") {
       if (ctx.input?.pipe === true || ctx.input?.file === true) return denyReader("parallel");
@@ -5035,7 +5040,7 @@ function watchLaunch(args) {
   if (k >= args.length) return { at: [], texts: [] };
   return { at: [k], texts: [{ value: args.slice(k).map((w) => w.value).join(" "), expansion: false }] };
 }
-function parallelLaunch(args) {
+function parallelLaunch(args, pkg) {
   let k = 0;
   let argFile = false;
   for (; k < args.length; k++) {
@@ -5072,8 +5077,13 @@ function parallelLaunch(args) {
     return { at: [], texts: sources };
   }
   const texts = [{ value: command, expansion: false }];
+  const commandBytes = Buffer.byteLength(command, "utf8");
+  const holes = command.split("{}").length - 1;
   for (const s of sources) {
-    const filled = command.includes("{}") ? command.split("{}").join(s.value) : `${command} ${s.value}`;
+    const valueBytes = Buffer.byteLength(s.value, "utf8");
+    pkg.bytes += holes > 0 ? commandBytes + holes * (valueBytes - 2) : commandBytes + 1 + valueBytes;
+    if (pkg.bytes > MAX_COMMAND_BYTES) return "large";
+    const filled = holes > 0 ? command.split("{}").join(s.value) : `${command} ${s.value}`;
     texts.push({ value: filled, expansion: false });
   }
   return { at: [], texts };
