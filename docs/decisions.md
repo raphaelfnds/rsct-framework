@@ -3883,6 +3883,12 @@ to `ssh`, `su`, `wsl`, `sudo -i` and the like that runs a refused command
 Laravel test run after `source`, `eval` or `set -a` in the same command, with `--env=testing` when
 `.env.testing` does not exist, and while a configuration cache exists, also after
 `php artisan config:clear` in the same command (the guard reads the files before anything runs).
+Also refused, and left for a later release: a package script, or the text of `npx -c` or
+`npm exec -c`, that runs a package script and then writes a package file
+(`npm run b && npm pkg set version=2`, `npm run b && echo x > package.json`), because the write one
+reading of that text records reaches the next reading of the same text (ADR-050's cmd reading
+included); typed directly, the same text passes, as in 2.27.0. None of the 3,875 scripts of the
+corpus has this shape.
 
 **Alternatives considered**:
 - A second full pass for the new readings — it doubled the time of the nested-`cmd` limit cases.

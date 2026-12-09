@@ -83,7 +83,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   beyond those forms include
   `alias ll='ls -la'`, `declare -p BASH_ALIASES`, `"$PY" script.py` with the database rules on, and
   a Laravel test run while `bootstrap/cache/config.php` exists or with `--env=testing` and no
-  `.env.testing`. A command nested so deeply that the guard runs out of stack (thousands of
+  `.env.testing`, and a package script, `npx -c` or `npm exec -c` text that runs a package script
+  and then writes a package file (`npm run b && npm pkg set version=2`). A command nested so deeply that the guard runs out of stack (thousands of
   parentheses) is now refused with that reason instead of failing the guard.
 
 ## [2.27.0] - 2026-11-16
