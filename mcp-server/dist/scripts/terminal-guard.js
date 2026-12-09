@@ -4022,17 +4022,17 @@ function mainArithmeticReading(text, dialect, ctx, lexed, firstPiped, start, her
     units: [...ctx.units, { text, dialect, words, arithmetic: true }]
   };
   const nestedAt = commands.map(() => []);
+  let v = ALLOW;
   for (const n of relexed.nested) {
-    const v2 = judgeText(n.text, n.dialect, inner, n.piped === true);
-    if (isDeny(v2)) {
-      ctx.late.verdict ??= v2;
-      return;
-    }
+    v = judgeText(n.text, n.dialect, inner, n.piped === true);
+    if (isDeny(v)) break;
     const k = commandAt(commands, n.at);
     if (k !== -1) nestedAt[k].push(n);
   }
-  const v = judgeCommandList(commands, dialect, inner, nestedAt, here);
+  if (!isDeny(v)) v = judgeCommandList(commands, dialect, inner, nestedAt, here);
   if (isDeny(v)) ctx.late.verdict ??= v;
+  for (const file of inner.unit.wrote) ctx.unit.wrote.add(file);
+  if (inner.unit.wroteUnknown) ctx.unit.wroteUnknown = true;
 }
 function sameTokens(a, b) {
   return a === b || a.length === b.length && a.every((t, k) => t.kind === b[k].kind && (t.kind !== "word" || t.value === b[k].value));
@@ -4818,11 +4818,17 @@ function everyWordVerdict(words, main, ctx) {
   }
   return ALLOW;
 }
-var unitsIds = /* @__PURE__ */ new WeakMap();
-var unitsCount = 0;
-function unitsId(units) {
-  let id = unitsIds.get(units);
-  if (id === void 0) unitsIds.set(units, id = ++unitsCount);
+function unitKey(unit) {
+  return `${unit.arithmetic === true ? "a" : ""}${unit.text}`;
+}
+function unitsId(units, pkg) {
+  let id = pkg.unitsIds.get(units);
+  if (id === void 0) {
+    const content = units.map(unitKey).join("");
+    id = pkg.unitsByContent.get(content);
+    if (id === void 0) pkg.unitsByContent.set(content, id = pkg.unitsByContent.size + 1);
+    pkg.unitsIds.set(units, id);
+  }
   return id;
 }
 function wordState(ctx) {
@@ -4830,7 +4836,7 @@ function wordState(ctx) {
 }
 function wordManagerVerdict(call, ctx) {
   const before = wordState(ctx);
-  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units), before]);
+  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units, ctx.pkg), before]);
   const known = ctx.pkg.memo.get(key);
   if (known !== void 0 && known !== null) return known;
   const v = judgeManager(call, ctx, false);
@@ -5339,7 +5345,7 @@ function judgePackageScripts(manager, plan, dir, ctx) {
 }
 function judgeScriptName(manager, path, json, name, ctx) {
   const running = `${path}\0${name}`;
-  const key = `${running}\0${ctx.units.map((u) => u.text).join("")}\0${inputKey(ctx)}`;
+  const key = `${running}\0${ctx.units.map(unitKey).join("")}\0${inputKey(ctx)}`;
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW;
   const texts = scriptTexts(manager, json, name);
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames("init or clone", ctx.units) : ALLOW;
@@ -6162,7 +6168,9 @@ function judgeCommand(text, options = {}) {
       memo: /* @__PURE__ */ new Map(),
       lists: /* @__PURE__ */ new Map(),
       bytes: Buffer.byteLength(text, "utf8"),
-      running: []
+      running: [],
+      unitsIds: /* @__PURE__ */ new WeakMap(),
+      unitsByContent: /* @__PURE__ */ new Map()
     },
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
