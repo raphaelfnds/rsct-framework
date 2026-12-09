@@ -4898,6 +4898,89 @@ function judgeProtectedPath(absolutePath) {
     current = up;
   }
 }
+var MANAGERS = /* @__PURE__ */ new Map([
+  ["npm", "npm"],
+  ["pnpm", "pnpm"],
+  ["yarn", "yarn"],
+  ["yarnpkg", "yarn"],
+  ["bun", "bun"],
+  ["composer", "composer"],
+  ["composer.phar", "composer"]
+]);
+var EXEC_RUNNERS = /* @__PURE__ */ new Set(["npx", "pnpx", "bunx"]);
+var DB_CLIENTS = /* @__PURE__ */ new Map([
+  ["psql", { mode: "sql", sqlFlags: /^(-[^dhpUFPoTRLvw]*c|--command)$/, attachedSql: /^(?:-c|--command=)([\s\S]+)$/, unreadable: /^(-[A-Za-z]*f|--file|--file=.*)$/ }],
+  ["mysql", { mode: "sql", sqlFlags: /^(-[^uphPSD]*e|--execute|--init-command)$/, attachedSql: /^(?:-e|--execute=|--init-command=)([\s\S]+)$/ }],
+  ["mariadb", { mode: "sql", sqlFlags: /^(-[^uphPSD]*e|--execute|--init-command)$/, attachedSql: /^(?:-e|--execute=|--init-command=)([\s\S]+)$/ }],
+  ["mysqlsh", { mode: "sql", sqlFlags: /^(-[^uphPSD]*e|--execute)$/, attachedSql: /^(?:-e|--execute=)([\s\S]+)$/, unreadable: /^(-f|--file|--js|--py|--python)$/ }],
+  ["sqlite3", { mode: "sqlite", unreadable: /^(-init|-cmd)$/ }],
+  ["sqlite", { mode: "sqlite", unreadable: /^(-init|-cmd)$/ }],
+  ["mongosh", { mode: "mongo", sqlFlags: /^(--eval|-e)$/, attachedSql: /^(?:--eval=)([\s\S]+)$/, unreadable: /^(-f|--file)$/ }],
+  ["mongo", { mode: "mongo", sqlFlags: /^(--eval|-e)$/, attachedSql: /^(?:--eval=)([\s\S]+)$/ }],
+  ["redis-cli", { mode: "redis" }],
+  ["valkey-cli", { mode: "redis" }],
+  ["cqlsh", { mode: "sql", sqlFlags: /^(-e|--execute)$/, attachedSql: /^(?:--execute=)([\s\S]+)$/, unreadable: /^(-f|--file)$/ }],
+  ["clickhouse-client", { mode: "sql", sqlFlags: /^(-q|--query)$/, attachedSql: /^(?:-q|--query=)([\s\S]+)$/, unreadable: /^(--queries-file)$/ }],
+  ["sqlcmd", { mode: "sql", sqlFlags: /^(-Q|-q)$/, attachedSql: /^(?:-Q|-q)([\s\S]+)$/, unreadable: /^-i$/ }],
+  ["mssql-cli", { mode: "sql", sqlFlags: /^(-Q|--query)$/, attachedSql: /^(?:--query=)([\s\S]+)$/, unreadable: /^(-i|--input-file)$/ }],
+  ["usql", { mode: "sql", sqlFlags: /^(-c|--command)$/, attachedSql: /^(?:-c|--command=)([\s\S]+)$/, unreadable: /^(-f|--file)$/ }]
+]);
+var SEQUELIZE = { refuse: /* @__PURE__ */ new Set(["db:migrate", "db:migrate:undo", "db:migrate:undo:all", "db:seed", "db:seed:all", "db:seed:undo", "db:seed:undo:all", "db:drop", "db:create"]) };
+var TYPEORM = { refuse: /* @__PURE__ */ new Set(["migration:run", "migration:revert", "schema:sync", "schema:drop", "query"]) };
+var MYSQL_ADMIN = {
+  refuse: /* @__PURE__ */ new Set([
+    "drop",
+    "create",
+    "shutdown",
+    "kill",
+    "password",
+    "reload",
+    "refresh",
+    "flush-hosts",
+    "flush-logs",
+    "flush-privileges",
+    "flush-tables",
+    "flush-threads",
+    "flush-status",
+    "start-replica",
+    "stop-replica",
+    "start-slave",
+    "stop-slave"
+  ])
+};
+var MIKRO_ORM = { refuse: /* @__PURE__ */ new Set(["migration:up", "migration:down", "migration:fresh", "schema:drop", "schema:fresh", "schema:update", "schema:create", "seeder:run"]) };
+var MIGRATION_TOOLS = /* @__PURE__ */ new Map([
+  ["prisma", { refusePrefix: ["migrate dev", "migrate deploy", "migrate reset", "db push", "db execute", "db seed"] }],
+  ["sequelize", SEQUELIZE],
+  ["sequelize-cli", SEQUELIZE],
+  ["knex", { refuse: /* @__PURE__ */ new Set(["migrate:latest", "migrate:up", "migrate:down", "migrate:rollback", "seed:run"]) }],
+  ["typeorm", TYPEORM],
+  ["typeorm-ts-node-commonjs", TYPEORM],
+  ["typeorm-ts-node-esm", TYPEORM],
+  ["drizzle-kit", { refuse: /* @__PURE__ */ new Set(["push", "migrate", "drop"]) }],
+  ["alembic", { refuse: /* @__PURE__ */ new Set(["upgrade", "downgrade", "stamp"]), readOnlyFlags: /* @__PURE__ */ new Set(["--sql"]) }],
+  ["flyway", { refuse: /* @__PURE__ */ new Set(["migrate", "clean", "undo", "baseline", "repair"]) }],
+  ["dbmate", { refuse: /* @__PURE__ */ new Set(["up", "down", "drop", "migrate", "rollback"]) }],
+  ["goose", { refuse: /* @__PURE__ */ new Set(["up", "up-by-one", "up-to", "down", "down-to", "reset", "redo"]) }],
+  ["atlas", { refusePrefix: ["schema apply", "migrate apply"] }],
+  ["node-pg-migrate", { refuse: /* @__PURE__ */ new Set(["up", "down", "redo"]) }],
+  ["db-migrate", { refuse: /* @__PURE__ */ new Set(["up", "down", "reset"]) }],
+  ["migrate", { refuse: /* @__PURE__ */ new Set(["up", "down", "drop", "force", "goto"]) }],
+  ["sqlx", { refusePrefix: ["migrate run", "migrate revert", "database reset", "database drop", "database create"] }],
+  ["diesel", { refusePrefix: ["migration run", "migration revert", "migration redo", "database reset", "database setup", "database drop"] }],
+  ["phinx", { refuse: /* @__PURE__ */ new Set(["migrate", "rollback"]), refusePrefix: ["seed:run"] }],
+  ["supabase", { refusePrefix: ["db reset", "db push", "migration up", "migration repair"] }],
+  ["wrangler", { refusePrefix: ["d1 migrations apply", "d1 delete", "d1 time-travel restore"] }],
+  ["turso", { refusePrefix: ["db destroy"] }],
+  ["pscale", { refusePrefix: ["database delete", "branch delete"] }],
+  ["planetscale", { refusePrefix: ["database delete", "branch delete"] }],
+  ["mikro-orm", MIKRO_ORM],
+  ["mikro-orm-esm", MIKRO_ORM],
+  ["mysqladmin", MYSQL_ADMIN],
+  ["mariadb-admin", MYSQL_ADMIN]
+]);
+var WRITE_PROGRAMS = /* @__PURE__ */ new Set(["mysqlimport", "mongoimport", "mongorestore", "dropdb", "createdb", "vacuumdb", "reindexdb", "clusterdb", "dropuser", "createuser"]);
+var LARAVEL_TEST = /* @__PURE__ */ new Set(["phpunit", "pest", "paratest"]);
 
 // src/lib/terminal-guard.ts
 var GIT_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--list-cmds", "--attr-source"]);
@@ -4908,6 +4991,8 @@ new Set(
 );
 var POSIX_SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "yash", "posh"]);
 var POWERSHELLS = /* @__PURE__ */ new Set(["powershell", "pwsh", "powershell_ise"]);
+var WSL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-d", "--distribution", "-u", "--user", "--cd", "--shell-type", "--distribution-id"]);
+/* @__PURE__ */ new Set([...WSL_VALUE_OPTIONS, "--parent-console"]);
 var NODE_CODE_FLAG = { separate: /^(-e|--eval|-p|--print|-pe|-ep)$/, attached: /^--(?:eval|print)=(.*)$/s };
 var PYTHON_CODE_FLAG = {
   separate: /^-[bBdEhiIOPqsSuvVxR]*c$/,
@@ -4952,6 +5037,25 @@ function decodeUnicodeEscapes(text) {
   "start",
   "source",
   "."
+]);
+var DB_ENV_KEYS = /* @__PURE__ */ new Set(["DB_CONNECTION", "DB_DATABASE", "DB_URL", "DATABASE_URL"]);
+/* @__PURE__ */ new Set([...DB_ENV_KEYS, "APP_ENV", "APP_CONFIG_CACHE", "PHPRC", "PHP_INI_SCAN_DIR"]);
+/* @__PURE__ */ new Set([
+  "git",
+  "gh",
+  "corepack",
+  "artisan",
+  "rails",
+  "rake",
+  "flask",
+  "manage.py",
+  "django-admin",
+  ...MANAGERS.keys(),
+  ...EXEC_RUNNERS,
+  ...DB_CLIENTS.keys(),
+  ...WRITE_PROGRAMS,
+  ...MIGRATION_TOOLS.keys(),
+  ...LARAVEL_TEST
 ]);
 
 // src/lib/settings-write-guard.ts

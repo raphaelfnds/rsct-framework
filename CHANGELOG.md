@@ -12,6 +12,92 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.27.1] - 2026-12-09
+
+### Changed
+
+- **The terminal guard also reads `cmd` text with cmd's own rules** (ADR-050). Text that cmd
+  certainly reads — after `cmd /c`, `/k` or `/r`, here-document and here-string lines fed to `cmd`,
+  package scripts and `npx -c` / `npm exec -c` code — is read strictly: backslashes, `&`, `|`,
+  parentheses, `call`, `start`, `if` and `cd /d` are read the way cmd reads them, and a construct
+  the guard does not model is refused (`^`, two or more `%` or `!`, `\"`, an unpaired quote, `""`
+  inside a word, a builtin glued to a symbol, `for`, a builtin line over 64 words). Every `cmd` word
+  gets this reading — also after `$r =`, `winpty`, `start` or `find -exec` — except, where the guard
+  does not see it run, one that a program which only prints or searches text receives (`echo`,
+  `printf`, `grep`, `rg`, `Write-Output` and the others the guard lists), also after a PowerShell
+  assignment or `command` or `builtin` without options, and a `cmd` written as a relative path
+  (`./cmd`) that does not go through `System32`, `SysWOW64` or `Sysnative` and that no launcher
+  or wrapper (`winpty`, `start`, `env -S`, `timeout`, …) runs. Package scripts get it on every OS.
+  Text
+  whose shell is not known — the remote text of `ssh`, the words of `cmd` without a switch, and a
+  switch after a program the guard cannot read (`$X /c …`) — is read imitating cmd every way it may
+  read it; there a `for /f` that runs a command, a builtin line over 64 words, more than four
+  `for` loops, a `for` whose items, filled in, add more than the 64 KiB a command may hold, text
+  with too many variants or caret passes, and a command whose program holds a cmd variable where cmd starts a
+  command, also inside a block that `(` opens where cmd starts a command (after an `if` condition,
+  `do` or `else`, nested blocks included, also with `@` before the `(`), are refused. Text piped
+  into `cmd /k` is refused, as it
+  is for `cmd` without a switch, also behind `winpty` (with wrappers and their values around it),
+  `start` (after a title and its switches, and through the program it runs), `env -S CMD`,
+  PowerShell's `&` or ComSpec. The imitation checks the guard's 5-second budget between its
+  readings and refuses once it runs out. On
+  Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown, and one
+  rooted at `/` is read both as that folder and as an unknown one (a `cd` target starting with
+  `/d`, and any target starting with `//`, stays unknown on every OS). Package
+  scripts and `ssh` text are also read as PowerShell, and a `Start-Process` argument string is also
+  split by Windows rules. A command is refused if any reading refuses it; nothing refused before
+  passes now. New refusals include `cmd /c echo %PATH%` and package scripts such as
+  `echo %npm_package_version%` or `mocha --grep "^unit"`, and on Linux and macOS, after `cd /…` or
+  `pushd /…` in cmd text, a Laravel test run, a script the starting folder refuses, or a script
+  run after a write to a package file. A command whose cmd readings, strict or imitating, read
+  and build more than 16 MiB is refused. A project gets the new guard when
+  `/rsct-setup` refreshes `.rsct/scripts/`.
+- **The terminal guard reads more of what a command really runs** (ADR-051). It also reads a
+  PowerShell command behind an assignment (`$out = php artisan test`) or after `return`, `throw`
+  or `exit`; a substitution at its own command, in the folder current there
+  (`cd ../app && out=$(npm run x)`); the input of a command handed to the texts it re-reads
+  (`ssh prod psql app < cleanup.sql`), also into a subshell (`(cd infra && psql app) < x.sql`);
+  the here-document or here-string body given to `ssh`, `su`, `script`, `wsl`, a distro launcher,
+  `sudo -i` or `doas -s` with no command (`ssh prod <<'EOF' … EOF`), which the shell it opens runs
+  as its script, a pipe into them, a distro launcher's `-c` text and BSD `script … file command`;
+  PowerShell statements after `&&` (`npm ci && $out = npm run x`);
+  the programs launchers, watchers and script runners start (`watch`, `setsid`, `flock`,
+  `nvm exec`, `op run --`, `direnv exec`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
+  `find -exec|-execdir`) and every argument word read as a possible package script or database
+  command (also the texts of `nodemon --exec`, `concurrently`, `screen`, `tmux` and `pm2`); every
+  package under the start folder when a script runs after a `cd` the guard cannot follow
+  (`for d in packages/*; do (cd "$d" && npm run x); done`); `wsl ~`, a leading distribution GUID
+  and `wsl --parent-console` read also as an option that takes a value;
+  a command written as literal text for a .NET, COM or WMI launcher, refusing one it cannot tie to
+  literal text; the text after PowerShell's `--%`; and a git alias in the folder a `cd` reaches. It
+  refuses alias and command-table definitions (`alias`, `BASH_ALIASES`, `hash -p`, `Set-Alias`, the
+  alias drive, a function-drive string naming git, a package manager or a database tool) and, with
+  the database rules on, a command run from a variable (`"$PSQL" -c …`), an argument written to
+  expand to several words given to a database tool (`psql "$@"`, `psql @args`) and a migration
+  verb from a variable (`prisma migrate "$X"`), while a plain variable stays an argument
+  (`psql $DATABASE_URL`). A Laravel test run is also
+  judged with the environment the command gives it: a database variable the command sets
+  (`DB_URL=… ./vendor/bin/phpunit`), a write the guard cannot read (`set -a`, `source`, `eval`,
+  `dotenv`, …), php configuration options, another `--bootstrap`, the file `--env` or `APP_ENV`
+  loads and a configuration cache. An env file that starts with a UTF-8 byte order mark (common
+  for files saved on Windows) is now read from its first key, also by ADR-038's `.env.testing`
+  check. A variable the line writes more than 64 times counts as a write the guard cannot read; a
+  PowerShell statement with more than 64 assignments in a row before its command is refused; the
+  text a `ProcessStartInfo` variable adds each time a .NET launcher names it counts toward the
+  64 KiB a command may hold.
+  These readings run after the existing ones and only add
+  refusals; a command refused before is still refused, in most cases with the same reason (on a
+  line of several commands a new refusal of an earlier command can come first). New refusals
+  beyond those forms include
+  `alias ll='ls -la'`, `declare -p BASH_ALIASES`, `"$PY" script.py` with the database rules on, and
+  a Laravel test run while `bootstrap/cache/config.php` exists or with `--env=testing` and no
+  `.env.testing`, and a package script, `npx -c` or `npm exec -c` text that runs a package script
+  and then writes a package file (`npm run b && npm pkg set version=2`). A command nested so deeply that the guard runs out of stack (thousands of
+  parentheses) is now refused with that reason instead of failing the guard. A command the guard
+  is still judging when Claude Code's hook time limit (600 s by default) runs out still runs;
+  the 49 inputs the last reviews built to make the guard run long now end in at most 2 s on Linux,
+  and a test runs eight of them through the installed hook line on Windows, Linux and macOS.
+
 ## [2.27.0] - 2026-11-16
 
 ### Added

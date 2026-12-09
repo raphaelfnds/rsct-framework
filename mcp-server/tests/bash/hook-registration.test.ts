@@ -7,6 +7,7 @@ import { bashAvailable, repoRoot } from './lib/bash-lint.js'
 import { nodeAvailable, readIn, runBlock, type RunBlockResult } from './lib/block-harness.js'
 import { bashBin } from './lib/resolve-bash.js'
 import { EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, readScriptEvidence, readScriptRegistration } from '../../src/lib/version-drift.js'
+import { DENY_SLOW } from '../../src/lib/cmd-reading.js'
 
 const ROOT = repoRoot(__dirname)
 const BASH = bashAvailable()
@@ -261,7 +262,7 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
     return { root: root.replace(/\\/g, '/'), command: groups(r, 'PreToolUse')[0]!.hooks[0]!.command }
   }
 
-  function fire(command: string, root: string, shellCommand: string, extraEnv: NodeJS.ProcessEnv = {}): number | null {
+  function hook(command: string, root: string, shellCommand: string, extraEnv: NodeJS.ProcessEnv = {}): { status: number | null; stderr: string } {
     const env: NodeJS.ProcessEnv = {}
     for (const [key, value] of Object.entries(process.env)) {
       if (key.toUpperCase() !== 'CLAUDE_PROJECT_DIR') env[key] = value
@@ -274,8 +275,13 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
       env,
       encoding: 'utf8',
       timeout: 30_000,
+      maxBuffer: 64 * 1024 * 1024,
     })
-    return r.status
+    return { status: r.status, stderr: r.stderr ?? '' }
+  }
+
+  function fire(command: string, root: string, shellCommand: string, extraEnv: NodeJS.ProcessEnv = {}): number | null {
+    return hook(command, root, shellCommand, extraEnv).status
   }
 
   it('blocks a git commit and allows git status, in a project whose path has a space', () => {
@@ -284,6 +290,31 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
     expect(fire(command, root, 'git commit -m x')).toBe(2)
     expect(fire(command, root, 'git status')).toBe(0)
   }, 90_000)
+
+  it('refuses with exit 2 and its own reason, through the registered line and within 30 s, eight of the heaviest commands the reviews built to exhaust the guard, before a git push', () => {
+    const { root, command } = installed()
+    const cmdText = `call cd /x & call ${Array(54).fill('a/b').join(' ')} a/${'b'.repeat(60000)} (y) x %a% x %b% x !c! x ||||||||||||||||| "&" ${'^'.repeat(4096)} x`
+    const writes = 'echo x' + Array.from({ length: 1500 }, (_, i) => ` >${i.toString(36)}/package.json`).join('')
+    const inputs = Array.from({ length: 6 }, (_, i) => `${String(i).padStart(4, '0')}${'v'.repeat(7996)}`).join(' ')
+    const fill = /^the commands a cmd `for` line fills in here are over 64 KiB/
+    const read = /^the ways cmd may read the text in this command are over 16 MiB/
+    const push = /^`git push` from the terminal is refused/
+    const heavy: Array<[string, string, RegExp]> = [
+      ['cmd for fill', `cmd "for %i in (${'A'.repeat(16000)}) do echo ${'%i'.repeat(16000)}" & git push`, fill],
+      ['cmd readings', `cmd "${cmdText.replace(/[\\"$`]/g, '\\$&')}" & git push`, read],
+      ['strict call', `cmd /c "call ${Array(63).fill("'".repeat(1000)).join(' ')}" & git push`, read],
+      ['sudo settings', `cmd /c echo hi; ${'sudo '.repeat(1000)}${'DB_URL=x '.repeat(1000)}true & git push`, push],
+      ['memo keys', `cd /${'a'.repeat(4000)}; ${writes}; ${Array.from({ length: 4000 }, (_, i) => `cmd ${i.toString(36)}`).join('; ')}; git push`, push],
+      ['.NET launcher', `pwsh <<'EOF'\n$a=[diagnostics.processstartinfo]::new('${'x'.repeat(36000)}');echo '[diagnostics.process]::start(${Array(3600).fill('$a').join(',')})'\nEOF\ngit push`, push],
+      ['PowerShell assignments', `pwsh -c '${'$a='.repeat(21600)} && x'; git push`, push],
+      ['parallel template', `parallel 'foo npx x; echo ${'{}'.repeat(8000)}' ::: ${inputs}; git push`, push],
+    ]
+    for (const [name, h, expected] of heavy) {
+      const r = hook(command, root, h)
+      const reason = /^\[rsct\] Terminal command blocked: (.*)$/m.exec(r.stderr)?.[1] ?? ''
+      expect({ name, status: r.status, judged: expected.test(reason) || reason.startsWith(DENY_SLOW) }).toEqual({ name, status: 2, judged: true })
+    }
+  }, 300_000)
 
   it('blocks every command when the script is missing', () => {
     const { root, command } = installed()

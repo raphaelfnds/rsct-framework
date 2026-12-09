@@ -1285,7 +1285,8 @@ and `<(…)`, a heredoc fed to a shell that reads commands from it (not to one t
 `git submodule foreach` and `git bisect run`, with their own options in
 between (`bash -o pipefail -c`, `su -lc`). A verb that is not
 one of git's own commands is looked up as an alias (`-c alias.x=…` first, then
-`git config --get alias.x` in the folder the command runs in, 3 s budget); an
+`git config --get alias.x` in the folder the command starts in and, since 2.27.1,
+also in the folder a `cd` reaches, 3 s budget); an
 alias it cannot resolve is refused. Code passed to `node -e`, `tsx -e`, `python -c`,
 `perl -e`, `ruby -e`, `php -r`, `deno eval` or `bun -e`, or fed to an
 interpreter as a heredoc when it names no script or a stdin name (`-`,
@@ -1332,6 +1333,74 @@ A command that changes a package file and runs scripts in one go is refused. A
 command over 64 KiB, or one command over 2048 words, is refused with a pointer to
 the Write tool, and judging stops at 5 s with a refusal.
 
+Since 2.27.1 (ADR-050) the text `cmd` runs is also read with cmd's own rules.
+Text cmd certainly reads — after `/c`, `/k` or `/r` (also glued, as in `/cdir`),
+here-document and here-string lines fed to it, `cmd` reached through `ComSpec`,
+package scripts and `npx -c` / `npm exec -c` code — is read strictly: a
+backslash is literal, `&`, `|` and parentheses separate commands, `call`,
+`start` and `if` run the command after them, `cd /d` changes the folder, and a
+construct the guard does not model is refused (`^`, two or more `%` or `!`,
+`\"`, an unpaired quote, `""` inside a word, a builtin glued to a symbol,
+`for`). Where the guard does not see it run, a `cmd` word that a program which
+only prints or searches text receives (`echo`, `grep`, `Write-Output` and the
+others the guard lists) is not read this way when that program is the command's
+own, also after a PowerShell assignment or after `command` or `builtin` without
+options, nor is a `cmd` written as a
+relative path (`./cmd`) that does not go through `System32`, `SysWOW64` or
+`Sysnative` and that no launcher or wrapper (`winpty`, `start`, `env -S`,
+`timeout`, …) runs.
+Text whose shell is not known — the remote text of
+`ssh`, the words of `cmd` without a switch, and a switch after a program the
+guard cannot read (`$X /c …`, next to that program's own reading) — is read
+imitating cmd: `^` escapes, `%VAR%` and `!VAR!` are values the guard cannot
+read, `for … do` runs its command, and a `for /f` that runs a command is
+refused. Text piped into `cmd /k` is refused, also behind `winpty` (with
+wrappers such as `nice -n 5` around it), `start` (after a title and its
+switches, and through the program it runs), `env -S CMD`, PowerShell's `&` or
+`ComSpec`.
+The imitation also checks those 5 s between its readings and refuses once they
+run out. On Linux and macOS a cmd folder
+on a drive or rooted at a backslash counts as unknown, and one rooted at `/`
+is read both as that folder and as an unknown one (a `cd` target starting
+with `/d`, and any target starting with `//`, stays unknown on every OS).
+Package scripts and
+`ssh` text are also read as PowerShell, and a `Start-Process` argument string
+is also split by Windows rules. The bash reading above still runs first; a
+command is refused if any reading refuses it.
+
+Since 2.27.1 (ADR-051) the guard also reads: a PowerShell command behind an
+assignment (`$out = npm run x`, `$r += …`) or after `return`, `throw` or
+`exit`; a substitution at its own command, in the folder current there; the
+input of a command — a pipe, a `<` file, a here-document — handed to the texts
+it re-reads and to the commands inside a subshell, so `ssh prod psql app < x.sql`
+is read as `psql` fed a file, and the here-document or here-string body given
+to `ssh`, `su`, `script`, `wsl`, a distro launcher, `sudo -i` or `doas -s` with
+no command is read as the script of the shell it opens (a pipe into them is
+refused); PowerShell statements after `&&`; the programs that launchers,
+watchers and script
+runners start (`setsid`, `flock`, `nvm exec`, `op run --`, `direnv exec`,
+`watch`, `parallel`, `npm-run-all`, `run-s`, `run-p`,
+`find -exec|-execdir|-ok|-okdir`) and every argument word of a program outside
+the print-or-search list, read as a possible package script, script runner or
+database command (also the texts of `nodemon --exec`, `concurrently`, `screen`,
+`tmux` and `pm2`; the words of programs that never run them, such as `ls` or
+`brew install`, are not read); every package under the start folder when a script runs
+after a `cd` the guard cannot follow; `wsl ~`, a leading distribution GUID and
+`wsl --parent-console` read also as taking a value; a command written as literal text for a .NET, COM or WMI launcher
+(`[Diagnostics.Process]::Start`, `AddScript`, `[scriptblock]::Create`,
+`WScript.Shell`, `Win32_Process`, `wmic … call create`), refusing one it cannot
+tie to literal text; and the text after PowerShell's `--%`. It refuses alias
+and command-table definitions (`alias x=…`, `BASH_ALIASES`, `hash -p`,
+`BASH_CMDS`, `Set-Alias`, the alias drive, a function-drive string that names
+git, a package manager or a database tool) and, with the database rules on, a
+command run from a variable, an argument written to expand to several words
+given to a database tool (`psql "$@"`, `psql @args`; a plain variable such as
+`psql $DATABASE_URL` stays an argument) and a migration verb from a variable
+(`prisma migrate "$X"`). These readings run after the ones above and only
+add refusals: nothing those refuse is allowed. The earlier reason is kept in
+most cases; on a line of several commands, a new reading that refuses an
+earlier command can give its reason first (ADR-051).
+
 It fails **closed**: a payload it cannot read, a terminal call with no command
 text and a fault inside it exit 2. A `Monitor` call that watches a WebSocket
 (`ws`) runs no command and passes. It enforces whenever its hook runs, whether
@@ -1367,7 +1436,16 @@ refused unless the phpunit configuration PHPUnit loads — the one named by
 `phpunit.dist.xml` — forces (`force="true"`) `DB_DATABASE=:memory:` with
 `DB_CONNECTION=sqlite`, or a `DB_DATABASE` named as a test database; a `DB_URL`
 or `DATABASE_URL` set in `.env` and not forced, `--no-configuration` and `php
-artisan dusk` are refused. `.rsct.json` `database_guard: false` turns the
+artisan dusk` are refused. Since 2.27.1 (ADR-051) the run is also judged with
+the environment the command gives it: a `DB_CONNECTION`, `DB_DATABASE`, `DB_URL`
+or `DATABASE_URL` the command sets overrides the forced values; a write the
+guard cannot read (`set -a`, `source`, `eval`, `env -S`, `dotenv`,
+`[Environment]::SetEnvironmentVariable`, …), `APP_CONFIG_CACHE`, `PHPRC` or
+`PHP_INI_SCAN_DIR`, php `-c`, `-z` or a `-d` outside a short list of harmless
+settings, another `--bootstrap`, an `--env` file that is missing or not
+disposable, a `DB_URL` in the `.env.<APP_ENV>` file Laravel loads, and a
+configuration cache (`bootstrap/cache/config.php`, or `config:cache` in the same
+command) are refused. `.rsct.json` `database_guard: false` turns the
 database rules off and `database_test_guard: false` only the Laravel check; the
 switches are read from the nearest `.rsct.json` above `CLAUDE_PROJECT_DIR` (or
 the reported call folder when the host does not set it), an unreadable file counts
@@ -1392,8 +1470,10 @@ command text assembled at run time from data it reads as text, a Claude Code
 settings change made other than through the editor tools (a terminal command
 that mentions `disableAllHooks` is refused), a command line carried in a
 variable through a program it does not read or past a wrapper's option value, a program or subcommand name
-assembled from parts of variables, and other MCP
-servers' tools. The OS dialog of the RSCT tools remains the guarantee; the guard
+assembled from parts of variables, aliases and functions from the developer's
+shell startup files (which Claude Code replays in every Bash call) or from an
+installed PowerShell module, and other MCP
+servers' tools (ADR-051 lists the rest of its limits). The OS dialog of the RSCT tools remains the guarantee; the guard
 closes the front door. The developer runs any of these commands in their own
 terminal — the guard sees only the agent's tools. Subagent tool calls and the developer's own `!` commands were not measured.
 

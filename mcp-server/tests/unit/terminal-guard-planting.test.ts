@@ -320,6 +320,7 @@ describe('terminal guard — planting names inside the package scripts a command
         plain: 'git init',
         again: String.raw`test -n "$X" && git init || bash -c 'export GIT_TEMPLATE""_DIR=/t X=1; npm run again'`,
         loop: 'npm run loop',
+        psjoin: "$env:HO'+'ME='y'; git init",
       },
     }))
   })
@@ -337,6 +338,11 @@ describe('terminal guard — planting names inside the package scripts a command
   it('judges a script again under the command that runs it a second time', () => {
     const twice = String.raw`npm run plain; bash -c 'export GIT_TEMPLATE""_DIR=/t; npm run plain'`
     expect(judgeCommand(twice, { dialect: 'bash', resolveAlias: NO_ALIASES, cwd: dir }).verdict).toBe('deny')
+  })
+
+  it.each(['bash', 'powershell'] as const)('[%s] refuses a script whose PowerShell reading sets HOME, naming HOME (reddens if the fact of one reading is reused for the other)', (dialect) => {
+    const verdict = judgeCommand('npm run psjoin', { dialect, resolveAlias: NO_ALIASES, cwd: dir })
+    expect(verdict.verdict === 'deny' && verdict.reason).toMatch(/sets HOME/)
   })
 
   it('allows a script that runs a plain git init', () => {
@@ -415,6 +421,22 @@ describe('terminal guard — planting names glued to an expansion, and commands 
     const verdict = judgeCommand(command, { dialect, resolveAlias: NO_ALIASES })
     expect(Date.now() - started).toBeLessThan(1500)
     expect(verdict.verdict === 'deny' ? verdict.reason : '').not.toContain('in time')
+  })
+})
+
+describe('terminal guard — the planting fact of nested texts', () => {
+  it('names the variable a text sets before a glued name in the same text (reddens if the glued name wins)', () => {
+    const verdict = judgeCommand('H${x}OME=1 HOME=2 git init', { resolveAlias: NO_ALIASES })
+    expect(verdict.verdict === 'deny' && verdict.reason).toMatch(/sets HOME/)
+  })
+
+  it('allows a glued name in PowerShell, where it is not read (reddens if glued names are read in PowerShell too)', () => {
+    expect(verdictOf('git clone u "$HOME${sep}r"', 'powershell')).toBe('allow')
+  })
+
+  it('names the variable of the outermost text that sets one (reddens if an inner text overrides it)', () => {
+    const verdict = judgeCommand(`GIT_TEMPLATE_DIR=x bash -c 'HOME=y git init'`, { resolveAlias: NO_ALIASES })
+    expect(verdict.verdict === 'deny' && verdict.reason).toMatch(/sets GIT_TEMPLATE_DIR/)
   })
 })
 
