@@ -753,6 +753,59 @@ rows('a $(( that is not arithmetic is read inside another one up to the nesting 
   ['b', 'safe', `cat <<EOF\n${'$((a) && echo)\n'.repeat(9)}$((cd x && git status) 2>&1)\nEOF`, 'allow', false],
 ])
 
+rows('inside an open $((, a read that starts in a quote stops at its end, so what follows is still read', [
+  ['b', 'bad', "cat <<E\n$((cd x) && echo 'a $( b' )\n$(git push)\nE", 'deny', false],
+  ['b', 'bad', "cat <<E\n$((cd x) && echo 'don`t' )\n$(git push)\nE", 'deny', false],
+  ['b', 'bad', "echo ${a:-$((cd x) && echo 'a $( b' ) $(git push)}", 'deny', false],
+  ['b', 'bad', `cat <<< "$((cd x) && echo 'a $( b' ) $(git push)"`, 'deny', false],
+  ['b', 'bad', "cat <<E\n$((cd x) && echo 'a $( b' ) $(npm run x)\nE", 'deny', false],
+  ['b', 'plain', "cat <<E\n$((cd x) && echo 'a $( b' ) $(psql -c 'drop table users')\nE", 'deny'],
+  ['p', 'bad', `$x = @"\n$((cd x) ; echo 'a $( b' )\n$(git push)\n"@`, 'deny', false],
+  ['b', 'bad', `cat <<E\n${'$((cd a) && echo '.repeat(7)}'$((cd y) '${')'.repeat(7)}\n$((git push) )\nE`, 'deny', false],
+  ['b', 'bad', "cat <<E\n$((cd x) && echo 'a $( b' )\n$(git status)\nE", 'allow', false],
+])
+
+rows('a call that writes a package file or changes folder is judged again each time it appears', [
+  ['b', 'shop', 'npx concurrently "npm pkg set scripts.build=x"; npx concurrently "npm pkg set scripts.build=x" "npm run build"', 'deny', false],
+  ['b', 'shop', 'npx concurrently "npx cd sub"; npx concurrently "npx cd sub" "npm run y"', 'deny', false],
+  ['b', 'shop', 'npx concurrently "npx pushd sub"; npx concurrently "npx pushd sub" "npm run y"', 'deny', false],
+  ['p', 'shop', 'npx concurrently "npx cd sub"; npx concurrently "npx cd sub" "npm run y"', 'deny', false],
+  ['b', 'shop', 'npx concurrently "npx cd sub"; npx concurrently "npx cd sub" "npm run build"', 'allow', false],
+])
+
+rows('wsl skips ~ or a leading GUID also when it reads --parent-console as a flag', [
+  ['b', 'plain', "wsl ~ --parent-console psql -c 'drop table x'", 'deny'],
+  ['p', 'plain', "wsl ~ --parent-console psql -c 'drop table x'", 'deny'],
+  ['b', 'plain', "wsl {12345678-1234-1234-1234-123456789abc} --parent-console psql -c 'drop table x'", 'deny'],
+  ['b', 'plain', 'wsl ~ --parent-console uname -a', 'allow'],
+])
+
+rows('a text with $(( is also read with the rule 2.27.0 gives it, and its substitutions are read both ways', [
+  ['p', 'safe', '"$((" git push', 'deny', false],
+  ['p', 'safe', '$((${) git push', 'deny', false],
+  ['p', 'safe', '$(() "git push', 'deny', false],
+  ['p', 'safe', "$(()('git push", 'deny', false],
+  ['p', 'safe', "$((<<') git push", 'deny', false],
+  ['p', 'safe', '"$((" git(', 'deny', false],
+  ['b', 'safe', '"$(()" git push', 'deny', false],
+  ['b', 'safe', '$(()`)git push', 'deny', false],
+  ['b', 'safe', "(()$(() 'git push", 'deny', false],
+  ['b', 'safe', `"$(('" git push ')(`, 'deny', false],
+  ['b', 'safe', '=$(()((${', 'deny', false],
+  ['b', 'safe', '"$(()")${', 'deny', false],
+  ['b', 'safe', '<<E\n)x=$(()`x=})$(cd x))$(cd x', 'deny', false],
+  ['b', 'safe', '<<E\n))<<E\n; 1+2)$(()(x=x=`))) git push ', 'deny', false],
+  ['b', 'safe', '$((; <<E\n$(()x=`echo );  git push $(( git push  $(($(( && `\nE\n', 'deny', false],
+  ['b', 'safe', 'x=x=)echo ``))x=\\$\\) && \nE\nx=${$(($x=` && x=$(()())$)) git push ', 'deny', false],
+  ['p', 'L', `"$((" ; $env:DB_CONNECTION = 'mysql' ; php artisan test`, 'deny'],
+  ['b', 'shop', 'cat <<E\n$(cd sub; "$(()")\nE\nnpm run x', 'deny', false],
+  ['b', 'shop', 'npm run build; npm pkg set scripts.build=x; "$(()"', 'allow', false],
+  ['p', 'safe', '"$(( 1 ))" ; git status', 'allow', false],
+  ['p', 'safe', '$((1+2)) ; git status', 'allow', false],
+  ['b', 'safe', 'echo "$((1+2))" && git status', 'allow', false],
+  ['b', 'safe', 'cat <<E\n$((1+2))\nE\ngit status', 'allow', false],
+])
+
 rows('readings ADR-051 names that no other row pins', [
   ['b', 'bad', "find . -ok npm run x ';'", 'deny'],
   ['b', 'mono', "find . -name package.json -okdir npm run x ';'", 'deny'],
@@ -833,16 +886,26 @@ describe('input built to be slow in the new readings is judged in bounded time',
     expect(r.ms).toBeLessThan(BOUND_MS)
   })
 
-  it.each([
-    ['a $(( that is not arithmetic, nested twelve thousand deep', '$((x)'.repeat(12000)],
-    ['a quoted $(( nested eight thousand deep', `"${'$(('.repeat(8000)}${')'.repeat(8000)}"`],
-    ['parentheses nested twenty thousand deep', `echo ${'('.repeat(20000)}${')'.repeat(20000)}`],
-  ])('%s is refused with the nesting reason, not a failure', (_name, command) => {
+  it('a $(( that is not arithmetic, nested twelve thousand deep, is refused with the nesting reason', () => {
     const start = performance.now()
-    const v = judge('b', 'safe', command, false)
+    const v = judge('b', 'safe', '$((x)'.repeat(12000), false)
     expect(v.verdict).toBe('deny')
     expect(v.verdict === 'deny' ? v.reason : '').toMatch(/too deeply/)
     expect(performance.now() - start).toBeLessThan(BOUND_MS)
+  })
+
+  it.each([
+    ['a quoted $(( nested eight thousand deep', `"${'$(('.repeat(8000)}${')'.repeat(8000)}"`],
+    ['parentheses nested twenty thousand deep', `echo ${'('.repeat(20000)}${')'.repeat(20000)}`],
+  ])('%s does not fail the guard, whatever the stack size; a refusal gives the nesting reason', (_name, command) => {
+    const start = performance.now()
+    const v = judge('b', 'safe', command, false)
+    if (v.verdict === 'deny') expect(v.reason).toMatch(/too deeply/)
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+  })
+
+  it('a git push after parentheses nested twenty thousand deep is refused, whatever the stack size', () => {
+    expect(judge('b', 'safe', `echo ${'('.repeat(20000)}${')'.repeat(20000)}; git push`, false).verdict).toBe('deny')
   })
 
   it('a 62 KB JSON argument', () => {
