@@ -87,6 +87,8 @@ const FX = {
   LCRLF: () => tree(laravelSafe({ '.env.ci': 'APP_CONFIG_CACHE=/tmp/c.php\r\n', '.env.prod': 'DB_DATABASE=prod\r\nDB_CONNECTION=mysql\r\n' })),
   redos: () => tree({ 'package.json': pkg('r', { aaaaaaaaaaaaaaaaaaaaaaaaaa: 'echo hi', x: 'git push' }) }),
   pipesub: () => tree({ 'package.json': pkg('root', { build: 'tsc' }), 'sub/package.json': pkg('sub', { db: 'psql app', build: 'tsc' }) }),
+  pi: () => tree({ 'package.json': pkg('pi', { postinstall: 'prisma migrate deploy', build: 'tsc' }) }),
+  hooks: () => tree({ 'package.json': pkg('hooks', { prepare: 'git config core.hooksPath .githooks', build: 'tsc' }) }),
 }
 type Fixture = keyof typeof FX
 const made = new Map<Fixture, string>()
@@ -397,6 +399,112 @@ rows('PowerShell New-Object accepts any prefix of -ComObject and -TypeName', [
   ['p', 'plain', "$s = New-Object -com WScript.Shell; $s.Run('notepad')", 'allow'],
 ])
 
+rows('PowerShell && chains two statements: the second & is not a call operator', [
+  ['p', 'safe', 'npm ci && $env:CI = "1"', 'allow'],
+  ['p', 'safe', 'npm run build && $x = 1', 'allow'],
+  ['p', 'safe', 'npm run build && $LASTEXITCODE', 'allow'],
+  ['p', 'safe', 'dotnet build && $proc.Kill()', 'allow'],
+  ['p', 'safe', 'git status && $files.Count', 'allow'],
+  ['p', 'safe', 'npm run build & $x = 1', 'allow'],
+  ['p', 'safe', 'npm run build && & $exe', 'deny'],
+  ['p', 'safe', 'npm run build && & $tools.psql app', 'deny'],
+  ['p', 'safe', '$r = & $exe', 'deny'],
+  ['p', 'safe', 'return & $exe', 'deny'],
+  ['p', 'safe', 'npm run build & & $exe', 'deny'],
+])
+
+rows('a member of a variable is a PowerShell form; in bash $x.y is a variable and literal text', [
+  ['b', 'safe', '$name.sh --flag', 'allow'],
+  ['b', 'safe', 'for t in lint test; do $t.sh; done', 'allow'],
+  ['b', 'safe', 'echo $user.name commit', 'allow', false],
+  ['b', 'safe', '"$PSQL" app', 'deny'],
+  ['p', 'safe', '& $tools.psql app', 'deny'],
+  ['p', 'safe', 'npm run build && $g.exe push', 'deny', false],
+  ['p', 'safe', '& $tools.git --% push', 'deny', false],
+  ['p', 'safe', 'Start-Process $tools.git push', 'deny', false],
+  ['p', 'safe', 'Start-Process -FilePath $tools.git -ArgumentList "push"', 'deny', false],
+  ['p', 'safe', 'Start-Process -FilePath $tools.psql -ArgumentList "app"', 'deny'],
+])
+
+rows('a pipe into a substitution reaches every command in it', [
+  ['b', 'pipesub', 'cat wipe.sql | out=$(cd sub && npm run db)', 'deny'],
+  ['b', 'safe', 'cat wipe.sql | out=$(cd infra && psql app)', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | (cd sub && out=$(echo a; npm run db))', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | out=$(cd sub && npm run build)', 'allow'],
+  ['b', 'safe', 'cat wipe.sql | out=$(cd infra && psql app)', 'allow', false],
+])
+
+rows('a < file or here-document into a subshell reaches every command in it', [
+  ['b', 'pipesub', '(cd sub && npm run db) < wipe.sql', 'deny'],
+  ['b', 'safe', '(psql app) < wipe.sql', 'deny'],
+  ['b', 'safe', '(cd infra && psql app) < wipe.sql 2>&1', 'deny'],
+  ['b', 'safe', '(cd infra && psql app) < wipe.sql > out.log', 'deny'],
+  ['b', 'safe', '(psql app; echo done) < wipe.sql', 'deny'],
+  ['b', 'safe', "(cd infra && psql app) <<'EOF'\nDELETE FROM t;\nEOF", 'deny'],
+  ['b', 'safe', "(cd infra && psql app) <<< 'DELETE FROM t'", 'deny'],
+  ['b', 'safe', "(cd infra && psql app) <<'EOF'\nSELECT 1;\nEOF", 'allow'],
+  ['b', 'safe', "(cd infra && psql app -c 'SELECT 1') < wipe.sql", 'allow'],
+  ['b', 'pipesub', '(cd sub && npm run build) < in.txt > out.txt', 'allow'],
+  ['b', 'pipesub', '(cd sub; ls) < /dev/null', 'allow'],
+  ['b', 'pipesub', '(cd sub && npm run db) < wipe.sql', 'allow', false],
+  ['b', 'safe', 'out=$(psql app) < wipe.sql', 'allow'],
+])
+
+rows('parallel fed a here-document or here-string reads its lines as commands', [
+  ['b', 'bad', "parallel <<< 'npm run x'", 'deny'],
+  ['b', 'bad', 'parallel <<EOF\nnpm run x\nEOF', 'deny'],
+  ['b', 'safe', "parallel -j4 <<EOF\npsql app -c 'DELETE FROM t'\nEOF", 'deny'],
+  ['b', 'safe', 'parallel < cmds.txt', 'deny'],
+  ['b', 'bad', 'parallel <<EOF\necho a\nnpm run tidy\nEOF', 'allow'],
+])
+
+rows('programs that never run their arguments, and installer queries, are not read word by word', [
+  ['b', 'pi', 'brew install yarn', 'allow'],
+  ['b', 'pi', 'sudo apt install yarn', 'allow'],
+  ['b', 'pi', 'sudo apt-get install -y yarn', 'allow'],
+  ['b', 'pi', 'apt-get -y install yarn', 'allow'],
+  ['b', 'pi', 'pacman -S yarn', 'allow'],
+  ['b', 'pi', 'brew info yarn', 'allow'],
+  ['b', 'pi', 'killall yarn', 'allow'],
+  ['b', 'pi', 'ls -l yarn', 'allow'],
+  ['b', 'hooks', 'mkdir yarn', 'allow', false],
+  ['p', 'pi', 'Get-Command yarn', 'allow'],
+  ['p', 'pi', 'Stop-Process -Name yarn', 'allow'],
+  ['p', 'pi', 'winget install yarn', 'allow'],
+  ['b', 'lar', 'ls vendor/bin/phpunit', 'allow'],
+  ['b', 'lar', 'tail -n 20 vendor/bin/phpunit', 'allow'],
+  ['b', 'lar', 'diff vendor/bin/phpunit x', 'allow'],
+  ['b', 'lar', 'pkill -f "php artisan test"', 'allow'],
+  ['b', 'lar', 'chmod +x vendor/bin/phpunit', 'allow'],
+  ['b', 'pi', 'with-env yarn', 'deny'],
+  ['b', 'pi', 'brew bundle exec yarn', 'deny'],
+  ['b', 'hooks', 'with-env yarn', 'deny', false],
+  ['b', 'lar', 'foo vendor/bin/phpunit', 'deny'],
+  ...['ls', 'stat', 'tail', 'less', 'more', 'diff', 'cmp', 'realpath', 'readlink', 'file', 'wc', 'du', 'mkdir', 'rmdir', 'rm', 'touch', 'chmod', 'chown', 'code', 'pgrep', 'pkill', 'killall'].map(
+    (p): Row => ['b', 'lar', `${p} vendor/bin/phpunit`, 'allow'],
+  ),
+  ...['Get-Command', 'gcm', 'Stop-Process', 'spps', 'Get-Process', 'gps', 'Test-Path'].map((p): Row => ['p', 'lar', `${p} vendor/bin/phpunit`, 'allow']),
+  ...['brew', 'apt', 'apt-get', 'aptitude', 'choco', 'scoop', 'winget', 'dnf', 'yum', 'apk', 'port', 'snap', 'zypper'].map((p): Row => ['b', 'pi', `${p} install yarn`, 'allow']),
+  ...['uninstall', 'reinstall', 'remove', 'purge', 'upgrade', 'update', 'info', 'show', 'search', 'list', 'add', 'del'].map((v): Row => ['b', 'pi', `brew ${v} yarn`, 'allow']),
+  ['b', 'pi', 'pacman -R yarn', 'allow'],
+  ['b', 'pi', 'pacman -Qi yarn', 'allow'],
+  ['b', 'pi', 'pacman --sync yarn', 'deny'],
+  ['b', 'pi', 'brew $VERB yarn', 'deny'],
+])
+
+rows('readings ADR-051 names that no other row pins', [
+  ['b', 'bad', "find . -ok npm run x ';'", 'deny'],
+  ['b', 'mono', "find . -name package.json -okdir npm run x ';'", 'deny'],
+  ['b', 'L', 'npx dotenvx run -- php artisan test', 'deny'],
+  ['b', 'safe', "foo psql -h localhost -U me app -c 'DELETE FROM t'", 'deny'],
+  ['b', 'safe', "foo mysql --init-command='DELETE FROM t' app", 'deny'],
+  ['b', 'bad', "git -ccore.pager='npm run x' log", 'deny'],
+  ['p', 'safe', "Get-Content x.sql | iex 'psql app'", 'deny'],
+  ['b', 'safe', "cat x.sql | git submodule foreach 'psql app'", 'deny'],
+  ['b', 'safe', 'cat x.sql | git bisect run psql app', 'deny'],
+  ['p', 'lar', '$runners = phpunit, pest', 'allow'],
+])
+
 describe('a refusal by an older reading keeps its reason when a newer reading also refuses', () => {
   it.each([
     ['b', 's2', 'cd bad && echo "$(npm run x)" && git push', false, /^`git push` from the terminal is refused/],
@@ -436,6 +544,18 @@ describe('input built to be slow in the new readings is judged in bounded time',
     expect(judge('b', 'redos', "npx run-s '*x'").verdict).toBe('deny')
     expect(judge('b', 'redos', "npx run-s '{aaaaaaaaaaaaaaaaaaaaaaaaaa,build}'").verdict).toBe('allow')
     expect(judge('b', 'redos', "npx run-s '{aaaaaaaaaaaaaaaaaaaaaaaaaa,x}'").verdict).toBe('deny')
+  })
+
+  it('a run-s brace pattern that multiplies a long literal', () => {
+    const r = timed('b', 'redos', `npx run-s '${'{a,b}'.repeat(8)}${'x'.repeat(60000)}'`)
+    expect(r.ms).toBeLessThan(BOUND_MS)
+    expect(judge('b', 'redos', `npx run-s '${'{a,b}'.repeat(8)}x'`).verdict).toBe('allow')
+  })
+
+  it('a run-s brace pattern nested thousands deep', () => {
+    const r = timed('b', 'redos', `npx run-s '${'{'.repeat(8000)}a${'}'.repeat(8000)}'`)
+    expect(r.verdict).toBe('deny')
+    expect(r.ms).toBeLessThan(BOUND_MS)
   })
 
   it('a 62 KB JSON argument', () => {
