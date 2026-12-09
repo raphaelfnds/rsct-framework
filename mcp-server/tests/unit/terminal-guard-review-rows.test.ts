@@ -929,6 +929,19 @@ describe('input built to be slow in the new readings is judged in bounded time',
     expect(judge('b', 'bad', "parallel 'npm run {}' ::: x").verdict).toBe('deny')
   })
 
+  it('a cmd for line filling an item of 16 KB into sixteen thousand references is refused by size in bounded time', () => {
+    const line = `cmd "for %i in (${'A'.repeat(16000)}) do echo ${'%i'.repeat(16000)}"`
+    for (const command of [line, `${line} & git push`]) {
+      const start = performance.now()
+      const v = judge('b', 'safe', command)
+      expect(v.verdict).toBe('deny')
+      expect(v.verdict === 'deny' ? v.reason : '').toMatch(/cmd `for` line.*too long to judge/)
+      expect(performance.now() - start).toBeLessThan(BOUND_MS)
+    }
+    expect(judge('b', 'safe', 'cmd "for %i in (a b) do echo x"').verdict).toBe('allow')
+    expect(judge('b', 'safe', 'cmd "for %i in (push) do git %i"').verdict).toBe('deny')
+  })
+
   it('a $(( that is not arithmetic, nested twelve thousand deep, is refused with the nesting reason', () => {
     const start = performance.now()
     const v = judge('b', 'safe', '$((x)'.repeat(12000), false)

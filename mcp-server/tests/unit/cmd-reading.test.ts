@@ -92,6 +92,33 @@ describe('cmdReadings — the reading depends on where the text comes from', () 
     expect(cmdReadings('echo a\r b', 'uncertain', () => calls++ >= checks)).toContainEqual({ deny: DENY_SLOW })
   })
 
+  it('spends the bytes of each text a for line fills in from the budget the caller gives, and nothing for a line without for', () => {
+    const spent: number[] = []
+    cmdReadings('for %i in (abc) do echo %i', 'uncertain', undefined, (b) => {
+      spent.push(b)
+      return null
+    })
+    expect(spent.reduce((a, b) => a + b, 0)).toBe(54)
+    const none: number[] = []
+    cmdReadings('echo %i abc', 'uncertain', undefined, (b) => {
+      none.push(b)
+      return null
+    })
+    expect(none).toEqual([])
+  })
+
+  it('refuses with the reason the budget gives once the texts a for line fills in pass it, and stops filling them', () => {
+    let total = 0
+    let calls = 0
+    const spend = (b: number): string | null => {
+      calls++
+      total += b
+      return total > 1000 ? 'over the budget' : null
+    }
+    expect(cmdReadings(`for %i in (${'A'.repeat(500)}) do echo ${'%i'.repeat(500)}`, 'uncertain', undefined, spend)).toEqual([{ deny: 'over the budget' }])
+    expect(calls).toBeLessThan(10)
+  })
+
   it('skips the reading without CR characters once the first reading refuses (reddens if it still runs)', () => {
     expect(deniesOf("for /f %i in ('x') do y\r")).toEqual([DENY_CMD_FOR_F])
   })
