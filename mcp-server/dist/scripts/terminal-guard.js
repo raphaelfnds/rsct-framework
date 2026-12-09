@@ -2395,6 +2395,16 @@ function ansiEscape(text, at) {
   if (ctrl) return { value: String.fromCharCode(ctrl[1].charCodeAt(0) & 31), end: at + 2 };
   return { value: e, end: at + 1 };
 }
+function chainsAmpersand(text, at) {
+  let n = 0;
+  while (text[at - 1 - n] === "&") n++;
+  return n % 2 === 1;
+}
+function isArithmetic(text, at, dialect) {
+  if (dialect === "powershell" || text[at + 2] !== "(") return false;
+  const { end } = readBalanced(text, at + 3, "(", ")");
+  return text[end] === ")" || end >= text.length;
+}
 function substitutionsIn(text, dialect) {
   const found = [];
   let i = 0;
@@ -2404,7 +2414,7 @@ function substitutionsIn(text, dialect) {
       i += 2;
       continue;
     }
-    if (c === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
+    if (c === "$" && text[i + 1] === "(" && !isArithmetic(text, i, dialect)) {
       const { inner, end } = readBalanced(text, i + 2, "(", ")");
       found.push(inner);
       i = end;
@@ -2631,7 +2641,7 @@ function lex(text, dialect) {
           continue;
         }
         if (d === '"') break;
-        if (d === "$" && text[j + 1] === "(" && text[j + 2] !== "(") {
+        if (d === "$" && text[j + 1] === "(" && !isArithmetic(text, j, dialect)) {
           const { inner, end } = readBalanced(text, j + 2, "(", ")");
           pushNested({ text: inner, dialect });
           value += inner;
@@ -2692,7 +2702,7 @@ function lex(text, dialect) {
     }
     if (c === "$") {
       if (next === "(") {
-        if (text[i + 2] === "(") {
+        if (isArithmetic(text, i, dialect)) {
           const { inner: inner2, end: end2 } = readBalanced(text, i + 3, "(", ")");
           for (const s of substitutionsIn(inner2, dialect)) pushNested({ text: s, dialect });
           i = text[end2] === ")" ? end2 + 1 : end2;
@@ -2819,9 +2829,10 @@ ${next}@`;
       i += 2;
       continue;
     }
-    if (dialect === "powershell" && c === "&" && next !== "&" && text[i - 1] !== "&" && !inWord && (tokens.length === 0 || tokens[tokens.length - 1].kind === "sep")) {
+    if (dialect === "powershell" && c === "&" && next !== "&" && !inWord && (tokens.length === 0 || tokens[tokens.length - 1].kind === "sep")) {
       literal("&");
       endWord();
+      if (chainsAmpersand(text, i)) tokens[tokens.length - 1].chained = true;
       i++;
       continue;
     }
@@ -2865,7 +2876,7 @@ ${next}@`;
     if (c === ";" || c === "&" || c === "{" || c === "}") {
       sep();
       const last = tokens[tokens.length - 1];
-      if (dialect === "powershell" && c === "&" && next !== "&" && text[i - 1] !== "&" && last?.kind === "sep") last.call = true;
+      if (dialect === "powershell" && c === "&" && next !== "&" && last?.kind === "sep") last.call = true;
       i++;
       continue;
     }
@@ -2913,6 +2924,10 @@ function splitCommands(tokens, firstPiped = false) {
     commands[commands.length - 1].tokens.push(t);
   }
   return commands.filter((c) => c.tokens.length > 0);
+}
+function assignsAfterBackground(tokens) {
+  const op = wordsOf(tokens)[1];
+  return op !== void 0 && POWERSHELL_ASSIGN.test(op.value);
 }
 function redirectOnly(c) {
   if (c === void 0) return null;
@@ -3165,6 +3180,17 @@ function verbWords(args, max) {
   }
   return out;
 }
+function migrationVerbs(tool, args) {
+  const prefixes = (tool.refusePrefix ?? []).map((p) => p.split(" "));
+  const out = [];
+  const read = [];
+  for (const w of verbWords(args, Number.POSITIVE_INFINITY)) {
+    out.push(w);
+    read.push(w.value.toLowerCase());
+    if (!prefixes.some((p) => p.length > read.length && read.every((r, k) => p[k] === r))) break;
+  }
+  return out;
+}
 function dynamicVerbVerdict(name, args, ctx) {
   const dialect = ctx.units[ctx.units.length - 1]?.dialect ?? "bash";
   const dbTool = DB_CLIENTS.has(name) || MIGRATION_TOOLS.has(name) || name === "artisan" || DJANGO_NAMES.has(name) || name === "rails" || name === "rake" || name === "flask" || LARAVEL_TEST.has(name);
@@ -3176,7 +3202,7 @@ function dynamicVerbVerdict(name, args, ctx) {
   else if (name === "flask") verbs = args.slice(skipOptions(args.map((w) => w.value), 0, FLASK_VALUES)).slice(0, 2);
   else if (DB_CLIENTS.get(name)?.mode === "redis" || DJANGO_NAMES.has(name) || name === "rails") verbs = verbWords(args, 1);
   else if (name === "rake") verbs = verbWords(args, Number.POSITIVE_INFINITY).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w.value));
-  else if (MIGRATION_TOOLS.has(name)) verbs = verbWords(args, 3);
+  else if (MIGRATION_TOOLS.has(name)) verbs = migrationVerbs(MIGRATION_TOOLS.get(name), args);
   else if (CONTAINER_TOOLS.has(name)) {
     const two = verbWords(args, 2);
     const grouped = !name.endsWith("-compose") && two[0] !== void 0 && !isDynamicWord(two[0]) && CONTAINER_GROUPS.has(two[0].value.toLowerCase());
@@ -3773,18 +3799,19 @@ function isDynamicWord(w) {
 var SINGLE_EXPANSION = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]|\{[^}]*\}|\([\s\S]*\))$/;
 var BASH_MULTI_WORD = /\$(?:@|\{@[^}]*\}|\{!?[A-Za-z_][A-Za-z0-9_]*\[@\][^}]*\}|\{![A-Za-z_][A-Za-z0-9_]*@\})/;
 var BASH_MULTI_WORD_WHOLE = new RegExp(`^(?:${BASH_MULTI_WORD.source})$`);
-var MEMBER_EXPANSION = /^\$(?:[A-Za-z_]\w*|\{[^}]*\})(?:\.[A-Za-z_]\w*|\[[^\]]*\])+$/;
+var MEMBER_EXPANSION = /^\$(?:(?:[A-Za-z]+:)?[A-Za-z_]\w*|\{[^}]*\})(?:\.[A-Za-z_]\w*|\[[^\]]*\])+$/;
 function isWholeExpansion(w) {
   return w.expansion || w.spliced === true && (SINGLE_EXPANSION.test(w.value) || w.member === true);
 }
 function isDynamicProgramWord(w) {
   return isWholeExpansion(w) && w.value !== "$RSCT_CMD_VALUE";
 }
+var PLAIN_VARIABLE = /^\$(?:(?:[A-Za-z]+:)?[A-Za-z_][A-Za-z0-9_]*|[0-9]|\{(?![!#]?[A-Za-z_][A-Za-z0-9_]*\[[@*]\])[^}]*\})$/;
 function mayHoldSeveralWords(w, dialect) {
   if (dialect === "bash" && w.spliced === true && !w.expansion) return BASH_MULTI_WORD.test(w.value);
   if (!w.expansion || w.glob === true || w.value === "$RSCT_CMD_VALUE") return false;
-  if (dialect === "powershell") return w.quoted !== true && !/^\$\{?env:/i.test(w.value);
-  return w.quoted !== true || BASH_MULTI_WORD_WHOLE.test(w.value);
+  if (dialect === "powershell") return w.quoted !== true && (w.listed === true || !PLAIN_VARIABLE.test(w.value));
+  return BASH_MULTI_WORD_WHOLE.test(w.value) || w.quoted !== true && !PLAIN_VARIABLE.test(w.value);
 }
 function onlyVersionOrHelp(after) {
   return after.length === 1 && !isDynamicWord(after[0]) && /^--(?:version|help)$/.test(after[0].value);
@@ -4171,7 +4198,7 @@ function judgeCommandList(commands, dialect, inner, nestedAt, here, groups = fal
         }
       }
     }
-    const v = judgeCommandWords(command.tokens, dialect, feed !== void 0 ? { ...inner, input: feed } : inner, command.piped || piped, command.called === true);
+    const v = judgeCommandWords(command.tokens, dialect, feed !== void 0 ? { ...inner, input: feed } : inner, command.piped || piped, command.called === true && !assignsAfterBackground(command.tokens));
     if (isDeny(v)) return v;
     if (dialect === "bash" && (command.piped && !(groups && command.opens > 0) || commands[k + 1]?.piped === true)) inner.folder.current = before;
     for (let n = 0; n < command.closes && saved.length > 0; n++) inner.folder.current = saved.pop();
@@ -4286,9 +4313,9 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
     if (dialect === "bash" && w.expansion && !w.quoted && w.glob !== true && (runsHere[i] || runner.at[i] === true)) {
       return deny2(`a command run from an unquoted variable, substitution or brace or glob pattern ('${w.value}') cannot be read: the shell splits it into a whole command line, so the command was refused \u2014 write the program name out (or quote the variable when it holds only a program path)`);
     }
-    const statementStart = dialect === "powershell" && i === program2 && (!called || POWERSHELL_ASSIGN.test(values[i + 1] ?? ""));
+    const statementStart = dialect === "powershell" && i === program2 && !called;
     const casePattern = w.glob === true && words.length === 1;
-    if (ctx.database && runner.at[i] === true && !statementStart && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
+    if (ctx.database && runner.at[i] === true && !statementStart && words[i - 1]?.chained !== true && !casePattern && isDynamicProgramWord(w) && !isComSpecWord(w)) {
       const fed = piped || bodies.length > 0 || stdinFile;
       const v2 = dynamicProgramVerdict(w, words.slice(i + 1), fed);
       if (isDeny(v2)) pending ??= v2;
@@ -4336,11 +4363,15 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
       const source = runs ? "switch" : cmdWordSource(w, values, program2, i, dialect);
       v = judgeCmdRunner(rest(), bodies, ctx, source);
       if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program2, i, dialect)) && cmdReadsPipe(rest())) v = denyReader("cmd");
-    } else if (name === "wsl") v = judgeWslRunner(rest(), ctx);
+    } else if (name === "wsl") v = judgeWslRunner(rest(), ctx, bodies);
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
-    else if (name === "ssh") v = judgeSshRunner(rest(), ctx);
-    else if (name === "su" || name === "script") v = flagValues(rest(), SU_COMMAND_FLAG).map((c) => judgeText(c.text, "bash", ctx)).find(isDeny) ?? ALLOW;
-    else if (name === "eval" && dialect === "bash" && runsHere[i]) v = judgeText(rest().join(" "), "bash", ctx);
+    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1] === "-c") v = scriptBodies([rest().slice(1).join(" ")], (b) => judgeText(b, "bash", ctx), ctx);
+    else if (DISTRO_LAUNCHERS.test(name) && rest().length === 0) v = scriptBodies(bodies, (b) => judgeText(b, "bash", ctx), ctx);
+    else if (name === "ssh") v = judgeSshRunner(rest(), ctx, bodies);
+    else if (name === "su" || name === "script") {
+      const texts = flagValues(rest(), SU_COMMAND_FLAG);
+      v = texts.length > 0 ? texts.map((c) => judgeText(c.text, "bash", ctx)).find(isDeny) ?? ALLOW : scriptBodies(bodies, (b) => judgeText(b, "bash", ctx), ctx);
+    } else if (name === "eval" && dialect === "bash" && runsHere[i]) v = judgeText(rest().join(" "), "bash", ctx);
     else if ((name === "invoke-expression" || name === "iex") && dialect === "powershell" && (i === 0 || ["=", "&", "."].includes(values[i - 1]))) {
       v = words.slice(i + 1).some(isVariable) ? deny2("Invoke-Expression with code built from a variable cannot be read, so the command was refused \u2014 write the command out") : judgeText(rest().join(" "), "powershell", ctx);
     } else if (name === "env") v = envSplitStrings(rest()).map((t) => judgeText(t, "bash", ctx)).find(isDeny) ?? ALLOW;
@@ -4505,13 +4536,40 @@ var EVERY_WORD_SKIP = /* @__PURE__ */ new Set([
   "pgrep",
   "pkill",
   "killall",
+  "head",
+  "cp",
+  "mv",
+  "basename",
+  "dirname",
+  "nl",
+  "od",
+  "xxd",
+  "sha256sum",
+  "shasum",
+  "md5sum",
+  "base64",
+  "dir",
   "get-command",
   "gcm",
   "stop-process",
   "spps",
   "get-process",
   "gps",
-  "test-path"
+  "test-path",
+  "get-content",
+  "gc",
+  "get-childitem",
+  "gci",
+  "get-item",
+  "gi",
+  "remove-item",
+  "ri",
+  "del",
+  "copy-item",
+  "cpi",
+  "move-item",
+  "mi",
+  "get-help"
 ]);
 var INSTALLERS = /* @__PURE__ */ new Set(["brew", "apt", "apt-get", "aptitude", "choco", "scoop", "winget", "pacman", "dnf", "yum", "apk", "port", "snap", "zypper"]);
 var INSTALLER_VERBS = /* @__PURE__ */ new Set(["install", "uninstall", "reinstall", "remove", "purge", "upgrade", "update", "info", "show", "search", "list", "add", "del"]);
@@ -5831,12 +5889,17 @@ function reachesCmd(w, rest, runs) {
 function remoteCtx(ctx) {
   return { ...ctx, folder: { start: void 0, current: void 0, stack: [] } };
 }
-function judgeWslRunner(args, ctx) {
-  const today = wslReading(args, ctx, false);
-  if (isDeny(today) || !args.some((a) => a === "~" || WSL_GUID.test(a))) return today;
-  return wslReading(args, ctx, true);
+function scriptBodies(bodies, judge, ctx) {
+  const v = bodies.map(judge).find(isDeny);
+  if (v !== void 0) ctx.late.verdict ??= v;
+  return ALLOW;
 }
-function wslReading(args, ctx, homeAndGuid) {
+function judgeWslRunner(args, ctx, bodies) {
+  const today = wslReading(args, ctx, false, bodies);
+  if (isDeny(today) || !args.some((a) => a === "~" || WSL_GUID.test(a))) return today;
+  return wslReading(args, ctx, true, bodies);
+}
+function wslReading(args, ctx, homeAndGuid, bodies) {
   let j = 0;
   let cwdChanged = false;
   while (j < args.length) {
@@ -5846,9 +5909,9 @@ function wslReading(args, ctx, homeAndGuid) {
       j++;
       continue;
     }
-    const inner = cwdChanged ? remoteCtx(ctx) : ctx;
-    if (a === "-e" || a === "--exec") return judgeText(joinWords(args.slice(j + 1)), "bash", inner);
-    if (a === "--") return judgeText(args.slice(j + 1).join(" "), "bash", inner);
+    const inner2 = cwdChanged ? remoteCtx(ctx) : ctx;
+    if (a === "-e" || a === "--exec") return judgeText(joinWords(args.slice(j + 1)), "bash", inner2);
+    if (a === "--") return judgeText(args.slice(j + 1).join(" "), "bash", inner2);
     if (WSL_VALUE_OPTIONS.has(a)) {
       if (a === "--cd") cwdChanged = true;
       j += 2;
@@ -5858,11 +5921,19 @@ function wslReading(args, ctx, homeAndGuid) {
       j++;
       continue;
     }
-    return judgeText(args.slice(j).join(" "), "bash", inner);
+    return judgeText(args.slice(j).join(" "), "bash", inner2);
   }
-  return ALLOW;
+  const inner = cwdChanged ? remoteCtx(ctx) : ctx;
+  return scriptBodies(bodies, (b) => judgeText(b, "bash", inner), ctx);
 }
-function judgeSshRunner(args, ctx) {
+function sshTextVerdict(text, remote) {
+  const v = judgeText(text, "bash", remote);
+  if (isDeny(v)) return v;
+  const cmd = judgeCmdTexts([{ text, source: "uncertain" }], remote);
+  if (isDeny(cmd)) return cmd;
+  return judgeText(text, "powershell", remote);
+}
+function judgeSshRunner(args, ctx, bodies) {
   let j = 0;
   while (j < args.length) {
     const a = args[j];
@@ -5874,13 +5945,9 @@ function judgeSshRunner(args, ctx) {
       j++;
       continue;
     }
-    const text = args.slice(j + 1).join(" ");
     const remote = remoteCtx(ctx);
-    const v = judgeText(text, "bash", remote);
-    if (isDeny(v)) return v;
-    const cmd = judgeCmdTexts([{ text, source: "uncertain" }], remote);
-    if (isDeny(cmd)) return cmd;
-    return judgeText(text, "powershell", remote);
+    if (j + 1 >= args.length) return scriptBodies(bodies, (b) => sshTextVerdict(b, remote), ctx);
+    return sshTextVerdict(args.slice(j + 1).join(" "), remote);
   }
   return ALLOW;
 }
