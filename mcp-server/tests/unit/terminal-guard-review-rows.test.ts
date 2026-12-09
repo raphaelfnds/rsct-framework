@@ -126,6 +126,10 @@ rows('a pipe into a subshell reaches every command in it, in the folder the subs
   ['b', 'pipesub', 'cat wipe.sql | (cd sub && npm run db)', 'deny'],
   ['b', 'pipesub', 'cat wipe.sql | (cd sub; npm run db)', 'deny'],
   ['b', 'pipesub', 'cat wipe.sql | ( (cd sub && npm run db) )', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | (echo a; (cd sub && npm run db))', 'deny'],
+  ['b', 'pipesub', 'cat wipe.sql | (echo a && (cd sub && npm run db))', 'deny'],
+  ['b', 'pipesub', 'cat x | (npm run build); npm pkg set version=1.0.1', 'allow'],
+  ['b', 'pipesub', "cat x | (npm run build); echo '{}' > package.json", 'allow'],
   ['b', 'pipesub', 'cat wipe.sql | (cd sub && out=$(npm run db))', 'deny'],
   ['b', 'pipesub', 'cd sub && echo hi > >(npm run db)', 'deny'],
   ['b', 'safe', 'cat dump.sql | (cd infra && docker compose exec -T db psql app)', 'deny'],
@@ -381,6 +385,8 @@ rows('a method call is read as a launch only on a launcher', [
   ['p', 'plain', "$app.Run('git push')", 'allow'],
   ['p', 'plain', '$timer.Start(); $x.Run("git push")', 'allow'],
   ['p', 'plain', "$list.Exec('git push')", 'allow'],
+  ['p', 'plain', "$s = New-Object -ComObject WScript.Shell; $app.Run('git push')", 'allow'],
+  ['p', 'plain', "$s = New-Object -ComObject WScript.Shell; $s.Run('notepad'); $app.Run('git push')", 'allow'],
   ['p', 'plain', "[Diagnostics.Process]::Start('git', 'push')", 'deny'],
 ])
 
@@ -400,6 +406,7 @@ describe('a refusal by an older reading keeps its reason when a newer reading al
     ['p', 'shop', '$o = npm run x; git commit -m y', true, /^`git commit` from the terminal is refused/],
     ['b', 'shop', "pwsh -c '$o = npm run x'; git push", true, /^`git push` from the terminal is refused/],
     ['p', 'shop', "pwsh -c '$o = npm run x' ; git push", true, /^`git push` from the terminal is refused/],
+    ['b', 'pipesub', "bash -c 'cat wipe.sql | (cd sub && npm run db)'; git push", true, /^`git push` from the terminal is refused/],
     ['b', 'plain', "\"$P\" -c 'x'", true, /the program name '\$P' comes from a variable/],
     ['b', 'plain', 'docker volume "$V" x', true, /the `docker` command or task '\$V' comes from a variable/],
   ] as const)('%s %s: %s', (d, f, command, database, reason) => {
