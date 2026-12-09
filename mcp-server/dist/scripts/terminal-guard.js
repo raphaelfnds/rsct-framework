@@ -2410,29 +2410,23 @@ function arithmeticReading(text, at, end, dialect) {
   return text[at + 2] === "(" ? substitutionsIn(text.slice(at + 1, end), dialect) : [];
 }
 function substitutionsIn(text, dialect) {
+  const older = olderSubstitutionsIn(text, dialect);
+  const seen = new Set(older);
+  return [...older, ...addedSubstitutionsIn(text, dialect).filter((s) => !seen.has(s))];
+}
+function olderSubstitutionsIn(text, dialect) {
   const found = [];
-  const open = [];
   let i = 0;
   while (i < text.length) {
-    while (open.length > 0 && open[open.length - 1] <= i) open.pop();
     const c = text[i];
     if (c === "\\") {
       i += 2;
       continue;
     }
-    if (c === "$" && text[i + 1] === "(" && text[i + 2] === "(" && open.length >= MAX_DEPTH) {
-      i++;
-      continue;
-    }
-    if (c === "$" && text[i + 1] === "(" && !isArithmetic(text, i, dialect)) {
+    if (c === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
       const { inner, end } = readBalanced(text, i + 2, "(", ")");
       found.push(inner);
-      if (text[i + 2] !== "(") {
-        i = end;
-        continue;
-      }
-      open.push(end);
-      i++;
+      i = end;
       continue;
     }
     if (dialect === "bash" && c === "`") {
@@ -2445,7 +2439,48 @@ function substitutionsIn(text, dialect) {
   }
   return found;
 }
-function lex(text, dialect, chain = false) {
+function addedSubstitutionsIn(text, dialect) {
+  const found = [];
+  const open = [];
+  let view = text;
+  let i = 0;
+  while (i < text.length) {
+    while (open.length > 0 && open[open.length - 1] <= i) {
+      open.pop();
+      view = open.length > 0 ? text.slice(0, open[open.length - 1]) : text;
+    }
+    const c = view[i];
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === "$" && view[i + 1] === "(" && view[i + 2] === "(" && open.length >= MAX_DEPTH) {
+      i++;
+      continue;
+    }
+    if (c === "$" && view[i + 1] === "(" && !isArithmetic(view, i, dialect)) {
+      const { inner, end } = readBalanced(view, i + 2, "(", ")");
+      found.push(inner);
+      if (view[i + 2] !== "(") {
+        i = end;
+        continue;
+      }
+      open.push(end);
+      view = text.slice(0, end);
+      i++;
+      continue;
+    }
+    if (dialect === "bash" && c === "`") {
+      const { inner, end } = readBacktick(view, i + 1);
+      found.push(inner);
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return found;
+}
+function lex(text, dialect, chain = false, mainArithmetic = false) {
   const tokens = [];
   const nested = [];
   const pendingHeredocs = [];
@@ -2656,7 +2691,7 @@ function lex(text, dialect, chain = false) {
           continue;
         }
         if (d === '"') break;
-        if (d === "$" && text[j + 1] === "(" && !isArithmetic(text, j, dialect)) {
+        if (d === "$" && text[j + 1] === "(" && !(mainArithmetic ? text[j + 2] === "(" : isArithmetic(text, j, dialect))) {
           const { inner, end } = readBalanced(text, j + 2, "(", ")");
           pushNested({ text: inner, dialect });
           for (const s of arithmeticReading(text, j, end, dialect)) pushNested({ text: s, dialect });
@@ -2718,7 +2753,7 @@ function lex(text, dialect, chain = false) {
     }
     if (c === "$") {
       if (next === "(") {
-        if (isArithmetic(text, i, dialect)) {
+        if (mainArithmetic ? text[i + 2] === "(" : isArithmetic(text, i, dialect)) {
           const { inner: inner2, end: end2 } = readBalanced(text, i + 3, "(", ")");
           for (const s of substitutionsIn(inner2, dialect)) pushNested({ text: s, dialect });
           i = text[end2] === ")" ? end2 + 1 : end2;
@@ -3473,7 +3508,7 @@ function unitLineEnv(unit) {
   if (powershell && /setenvironmentvariable/i.test(unit.text)) opaque("[Environment]::SetEnvironmentVariable sets an environment variable the guard does not read");
   let reads = false;
   let exports = false;
-  for (const command of splitCommands(lex(unit.text, unit.dialect, unit.chain === true).tokens)) {
+  for (const command of splitCommands(lex(unit.text, unit.dialect, unit.chain === true, unit.arithmetic === true).tokens)) {
     const words = wordsOf(command.tokens);
     const values = words.map((w) => w.value);
     const names = values.map(programName);
@@ -3947,8 +3982,10 @@ function judgeText(text, dialect, ctx, firstPiped = false) {
     if (k !== -1) nestedAt[k].push(n);
   }
   const fed = feedGroups(commands) || dialect === "bash" && commands.some((c, k) => c.piped && nestedAt[k].length > 0);
-  const unitBefore = dialect === "powershell" || fed ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit;
+  const arithmetic = text.includes("$((");
+  const unitBefore = dialect === "powershell" || fed || arithmetic ? { wrote: new Set(inner.unit.wrote), wroteUnknown: inner.unit.wroteUnknown } : inner.unit;
   const v = judgeCommandList(commands, dialect, inner, nestedAt, here);
+  if (!isDeny(v) && arithmetic) mainArithmeticReading(text, dialect, ctx, lexed, firstPiped, start, here, unitBefore);
   if (!isDeny(v) && fed) {
     const late = judgeCommandList(commands, dialect, { ...inner, folder: { start, current: here, stack: [] }, unit: unitBefore }, nestedAt, here, true);
     if (isDeny(late)) ctx.late.verdict ??= late;
@@ -3971,6 +4008,31 @@ function judgeText(text, dialect, ctx, firstPiped = false) {
     powerShellPasses(chained, chainedAt, true, () => ({ ...fresh(), units }), here, ctx);
   }
   return ALLOW;
+}
+function mainArithmeticReading(text, dialect, ctx, lexed, firstPiped, start, here, unitBefore) {
+  const relexed = lex(text, dialect, false, true);
+  if (sameTokens(relexed.tokens, lexed.tokens)) return;
+  const commands = splitCommands(relexed.tokens, firstPiped);
+  const words = commands.map((c) => wordsOf(c.tokens).map((w) => w.value).join(" ")).join("\n");
+  const inner = {
+    ...ctx,
+    depth: ctx.depth + 1,
+    folder: { start, current: here, stack: [] },
+    unit: { wrote: new Set(unitBefore.wrote), wroteUnknown: unitBefore.wroteUnknown },
+    units: [...ctx.units, { text, dialect, words, arithmetic: true }]
+  };
+  const nestedAt = commands.map(() => []);
+  for (const n of relexed.nested) {
+    const v2 = judgeText(n.text, n.dialect, inner, n.piped === true);
+    if (isDeny(v2)) {
+      ctx.late.verdict ??= v2;
+      return;
+    }
+    const k = commandAt(commands, n.at);
+    if (k !== -1) nestedAt[k].push(n);
+  }
+  const v = judgeCommandList(commands, dialect, inner, nestedAt, here);
+  if (isDeny(v)) ctx.late.verdict ??= v;
 }
 function sameTokens(a, b) {
   return a === b || a.length === b.length && a.every((t, k) => t.kind === b[k].kind && (t.kind !== "word" || t.value === b[k].value));
@@ -4756,12 +4818,23 @@ function everyWordVerdict(words, main, ctx) {
   }
   return ALLOW;
 }
+var unitsIds = /* @__PURE__ */ new WeakMap();
+var unitsCount = 0;
+function unitsId(units) {
+  let id = unitsIds.get(units);
+  if (id === void 0) unitsIds.set(units, id = ++unitsCount);
+  return id;
+}
+function wordState(ctx) {
+  return JSON.stringify([ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
+}
 function wordManagerVerdict(call, ctx) {
-  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, ctx.units.map((u) => [u.text, u.dialect, u.chain === true]), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown]);
+  const before = wordState(ctx);
+  const key = JSON.stringify(["words", call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, unitsId(ctx.units), before]);
   const known = ctx.pkg.memo.get(key);
   if (known !== void 0 && known !== null) return known;
   const v = judgeManager(call, ctx, false);
-  ctx.pkg.memo.set(key, v);
+  if (wordState(ctx) === before) ctx.pkg.memo.set(key, v);
   return v;
 }
 function argumentLineVerdict(text, ctx) {
@@ -5957,11 +6030,16 @@ function scriptBodies(bodies, judge, ctx) {
   return ALLOW;
 }
 function judgeWslRunner(args, ctx, bodies) {
-  const today = wslReading(args, ctx, false, bodies);
-  if (isDeny(today) || !args.some((a) => a === "~" || WSL_GUID.test(a) || a === "--parent-console")) return today;
-  return wslReading(args, ctx, true, bodies);
+  const today = wslReading(args, ctx, false, WSL_VALUE_OPTIONS, bodies);
+  if (isDeny(today)) return today;
+  if (args.some((a) => a === "~" || WSL_GUID.test(a))) {
+    const skipped = wslReading(args, ctx, true, WSL_VALUE_OPTIONS, bodies);
+    if (isDeny(skipped)) return skipped;
+  }
+  if (!args.includes("--parent-console")) return today;
+  return wslReading(args, ctx, true, WSL_LATER_VALUE_OPTIONS, bodies);
 }
-function wslReading(args, ctx, later, bodies) {
+function wslReading(args, ctx, later, valueOptions, bodies) {
   let j = 0;
   let cwdChanged = false;
   while (j < args.length) {
@@ -5974,7 +6052,7 @@ function wslReading(args, ctx, later, bodies) {
     const inner2 = cwdChanged ? remoteCtx(ctx) : ctx;
     if (a === "-e" || a === "--exec") return judgeText(joinWords(args.slice(j + 1)), "bash", inner2);
     if (a === "--") return judgeText(args.slice(j + 1).join(" "), "bash", inner2);
-    if ((later ? WSL_LATER_VALUE_OPTIONS : WSL_VALUE_OPTIONS).has(a)) {
+    if (valueOptions.has(a)) {
       if (a === "--cd") cwdChanged = true;
       j += 2;
       continue;
