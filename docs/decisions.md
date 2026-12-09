@@ -3992,7 +3992,12 @@ manager pointed at a folder from a variable (`npm --prefix "$d" run x`, `pnpm -C
 `--chdir` (`env -C packages/a npm run x`);
 text after a PowerShell launcher type is scanned in time that grows with the square of a quoted
 string's length, and substitutions nested in commands a pipe feeds are read again at each level,
-so time doubles with each level: a long string or deep nesting fails closed at the time budget.
+so time doubles with each level: a long string or deep nesting fails closed at the time budget;
+a command the guard is still judging when the hook's time limit runs out (600 s by default in
+Claude Code) runs, as long as node has not run out of memory first: the 5 s budget is checked
+between readings, and nothing stops one reading that runs long. Every input of this kind the
+reviews built is now refused in under a second on Linux; a worker thread with its own timer is
+left for a later release.
 The refusals of decision 5 stay off with the database rules off; the git rule's whole-word value
 (`''"$G" push`) is read with them off too.
 
@@ -4000,7 +4005,10 @@ The refusals of decision 5 stay off with the database rules off; the git rule's 
 `-substitution-position.test.ts`, `-input-inner.test.ts`, `-dynamic-program.test.ts`,
 `-wsl-grammar.test.ts`, `-launchers.test.ts`, `-definitions.test.ts`, `-alias-folder.test.ts` (with
 one real-git case), `-review-rows.test.ts` (the fixes of the first, second and third reviews, each
-block failing on the code before it, and rows pinning readings no other test pins) and `tests/unit/database-laravel-env.test.ts`, a named mutation per rule; the
+block failing on the code before it, and rows pinning readings no other test pins), `tests/unit/database-laravel-env.test.ts`, a named mutation per rule, and
+`tests/bash/hook-registration.test.ts`, which runs the reviews' heaviest inputs through the
+registered hook line on the three systems and requires exit 2 with the guard's refusal within
+30 s each (it fails on the guard of the two rounds before); the
 habit rows, each block's rows and the loosening sweep live outside the repository. The guard is a
 hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
 
