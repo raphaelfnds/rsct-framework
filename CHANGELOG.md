@@ -38,8 +38,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is for `cmd` without a switch, also behind `winpty` (with wrappers and their values around it),
   `start` (after a title and its switches, and through the program it runs), `env -S CMD`,
   PowerShell's `&` or ComSpec. The imitation checks the guard's 5-second budget between its
-  readings and refuses once it runs out, and a command whose cmd readings build more than 16 MiB
-  of lines is refused. On
+  readings and refuses once it runs out. On
   Linux and macOS a cmd folder on a drive or rooted at a backslash counts as unknown, and one
   rooted at `/` is read both as that folder and as an unknown one (a `cd` target starting with
   `/d`, and any target starting with `//`, stays unknown on every OS). Package
@@ -48,7 +47,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   passes now. New refusals include `cmd /c echo %PATH%` and package scripts such as
   `echo %npm_package_version%` or `mocha --grep "^unit"`, and on Linux and macOS, after `cd /…` or
   `pushd /…` in cmd text, a Laravel test run, a script the starting folder refuses, or a script
-  run after a write to a package file. A project gets the new guard when
+  run after a write to a package file. A command whose cmd readings, strict or imitating, read
+  and build more than 16 MiB is refused. A project gets the new guard when
   `/rsct-setup` refreshes `.rsct/scripts/`.
 - **The terminal guard reads more of what a command really runs** (ADR-051). It also reads a
   PowerShell command behind an assignment (`$out = php artisan test`) or after `return`, `throw`
@@ -79,7 +79,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `dotenv`, …), php configuration options, another `--bootstrap`, the file `--env` or `APP_ENV`
   loads and a configuration cache. An env file that starts with a UTF-8 byte order mark (common
   for files saved on Windows) is now read from its first key, also by ADR-038's `.env.testing`
-  check. A variable the line writes more than 64 times counts as a write the guard cannot read.
+  check. A variable the line writes more than 64 times counts as a write the guard cannot read; a
+  PowerShell statement with more than 64 assignments in a row before its command is refused; the
+  text a `ProcessStartInfo` variable adds each time a .NET launcher names it counts toward the
+  64 KiB a command may hold.
   These readings run after the existing ones and only add
   refusals; a command refused before is still refused, in most cases with the same reason (on a
   line of several commands a new refusal of an earlier command can come first). New refusals

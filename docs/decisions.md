@@ -3482,21 +3482,23 @@ runs is read, which narrows the named limit on Windows programs that run a comma
   pass 372 of 990 generated commands the guard refused (a `cd` or `pushd` into a project whose
   script is refused, then a script run, through `cmd.exe /c`, `cmd /k` or `ssh`), since a script
   run after a folder the guard does not know is looked up in the starting folder.
-- MEASURED 2026-12-09 on Linux, the compiled hook, for `cmd "for %i in (<16,000 characters>) do
-  echo <16,000 %i>" & git push` (a 48 KB command): before the `for` items counted toward the 64 KiB
-  budget, an earlier revision of this change grew past 4 GB and aborted after 32 s with exit code
-  134, which refuses nothing, where the 2.27.0 hook refuses the `git push` in about 40 ms; now the
-  hook refuses it in about 40 ms, under 70 MB. Charging each filled text whole, not what filling
+- MEASURED 2026-12-09 on Linux, the compiled guard script run with `node`, for `cmd "for %i in
+  (<16,000 characters>) do echo <16,000 %i>" & git push` (a 48 KB command): before the `for` items
+  counted toward the 64 KiB budget, an earlier revision of this change grew past 4 GB and node
+  aborted after 32 s with exit code 134 — the registered hook line's `|| exit 2` (ADR-028) turns
+  that into a refusal, late and at that memory — where 2.27.0 refuses the `git push` in about
+  40 ms; now the guard refuses it in about 40 ms, under 70 MB. Charging each filled text whole, not what filling
   adds, refused a 20 KB here-document for `ssh` with a two-item `for` that 2.27.0 allows.
-- MEASURED 2026-12-09 on Linux, the compiled hook, for 64 KB cmd texts whose builtin lines
-  (`call`, `if`, `do`) copy the rest of the line once per word and whose quote, `%`, `!`, caret
-  and parenthesis readings multiply those copies, before `& git push`: before the cmd readings
-  counted toward a budget they built up to 4.6 GB of lines and the hook aborted with exit code 134
-  after about 4 s (2.27.0 refuses the `git push` in about 50 ms); now the hook exits with code 2
-  for each of the 29 such inputs of a review that 2.27.0 refuses, in at most 2.6 s and 434 MB.
-  Over about 45,000 rows of the review sweeps, 150,000 generated commands and the 3,875 package
-  scripts of the corpus, the most one command builds is 3.9 KB; the largest limit row of
-  `tests/unit/terminal-guard-limits.test.ts` builds 8.5 MB and is still allowed.
+- MEASURED 2026-12-09 on Linux, the compiled guard script run with `node`, for 64 KB cmd texts
+  whose builtin lines (`call`, `if`, `do`) copy the rest of the line once per word and whose quote,
+  `%`, `!`, caret and parenthesis readings multiply those copies, before `& git push`: before the
+  cmd readings counted toward a budget they built up to 4.6 GB of lines and node aborted with exit
+  code 134 after about 4 s (refused through `|| exit 2`; 2.27.0 refuses the `git push` in about
+  50 ms); now the guard exits with code 2 for each of the 29 such inputs of a review that 2.27.0
+  refuses, in at most 0.4 s and 173 MB. Over about 45,000 rows of the review sweeps, 150,000
+  generated commands and the 3,875 package scripts of the corpus, the most the cmd readings of one
+  command read and build is 6.1 KB; the largest limit row of
+  `tests/unit/terminal-guard-limits.test.ts` reads and builds 9.1 MB and is still allowed.
 
 **Decision**:
 1. A cmd reading runs after the existing readings, and a command is refused if any reading refuses.
@@ -3583,8 +3585,8 @@ runs is read, which narrows the named limit on Windows programs that run a comma
    filled into its loop variables, add more than the 64 KiB a command and its package scripts may
    hold together (what filling adds to the text counts toward that budget while it is built, and
    building stops once the budget is over); and a command whose cmd readings, in both readers and
-   over every cmd text of the command, build more than 16 MiB of lines (each line counts as it is
-   built, and reading stops once the budget is over).
+   over every cmd text of the command, read and build more than 16 MiB (the text each reading
+   reads and each line it builds count as they come, and reading stops once the budget is over).
 5. Both readers: operators by cmd's quote state, plus a reading where quotes do not protect them and
    one that splits at every parenthesis (in the strict reading, a construct only those two readings
    show does not refuse); every word after `if`, `else`, `call`, `start` or `do` may start the
@@ -3675,8 +3677,8 @@ scripts, one hook-level PowerShell call) and `tests/unit/terminal-guard-cmd-rows
 each names the code change that turns it red, or is pinned; refusal reasons compared in full, except
 one row whose reason depends on the OS the tests run on, where only the refusal is compared), plus
 rows in `tests/unit/terminal-guard-limits.test.ts` that keep nested cmd text, long runs of slashes
-after `cmd` and thousands of unclosed `for` headers under the time bound, and a row in
-`tests/unit/terminal-guard-review-rows.test.ts` that refuse by size, in bounded time, a `for` item
+after `cmd` and thousands of unclosed `for` headers under the time bound, and in
+`tests/unit/terminal-guard-review-rows.test.ts`, rows that refuse by size, in bounded time, a `for` item
 filled into thousands of loop variables and cmd text whose readings pass 16 MiB, and allow a 20 KB
 here-document with a two-item `for`.
 The guard is a hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
@@ -3706,7 +3708,7 @@ unchanged and still run first.
   is cheap. This ADR fixes the habit forms found so far and the cheap definitions; the rest of the
   same causes is left to later releases.
 - MEASURED 2026-12-08, and again 2026-12-09 after four review rounds, two final reviews of the
-  whole change and four reviews of their fixes, on Linux, the compiled guard (the guard only decides;
+  whole change and five reviews of their fixes, on Linux, the compiled guard (the guard only decides;
   nothing runs): every row that 2.27.0 or the ADR-050 guard refuses is still refused, over 4,526
   distinct rows (review rows,
   refuter rows, the habit rows, each block's own rows and controls, and the reviewers' generated
@@ -3714,12 +3716,22 @@ unchanged and still run first.
   200,000 from the second and about 725,000 from the first three reviews of their fixes; of the 3,875
   package scripts of the corpus, none is newly refused beyond ADR-050's; the 101 bash blocks of
   `prompts/*.md` (each with the database rules on and off) and 266 Windows one-liners are judged
-  as before. On the 64 KiB nested-`cmd` limit case the guard takes about 165 ms, against about
-  115 ms for the ADR-050 guard and 26 ms for 2.27.0.
-- MEASURED 2026-12-09 on Linux, the compiled hook, for `cmd /c echo hi; sudo …(S) DB_URL=x …(W)
-  true & git push`: each `sudo` read every word after it as a write, and each write copied the
-  values written before, so 400 × 400 took 62 s and 750 × 750 had not finished after 1,200 s,
-  where 2.27.0 refuses in about 40 ms; now 1,000 × 1,000 is refused in about 0.2 s.
+  as before. On the 64 KiB nested-`cmd` limit case the guard takes about 170 ms, against about
+  120 ms for the ADR-050 guard and 26 ms for 2.27.0.
+- MEASURED 2026-12-09 on Linux, the compiled guard script run with `node`, for `cmd /c echo hi;
+  sudo …(S) DB_URL=x …(W) true & git push`: each `sudo` read every word after it as a write, and
+  each write copied the values written before, so 400 × 400 took 62 s and 750 × 750 had not
+  finished after 1,200 s — past the 600 s Claude Code gives a hook by default — where 2.27.0
+  refuses in about 40 ms; now 1,000 × 1,000 is refused in about 0.2 s.
+- MEASURED 2026-12-09 on Linux, the compiled guard script run with `node`, each input below
+  64 KiB and followed by `git push`, which 2.27.0 refuses in 30–130 ms: 1,500 package-file writes
+  under a 4,000-character folder, then 4,000 `cmd` words — memo keys copied every write, and node
+  aborted with exit code 134 at 4.28 GB (refused through `|| exit 2`); now refused in 0.36 s at
+  103 MB. A `ProcessStartInfo` of 36,000 characters named 3,600 times by
+  `[diagnostics.process]::start` — a 130 MB command line, exit code 134 at 4.33 GB after 19.6 s;
+  now refused in 0.05 s. A PowerShell statement of 21,600 glued
+  assignments — refused by the time budget after 6.4 s; now refused in 0.06 s. 1,000 `cmd` words
+  each reading the rest of the line — 4.2 s; now refused by the 16 MiB reading budget in 0.8 s.
 
 **Decision**:
 1. Added, never replaced. Each reading below runs after the readings of 2.27.0 and ADR-050, and no
@@ -3740,7 +3752,8 @@ unchanged and still run first.
    comma list. A quoted string there is a value (`$runner = 'phpunit'`); a call operator `&` after
    an assignment, `return`, a hashtable key or `foreach (… in` runs the command that follows
    (`$r = & $exe …`). The pass starts from the folder of the text and sees only the package-file
-   writes made before each command, not those made later on the line.
+   writes made before each command, not those made later on the line. A statement with more than
+   64 assignments in a row before its command is refused.
 3. Substitutions where they run: a substitution, and a here-document body with its substitutions,
    is also judged at its own command, in the folder current there, when that differs from the
    folder the text starts in (where it is still judged first). A here-document body is also tied
@@ -3863,7 +3876,9 @@ unchanged and still run first.
    `Invoke-CimMethod`, with `New-Object` taking any prefix of `-ComObject` and `-TypeName` — is
    read when it is written in the command as literal text (a command line
    in bash, cmd and PowerShell; a script in PowerShell); one the guard cannot tie to literal text
-   is refused. `wmic … call create X` reads `X`.
+   is refused, and the text a `ProcessStartInfo` variable adds each time a launcher names it counts
+   toward the 64 KiB a command may hold (past that the command is refused). `wmic … call create X`
+   reads `X`.
 9. The environment of a Laravel test run (with the database test rule on), after ADR-038's check
    allows it:
    - every write the line makes to `DB_CONNECTION`, `DB_DATABASE`, `DB_URL` or `DATABASE_URL` —
