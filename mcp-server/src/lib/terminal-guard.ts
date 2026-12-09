@@ -158,7 +158,8 @@ const GIT_BUILTINS = new Set(
 const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish', 'csh', 'tcsh', 'yash', 'posh'])
 const POWERSHELLS = new Set(['powershell', 'pwsh', 'powershell_ise'])
 const DISTRO_LAUNCHERS = /^(ubuntu[\d.]*|debian|kali|kali-linux|opensuse[\w.-]*|sles[\w.-]*|fedora[\w.-]*|alpine|oraclelinux[\w.-]*|almalinux[\w.-]*)$/
-const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id', '--parent-console'])
+const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type', '--distribution-id'])
+const WSL_LATER_VALUE_OPTIONS = new Set([...WSL_VALUE_OPTIONS, '--parent-console'])
 const WSL_GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/
 const SSH_VALUE_OPTIONS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w', '-B'])
 type CodeFlag = { separate: RegExp; attached: RegExp; switches?: RegExp }
@@ -273,6 +274,7 @@ interface PackageState {
   memo: Map<string, TerminalVerdict | null>
   lists: Map<string, PackageListing>
   bytes: number
+  running: string[]
 }
 
 interface Ctx {
@@ -465,17 +467,28 @@ function arithmeticReading(text: string, at: number, end: number, dialect: Shell
 
 function substitutionsIn(text: string, dialect: ShellDialect): string[] {
   const found: string[] = []
+  const open: number[] = []
   let i = 0
   while (i < text.length) {
+    while (open.length > 0 && open[open.length - 1]! <= i) open.pop()
     const c = text[i]!
     if (c === '\\') {
       i += 2
       continue
     }
+    if (c === '$' && text[i + 1] === '(' && text[i + 2] === '(' && open.length >= MAX_DEPTH) {
+      i++
+      continue
+    }
     if (c === '$' && text[i + 1] === '(' && !isArithmetic(text, i, dialect)) {
       const { inner, end } = readBalanced(text, i + 2, '(', ')')
-      found.push(inner, ...arithmeticReading(text, i, end, dialect))
-      i = end
+      found.push(inner)
+      if (text[i + 2] !== '(') {
+        i = end
+        continue
+      }
+      open.push(end)
+      i++
       continue
     }
     if (dialect === 'bash' && c === '`') {
@@ -2793,7 +2806,7 @@ function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdic
     if (isDeny(reader)) return reader
     const call = managerCall(name, after)
     if (call !== null) {
-      const v = judgeManager(call, ctx, false)
+      const v = wordManagerVerdict(call, ctx)
       if (isDeny(v)) return v
     }
     if (ctx.database && !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name) && !(DB_CLIENTS.get(name)?.mode === 'sqlite' && !after.some(mayBeSqliteInput))) {
@@ -2806,6 +2819,15 @@ function everyWordVerdict(words: Word[], main: number, ctx: Ctx): TerminalVerdic
     }
   }
   return ALLOW
+}
+
+function wordManagerVerdict(call: ManagerCall, ctx: Ctx): TerminalVerdict {
+  const key = JSON.stringify(['words', call, ctx.pkg.running, ctx.depth, ctx.aliasDepth, ctx.folder.current ?? null, ctx.folder.start ?? null, ctx.folder.stack, ctx.units.map((u) => [u.text, u.dialect, u.chain === true]), [...ctx.unit.wrote].sort(), ctx.unit.wroteUnknown])
+  const known = ctx.pkg.memo.get(key)
+  if (known !== undefined && known !== null) return known
+  const v = judgeManager(call, ctx, false)
+  ctx.pkg.memo.set(key, v)
+  return v
 }
 
 function argumentLineVerdict(text: string, ctx: Ctx): TerminalVerdict {
@@ -2824,7 +2846,7 @@ function argumentLineVerdict(text: string, ctx: Ctx): TerminalVerdict {
       if (isDeny(reader)) return reader
       const call = managerCall(name, after)
       if (call !== null) {
-        const v = judgeManager(call, ctx, false)
+        const v = wordManagerVerdict(call, ctx)
         if (isDeny(v)) return v
       }
       if (ctx.database && (k === main || (!isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name)))) {
@@ -3352,11 +3374,13 @@ function judgeScriptName(manager: Manager, path: string, json: Record<string, un
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames('init or clone', ctx.units) : ALLOW
   if (texts.length === 0) return ALLOW
   ctx.pkg.memo.set(running, null)
+  ctx.pkg.running.push(running)
   const lateBefore = ctx.late.verdict
   const v = judgeScriptTexts(texts, dirname(path), ctx)
   const late = ctx.late.verdict
   if (lateBefore === null && late !== null && isDeny(late)) ctx.late.verdict = deny(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${late.reason}`)
   ctx.pkg.memo.delete(running)
+  ctx.pkg.running.pop()
   const verdict = isDeny(v) ? deny(`the ${basename(path)} script '${name}' that this command runs is refused (${path}): ${v.reason}`) : ALLOW
   ctx.pkg.memo.set(key, verdict)
   return verdict
@@ -4054,16 +4078,16 @@ function scriptBodies(bodies: string[], judge: (body: string) => TerminalVerdict
 
 function judgeWslRunner(args: string[], ctx: Ctx, bodies: string[] | null): TerminalVerdict {
   const today = wslReading(args, ctx, false, bodies)
-  if (isDeny(today) || !args.some((a) => a === '~' || WSL_GUID.test(a))) return today
+  if (isDeny(today) || !args.some((a) => a === '~' || WSL_GUID.test(a) || a === '--parent-console')) return today
   return wslReading(args, ctx, true, bodies)
 }
 
-function wslReading(args: string[], ctx: Ctx, homeAndGuid: boolean, bodies: string[] | null): TerminalVerdict {
+function wslReading(args: string[], ctx: Ctx, later: boolean, bodies: string[] | null): TerminalVerdict {
   let j = 0
   let cwdChanged = false
   while (j < args.length) {
     const a = args[j]!
-    if (homeAndGuid && (a === '~' || WSL_GUID.test(a))) {
+    if (later && (a === '~' || WSL_GUID.test(a))) {
       if (a === '~') cwdChanged = true
       j++
       continue
@@ -4071,7 +4095,7 @@ function wslReading(args: string[], ctx: Ctx, homeAndGuid: boolean, bodies: stri
     const inner = cwdChanged ? remoteCtx(ctx) : ctx
     if (a === '-e' || a === '--exec') return judgeText(joinWords(args.slice(j + 1), 'bash'), 'bash', inner)
     if (a === '--') return judgeText(args.slice(j + 1).join(' '), 'bash', inner)
-    if (WSL_VALUE_OPTIONS.has(a)) {
+    if ((later ? WSL_LATER_VALUE_OPTIONS : WSL_VALUE_OPTIONS).has(a)) {
       if (a === '--cd') cwdChanged = true
       j += 2
       continue
@@ -4190,13 +4214,20 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
       memo: new Map(),
       lists: new Map(),
       bytes: Buffer.byteLength(text, 'utf8'),
+      running: [],
     },
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
     units: [],
     late: { verdict: null },
   }
-  const v = judgeText(text, options.dialect ?? 'bash', ctx)
+  let v: TerminalVerdict
+  try {
+    v = judgeText(text, options.dialect ?? 'bash', ctx)
+  } catch (err) {
+    if (err instanceof RangeError && /call stack/i.test(err.message)) return deny('the command nests shells, substitutions or parentheses too deeply to be read; write it out plainly')
+    throw err
+  }
   return isDeny(v) ? v : (ctx.late.verdict ?? ALLOW)
 }
 
