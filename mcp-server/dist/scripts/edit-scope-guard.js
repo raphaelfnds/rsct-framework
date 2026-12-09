@@ -5010,7 +5010,7 @@ var INTERPRETER_FLAGS = /* @__PURE__ */ new Map([
   ["pythonw", PYTHON_CODE_FLAG],
   ["perl", { separate: /^-[acnpstTuUvwWXl0-9fg]*[eE]$/, attached: /^-[acnpstTuUvwWXl0-9fg]*[eE](.+)$/s, switches: /^-[acnpstTuUvwWXl0-9fg]+$/ }],
   ["ruby", { separate: /^-[acdlnpsSvwyU0-9]*e$/, attached: /^-[acdlnpsSvwyU0-9]*e(.+)$/s, switches: /^-[acdlnpsSvwyU0-9]+$/ }],
-  ["php", { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHiqsvw]+$/, values: /^--(?:define|php-ini|zend-extension)$/ }]
+  ["php", { separate: /^-r$/, attached: /^-r(.+)$/s, switches: /^-[aChHiqsvw]+$/ }]
 ]);
 ["-C", ...GIT_VALUE_OPTIONS].join("|");
 function decodeUnicodeEscapes(text) {
