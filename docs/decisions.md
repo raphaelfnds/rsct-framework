@@ -3682,15 +3682,15 @@ unchanged and still run first.
   is fixed; a form that only an intent to evade would produce becomes a named limit, fixed when it
   is cheap. This ADR fixes the habit forms found so far and the cheap definitions; the rest of the
   same causes is left to later releases.
-- MEASURED 2026-12-08, and again 2026-12-09 after four review rounds, on Linux, the compiled guard
-  (the guard only decides; nothing runs): every row that 2.27.0 or the ADR-050 guard refuses is
-  still refused, over 4,526 distinct rows (review rows, refuter rows, the habit rows, each block's
-  own rows and controls, and the reviewers' generated sweeps) and 450,000 generated commands; of
-  the 3,875 package scripts of the corpus, none is newly refused beyond ADR-050's; the 202 bash
-  blocks of `prompts/*.md` (with the database rules on and off) and 266 Windows one-liners are
-  judged as before. On the 64 KiB nested-`cmd` limit case, measured in one run on a loaded
-  machine, the guard takes about 200 ms, against about 150 ms for the ADR-050 guard and 33 ms for
-  2.27.0.
+- MEASURED 2026-12-08, and again 2026-12-09 after four review rounds and a final review of the
+  whole change, on Linux, the compiled guard (the guard only decides; nothing runs): every row
+  that 2.27.0 or the ADR-050 guard refuses is still refused, over 4,526 distinct rows (review rows,
+  refuter rows, the habit rows, each block's own rows and controls, and the reviewers' generated
+  sweeps), 450,000 generated commands and the final reviewer's 466,248 commands; of the 3,875
+  package scripts of the corpus, none is newly refused beyond ADR-050's; the 101 bash blocks of
+  `prompts/*.md` (each with the database rules on and off) and 266 Windows one-liners are judged
+  as before. On the 64 KiB nested-`cmd` limit case the guard takes about 185 ms, against about
+  130 ms for the ADR-050 guard and 29 ms for 2.27.0.
 
 **Decision**:
 1. Added, never replaced. Each reading below runs after the readings of 2.27.0 and ADR-050. A
@@ -3714,6 +3714,10 @@ unchanged and still run first.
    otherwise (`out=$((cd x && git push) 2>&1)`) it is a substitution that holds a subshell. In
    PowerShell, which has no `$((` arithmetic, it is always a subexpression (`$((git push))`). The
    substitutions written inside such a `$((` are also read as 2.27.0 read them, quotes or not.
+   Within one text, such a `$((` nested more than eight deep in others is read only as 2.27.0
+   read it; the guard meets it again when it judges the outer ones, and nesting past its depth
+   limit is refused. A command nested so deeply that the guard runs out of stack (thousands of
+   parentheses) is refused with that reason instead of failing the guard.
 4. Input reaches the inner command: the pipe, the `<` file and here-document or here-string bodies
    given to a command are handed, kind by kind, to every text it re-reads, unless that text's
    command has input of its own (its own pipe, `<` file or body wins) — shells, `ssh` (and its
@@ -3764,10 +3768,12 @@ unchanged and still run first.
    as in 2.27.0 (`psql $ARGS`, `psql "$X" app`, `psql -h ${PGHOST:-localhost}`,
    `psql $env:PGDATABASE`, `psql -d $db.Name`).
 6. `wsl`: a leading distribution GUID (with or without braces) and `~` are skipped before the
-   command; `-d`, `--distribution`, `--distribution-id`, `-u`, `--user`, `--cd`, `--shell-type` and
-   `--parent-console` take a value; `--system` is a flag; the command starts at `-e`, `--exec`,
-   `--` or the first other word. `~` and `--cd` give a folder the guard does not know, as `--cd`
-   did. PowerShell's `bash ~ …` is read the same way.
+   command; `-d`, `--distribution`, `--distribution-id`, `-u`, `--user`, `--cd` and `--shell-type`
+   take a value; `--parent-console` is read both ways, as the flag 2.27.0 reads it and as an option
+   that takes a value (`wsl --parent-console npm run x` and `wsl --parent-console 1234 npm run x`
+   are both refused when the script is); `--system` is a flag; the command starts at `-e`,
+   `--exec`, `--` or the first other word. `~` and `--cd` give a folder the guard does not know, as
+   `--cd` did. PowerShell's `bash ~ …` is read the same way.
 7. Launchers and argument text:
    - program-word launchers (`setsid`, `flock`, `unbuffer`, `caffeinate`, `chronic`, `pkexec`,
      `runuser`, `firejail`, `faketime`, `nvm exec`, `mise exec`, `op run`, `direnv exec`,
@@ -3887,7 +3893,10 @@ after `~` or `--cd` (`wsl --cd . npm run x`), whose folder the guard does not fo
 a folder written as an MSYS path outside a drive (`/tmp/r`), looked up on the current drive, so a
 git alias there is looked up as in a folder that does not exist yet; `mise -C`; a `find` that rewrites
 a package file and runs a script in the same `find`; a dynamic `wmic` verb; an env-drive write
-whose whole path is built at run time (`Set-Item $p …`); an environment set by another process;
+whose whole path is built at run time (`Set-Item $p …`); an environment set by another process,
+including a container's (`docker compose exec -e DB_CONNECTION=mysql app php artisan test`); an
+environment name written in another case on Windows, where names ignore case (`$env:db_connection`,
+`set db_connection=…` in `cmd`), which only a form written to get around the reading produces;
 an alias after a `cd` the guard cannot follow is looked up only in the start folder; a command
 written inside another language's string (`awk 'BEGIN { system("psql …") }'`, sed's `e`
 command); `iex` of a text

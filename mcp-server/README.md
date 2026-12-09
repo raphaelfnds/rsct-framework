@@ -1385,8 +1385,8 @@ the print-or-search list, read as a possible package script, script runner or
 database command (also the texts of `nodemon --exec`, `concurrently`, `screen`,
 `tmux` and `pm2`; the words of programs that never run them, such as `ls` or
 `brew install`, are not read); every package under the start folder when a script runs
-after a `cd` the guard cannot follow; `wsl ~` and a leading distribution GUID;
-a command written as literal text for a .NET, COM or WMI launcher
+after a `cd` the guard cannot follow; `wsl ~`, a leading distribution GUID and
+`wsl --parent-console` read also as taking a value; a command written as literal text for a .NET, COM or WMI launcher
 (`[Diagnostics.Process]::Start`, `AddScript`, `[scriptblock]::Create`,
 `WScript.Shell`, `Win32_Process`, `wmic … call create`), refusing one it cannot
 tie to literal text; and the text after PowerShell's `--%`. It refuses alias

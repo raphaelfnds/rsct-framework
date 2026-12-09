@@ -62,7 +62,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `find -exec|-execdir`) and every argument word read as a possible package script or database
   command (also the texts of `nodemon --exec`, `concurrently`, `screen`, `tmux` and `pm2`); every
   package under the start folder when a script runs after a `cd` the guard cannot follow
-  (`for d in packages/*; do (cd "$d" && npm run x); done`); `wsl ~` and a leading distribution GUID;
+  (`for d in packages/*; do (cd "$d" && npm run x); done`); `wsl ~`, a leading distribution GUID
+  and `wsl --parent-console` read also as an option that takes a value;
   a command written as literal text for a .NET, COM or WMI launcher, refusing one it cannot tie to
   literal text; the text after PowerShell's `--%`; and a git alias in the folder a `cd` reaches. It
   refuses alias and command-table definitions (`alias`, `BASH_ALIASES`, `hash -p`, `Set-Alias`, the
@@ -80,7 +81,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refusals; a command refused before keeps its reason. New refusals beyond those forms include
   `alias ll='ls -la'`, `declare -p BASH_ALIASES`, `"$PY" script.py` with the database rules on, and
   a Laravel test run while `bootstrap/cache/config.php` exists or with `--env=testing` and no
-  `.env.testing`.
+  `.env.testing`. A command nested so deeply that the guard runs out of stack (thousands of
+  parentheses) is now refused with that reason instead of failing the guard.
 
 ## [2.27.0] - 2026-11-16
 
