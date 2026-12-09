@@ -78,7 +78,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   loads and a configuration cache. An env file that starts with a UTF-8 byte order mark (common
   for files saved on Windows) is now read from its first key, also by ADR-038's `.env.testing`
   check. These readings run after the existing ones and only add
-  refusals; a command refused before keeps its reason. New refusals beyond those forms include
+  refusals; a command refused before is still refused, in most cases with the same reason (on a
+  line of several commands a new refusal of an earlier command can come first). New refusals
+  beyond those forms include
   `alias ll='ls -la'`, `declare -p BASH_ALIASES`, `"$PY" script.py` with the database rules on, and
   a Laravel test run while `bootstrap/cache/config.php` exists or with `--env=testing` and no
   `.env.testing`. A command nested so deeply that the guard runs out of stack (thousands of

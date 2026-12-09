@@ -1397,7 +1397,9 @@ command run from a variable, an argument written to expand to several words
 given to a database tool (`psql "$@"`, `psql @args`; a plain variable such as
 `psql $DATABASE_URL` stays an argument) and a migration verb from a variable
 (`prisma migrate "$X"`). These readings run after the ones above and only
-add refusals: a command those refuse keeps their reason.
+add refusals: nothing those refuse is allowed. The earlier reason is kept in
+most cases; on a line of several commands, a new reading that refuses an
+earlier command can give its reason first (ADR-051).
 
 It fails **closed**: a payload it cannot read, a terminal call with no command
 text and a fault inside it exit 2. A `Monitor` call that watches a WebSocket

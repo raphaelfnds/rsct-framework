@@ -3672,7 +3672,7 @@ unchanged and still run first.
   (`cd ../app && out=$(npm run x)`); statements fed to a database client through `ssh`
   (`ssh prod psql app < cleanup.sql`); a script run by a watcher, a script runner, a launcher or
   `find` (`watch -n 10 npm run x`, `npx concurrently "npm run x"`, `find . -execdir npm run x ';'`);
-  a loop over workspace packages (`for d in packages/*; do (cd "$d" && npm run x); done`);
+  a `for` loop over workspace packages (`for d in packages/*; do (cd "$d" && npm run x); done`);
   `wsl ~ …`; a database client held in a variable (`PSQL="${PSQL:-psql}"; "$PSQL" -c …`); a
   database variable set before a Laravel test run (`DB_URL=… ./vendor/bin/phpunit`); a git alias
   defined in the folder a `cd` reaches.
@@ -3695,10 +3695,17 @@ unchanged and still run first.
   115 ms for the ADR-050 guard and 26 ms for 2.27.0.
 
 **Decision**:
-1. Added, never replaced. Each reading below runs after the readings of 2.27.0 and ADR-050. A
-   refusal it finds is kept aside and returned only when every earlier reading allows the whole
-   command, so a command those readings refuse keeps their reason. A refusal found inside a package
-   script names the script, as before.
+1. Added, never replaced. Each reading below runs after the readings of 2.27.0 and ADR-050, and no
+   command those readings refuse is allowed. Most new readings keep a refusal aside and return it
+   only when every earlier reading allows the whole command, so the earlier reason is kept. Some
+   refuse at the command they read (the input handed to an inner command, `wsl` after `~`, a GUID
+   or `--parent-console`, and the like): on a line of several commands their reason can come
+   before the reason 2.27.0 gives for a later command (with the database rules on,
+   `wsl ~ psql -c "DELETE FROM users"; git push` names the statement, not `git push`), and a few
+   single commands name another cause. MEASURED
+   2026-12-09: of 10,883 rows that 2.27.0 refuses, 328 get a reason other than the one 2.27.0 and
+   ADR-050 give, 325 of them on lines of several commands; all 328 are still refused. A refusal
+   found inside a package script names the script, as before.
 2. PowerShell assignments: a second pass reads each command with its assignment prefix removed —
    `$x`, `$x.k`, `$a[0]`, `${x}`, `[cast]$x`, scoped names and chains, with `=`, `+=`, `-=`, `*=`,
    `/=`, `%=` or `??=`, glued or spaced — and with a leading `return`, `throw` or `exit`, when the
@@ -3927,7 +3934,11 @@ read from a here-document that reads the rest of that script as its own code
 (`ssh prod <<'EOF'\npython3\n…\nEOF`), which is not searched for git commands; a migration tool's verb from a variable after words that cannot begin
 one of its refused verbs (`goose postgres "$DSN" "$CMD"`); a package script run by a package
 manager pointed at a folder from a variable (`npm --prefix "$d" run x`, `pnpm -C "$d" run x`,
-`yarn --cwd "$d" run x`);
+`yarn --cwd "$d" run x`), in a folder named by the `{}` of `find -exec` or `-ok` or by
+`xargs -I`, which the guard reads as a literal folder
+(`find packages -mindepth 1 -maxdepth 1 -type d -exec sh -c 'cd {} && npm run x' ';'`, also with
+`pushd {}` or `env -C {}`; `xargs -I{} sh -c 'cd {} && npm run x' < dirs.txt`), or by `env -C` or
+`--chdir` (`env -C packages/a npm run x`);
 text after a PowerShell launcher type is scanned in time that grows with the square of a quoted
 string's length, and substitutions nested in commands a pipe feeds are read again at each level,
 so time doubles with each level: a long string or deep nesting fails closed at the time budget.
