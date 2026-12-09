@@ -3796,7 +3796,9 @@ unchanged and still run first.
      and neither is an option value of a wrapper, quoted or not: `nice -n "$N" make`); a text a
      launcher gets from a variable is refused; `parallel` reading its commands from a file is
      refused, and from its input when the line pipes or redirects a file into it, while the lines
-     of a here-document or here-string it is given are read as commands; the texts of
+     of a here-document or here-string it is given are read as commands, and the commands
+     `parallel` builds from its template and inputs count toward the 64 KiB a command and its
+     package scripts may hold together (past that the command is refused); the texts of
      `nodemon --exec`, `concurrently`, `screen`, `tmux` and `pm2` are read as argument text
      (below);
    - `npm-run-all`, `run-s`, `run-p` and `concurrently` name package scripts (`npm:x`), patterns
