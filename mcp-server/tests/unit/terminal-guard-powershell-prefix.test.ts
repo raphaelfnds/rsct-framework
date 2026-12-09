@@ -95,6 +95,13 @@ describe('terminal guard — a PowerShell assignment or return before a command'
     expect(v.verdict === 'deny' && v.reason).toMatch(/cannot confirm the statement only reads/)
   })
 
+  it.each(PREFIXES)('reads a find -execdir run in every package folder after %s', (_name, form) => {
+    const mono = memoryFs({ '.git': null, 'package.json': pkg({ build: 'tsc -p .' }), 'packages/a/package.json': pkg({ x: 'git push' }) })
+    const v = judgeCommand(form("find packages -execdir npm run x ';'"), { dialect: 'powershell', cwd: ROOT, resolveAlias: NO_ALIASES, ...mono })
+    expect(v.verdict).toBe('deny')
+    expect(v.verdict === 'deny' && v.reason).toMatch(/the package\.json script 'x' that this command runs is refused/)
+  })
+
   it.each(['$out = php artisan test', '$o = ./vendor/bin/phpunit', '$o=php artisan test', 'return php artisan test'])('reads the Laravel test run in %s', (command) => {
     const v = judgeCommand(command, { dialect: 'powershell', cwd: laravel(), resolveAlias: NO_ALIASES, database: true })
     expect(v.verdict).toBe('deny')
