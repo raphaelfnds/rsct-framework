@@ -274,6 +274,14 @@ describe('terminal guard — the Laravel environment reading only adds refusals'
     }
   })
 
+  it('reads up to 64 writes of one variable, and refuses a run after more', () => {
+    expect(judge(`${'DB_DATABASE=:memory: '.repeat(64)}php artisan test`, APP).verdict).toBe('allow')
+    const r = reason(`${'DB_DATABASE=:memory: '.repeat(65)}php artisan test`, APP)
+    expect(r).toMatch(LARAVEL)
+    expect(r).toMatch(/sets DB_DATABASE more than 64 times/)
+    expect(reason(`${'sudo '.repeat(9)}${'DB_DATABASE=:memory: '.repeat(8)}php artisan test`, APP)).toMatch(/sets DB_DATABASE more than 64 times/)
+  })
+
   it('stays off with the database test guard turned off', () => {
     expect(judge('DB_URL=mysql://x php artisan test', APP, 'bash', false).verdict).toBe('allow')
     expect(judge('php artisan test', CACHED, 'bash', false).verdict).toBe('allow')

@@ -7,6 +7,7 @@ import { judgeCommand, type AliasResolver, type ShellDialect } from '../../src/l
 const NO_ALIASES: AliasResolver = () => ({ found: false })
 const BOM = '\uFEFF'
 const BOUND_MS = 1500
+const HEAVY_MS = 4000
 
 const roots: string[] = []
 afterAll(() => {
@@ -940,6 +941,35 @@ describe('input built to be slow in the new readings is judged in bounded time',
     }
     expect(judge('b', 'safe', 'cmd "for %i in (a b) do echo x"').verdict).toBe('allow')
     expect(judge('b', 'safe', 'cmd "for %i in (push) do git %i"').verdict).toBe('deny')
+  })
+
+  it.each([
+    [
+      'a 64 KB cmd text whose builtin lines and variants multiply its readings',
+      (() => {
+        const t = `call cd /x & call ${Array(54).fill('a/b').join(' ')} a/${'b'.repeat(60000)} (y) x %a% x %b% x !c! x ||||||||||||||||| "&" ${'^'.repeat(4096)} x`
+        return `cmd "${t.replace(/[\\"$`]/g, '\\$&')}" & git push`
+      })(),
+    ],
+    ['a cmd /c call line of sixty-three words of a thousand quotes', `cmd /c "call ${Array(63).fill("'".repeat(1000)).join(' ')}" & git push`],
+  ])('%s, before a git push, is refused by the size of its readings before the time budget runs out', (_name, command) => {
+    const start = performance.now()
+    const v = judge('b', 'safe', command)
+    expect(v.verdict === 'deny' ? v.reason : '').toMatch(/^the ways cmd may read the text in this command are over 16 MiB together/)
+    expect(performance.now() - start).toBeLessThan(HEAVY_MS)
+  })
+
+  it('a thousand sudo before a thousand settings, after a cmd text, before a git push, is refused in bounded time', () => {
+    const start = performance.now()
+    expect(judge('b', 'safe', `cmd /c echo hi; ${'sudo '.repeat(1000)}${'DB_URL=x '.repeat(1000)}true & git push`).verdict).toBe('deny')
+    expect(performance.now() - start).toBeLessThan(BOUND_MS)
+  })
+
+  it('a 20 KB here-document for ssh with a for line of two items is allowed: only what filling adds counts toward the 64 KiB', () => {
+    const command = `ssh winhost <<'EOF'\n${'echo x\n'.repeat(2800)}for %%i in (a b) do echo %%i\nEOF`
+    const start = performance.now()
+    expect(judge('b', 'safe', command).verdict).toBe('allow')
+    expect(performance.now() - start).toBeLessThan(HEAVY_MS)
   })
 
   it('a $(( that is not arithmetic, nested twelve thousand deep, is refused with the nesting reason', () => {

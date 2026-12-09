@@ -92,31 +92,45 @@ describe('cmdReadings — the reading depends on where the text comes from', () 
     expect(cmdReadings('echo a\r b', 'uncertain', () => calls++ >= checks)).toContainEqual({ deny: DENY_SLOW })
   })
 
-  it('spends the bytes of each text a for line fills in from the budget the caller gives, and nothing for a line without for', () => {
-    const spent: number[] = []
-    cmdReadings('for %i in (abc) do echo %i', 'uncertain', undefined, (b) => {
-      spent.push(b)
-      return null
-    })
-    expect(spent.reduce((a, b) => a + b, 0)).toBe(54)
-    const none: number[] = []
-    cmdReadings('echo %i abc', 'uncertain', undefined, (b) => {
-      none.push(b)
-      return null
-    })
-    expect(none).toEqual([])
+  it('spends what filling a for item adds to the text from the budget the caller gives, and no filling for a line without for', () => {
+    const fill = (text: string): number[] => {
+      const spent: number[] = []
+      cmdReadings(text, 'uncertain', undefined, (b, kind) => {
+        if (kind === 'fill') spent.push(b)
+        return null
+      })
+      return spent
+    }
+    expect(fill('for %i in (abc) do echo %i').reduce((a, b) => a + b, 0)).toBe(2)
+    expect(fill('for %i in (a) do echo %i')).toEqual([1])
+    expect(fill('echo %i abc')).toEqual([])
   })
 
-  it('refuses with the reason the budget gives once the texts a for line fills in pass it, and stops filling them', () => {
+  it('refuses with the reason the budget gives once filling a for item passes it, and spends nothing after that', () => {
     let total = 0
-    let calls = 0
+    let after = 0
+    let over = false
     const spend = (b: number): string | null => {
-      calls++
+      if (over) after++
       total += b
-      return total > 1000 ? 'over the budget' : null
+      over = total > 1000
+      return over ? 'over the budget' : null
     }
     expect(cmdReadings(`for %i in (${'A'.repeat(500)}) do echo ${'%i'.repeat(500)}`, 'uncertain', undefined, spend)).toEqual([{ deny: 'over the budget' }])
-    expect(calls).toBeLessThan(10)
+    expect(after).toBe(0)
+  })
+
+  it('spends the bytes of the lines each reading builds, and refuses with the reason the budget gives once they pass it', () => {
+    let read = 0
+    cmdReadings('echo abc', 'uncertain', undefined, (b, kind) => {
+      if (kind === 'read') read += b
+      return null
+    })
+    expect(read).toBeGreaterThanOrEqual(Buffer.byteLength("'echo' 'abc'"))
+    expect(cmdReadings('echo abc', 'uncertain', undefined, (_b, kind) => (kind === 'read' ? 'over the budget' : null))).toEqual([{ deny: 'over the budget' }])
+    const words = Array.from({ length: 60 }, (_, i) => `w${i}`).join(' ')
+    let calls = 0
+    expect(cmdReadings(`call ${words}`, 'uncertain', undefined, (_b, kind) => (kind === 'read' && ++calls > 3 ? 'over the budget' : null))).toEqual([{ deny: 'over the budget' }])
   })
 
   it('skips the reading without CR characters once the first reading refuses (reddens if it still runs)', () => {
