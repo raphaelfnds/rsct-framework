@@ -21,7 +21,6 @@ function project(files: Record<string, string>): string {
 }
 
 afterAll(() => {
-  chmodSync(LOCKED, 0o755)
   for (const d of roots) rmSync(d, { recursive: true, force: true })
 })
 
@@ -43,9 +42,6 @@ const BIG = join(THROWAWAY, 'big.bin')
 writeFileSync(BIG, Buffer.alloc(1100 * 1024))
 const EXEC = join(THROWAWAY, 'run.sh')
 writeFileSync(EXEC, '#!/bin/sh\n', { mode: 0o755 })
-const LOCKED = join(THROWAWAY, 'locked')
-mkdirSync(LOCKED)
-chmodSync(LOCKED, 0o000)
 const CAN_LOCK = process.platform !== 'win32' && process.getuid?.() !== 0
 const NODE = project({ 'package.json': JSON.stringify({ name: 'x', scripts: { reset: 'prisma migrate reset --force', pub: 'git push' } }) })
 
@@ -152,6 +148,15 @@ describe('terminal guard — a Laravel test run inside wsl, a distro launcher, W
     expect(reasonOf(judge(command, dialect, THROWAWAY, { platform }))).toMatch(INSIDE_WSL)
   })
 
+  it.each([
+    [BASH, "echo 'php artisan test' | /c/Windows/System32/bash.exe ~"],
+    [BASH, "echo 'git push --force origin main' | /c/Windows/System32/bash.exe ~"],
+    [PS, "'php artisan test' | bash ~"],
+    [PS, "'php artisan test' | bash ~ -s"],
+  ] as Array<[ShellDialect, string]>)('[%s] refuses %s: bash ~ reads the pipe, ~ is no script (reddens if ~ is taken as the script bash runs)', (dialect, command) => {
+    expect(reasonOf(judge(command, dialect, THROWAWAY, { platform: 'win32' }))).toMatch(/^'bash' here would run commands it reads from a pipe/)
+  })
+
   it('reads PowerShell\'s bash ~ as WSL\'s bash on any host (reddens if bash ~ is not marked foreign)', () => {
     expect(reasonOf(judge('bash ~ -c "php artisan test"', PS, THROWAWAY, { platform: 'linux' }))).toMatch(INSIDE_WSL)
   })
@@ -218,7 +223,7 @@ describe('terminal guard — a composer script inside wsl or ssh whose composer.
     [THROWAWAY, `cd "${MISSING}"; wsl -e composer e`],
     [THROWAWAY, `cd "${BIG}"; wsl -e composer e`],
     [THROWAWAY, '"$WINDIR/System32/bash.exe" ~ -c \'composer e\''],
-  ])('from %s, refuses %s: the composer.json it finds on this disk is not the one that runs (reddens if a composer.json found here is trusted after ssh, a change of folder, a folder option or a start folder that does not exist)', (cwd, command) => {
+  ])('from %s, refuses %s: the composer.json it finds on this disk is not the one that runs (reddens if a composer.json found here is trusted after ssh, a change of folder, a folder option, a start folder that does not exist or a start in WSL\'s Linux home)', (cwd, command) => {
     expect(reasonOf(judge(command, BASH, cwd))).toMatch(COMPOSER_UNREAD)
   })
 
@@ -247,7 +252,14 @@ describe('terminal guard — a test run after a change into a folder that does n
   })
 
   it.skipIf(!CAN_LOCK)('refuses a test run after a change into a folder it cannot enter (reddens if a folder without search permission passes)', () => {
-    expect(reasonOf(judge(`cd "${LOCKED}"; php artisan test`, BASH, REAL_DB))).toMatch(MISSING_FOLDER)
+    const locked = join(THROWAWAY, 'locked')
+    mkdirSync(locked)
+    chmodSync(locked, 0o000)
+    try {
+      expect(reasonOf(judge(`cd "${locked}"; php artisan test`, BASH, REAL_DB))).toMatch(MISSING_FOLDER)
+    } finally {
+      chmodSync(locked, 0o755)
+    }
   })
 
   it('checks a path whose segment is a one-letter drive, which no provider drive is (reddens if every segment ending in a colon is skipped)', () => {
@@ -291,6 +303,10 @@ describe('terminal guard — a test run after a change into a folder that does n
     [BASH, 'cmd //c "cd /d sub && php artisan test"'],
   ] as Array<[ShellDialect, string]>)('[%s] does not read cmd\'s cd /d as a change into /d: %s (reddens if the folder check runs in cmd\'s readings)', (dialect, command) => {
     expect(judge(command, dialect, THROWAWAY)).toEqual({ verdict: 'allow' })
+  })
+
+  it('keeps allowing cmd\'s cd /d in a launch call (reddens if a launch call reads cmd\'s cd /d as a change into /d)', () => {
+    expect(judge("[Diagnostics.Process]::Start('cmd', '/c cd /d sub && php artisan test')", PS, THROWAWAY)).toEqual({ verdict: 'allow' })
   })
 
   it('keeps an earlier late reason over the folder check (reddens if the folder check overrides a refusal already decided)', () => {
