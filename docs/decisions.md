@@ -4042,9 +4042,9 @@ are unchanged and still run first.
 **Decision**:
 1. A text the guard reads as running inside `wsl`, `wsl.exe`, `wslg` or `wslg.exe`, a distro
    launcher (`ubuntu run …`, `ubuntu2204.exe -c …`, …), WSL's bash or `ssh` carries a marker; when
-   they nest, `ssh` wins. WSL's bash is an explicit `Windows\System32` or `Windows\Sysnative`
-   `bash.exe` in any dialect, read after turning `\` into `/` and collapsing `..` and doubled
-   separators, and, on a Windows host only, a `bash` written without a path in any text the guard
+   they nest, `ssh` wins. WSL's bash is a `System32\bash.exe` or `Sysnative\bash.exe` path in any
+   dialect, also under a variable root (`$env:windir\System32\bash.exe`), read after turning `\`
+   into `/` and collapsing `..` and doubled separators, and, on a Windows host only, a `bash` written without a path in any text the guard
    reads when the hook runs PowerShell: every process it starts inherits PowerShell's PATH, where
    `System32` usually comes first, while Git Bash puts its own bash first, also for the PowerShell
    or cmd it starts.
@@ -4059,13 +4059,15 @@ are unchanged and still run first.
    `ssh`, the developer runs it on that machine.
 3. Under the marker, a composer script named in the command (`composer t`, `composer run x`) is
    refused unless the guard reads the composer.json that runs: always under `ssh`; inside WSL,
-   unless the call runs in the folder `wsl` started in, nothing under the marker changes the folder
+   unless the call runs in the folder `wsl` started in, that folder exists as a folder (a failed
+   `cd` before `wsl` leaves it in the folder before), nothing under the marker changes the folder
    (`cd`, `pushd`, `Set-Location`, `--cd`, `~`) and no `-d` or `--working-dir` names one, since a
    composer.json the guard finds on its own disk elsewhere is not the one that runs. Event scripts
    (`composer install`, `update`) and the other managers are read as before.
 4. A Laravel test run that the other Laravel checks allow, whose folder differs from the call's
    folder and that the guard cannot find as a folder on its disk (missing, or a file), is refused;
-   the other checks run first, so their reasons are kept. A PowerShell provider drive (`env:`,
+   the other checks, and any refusal already decided for later in the command, come first, so their
+   reasons are kept. A PowerShell provider drive (`env:`,
    `HKLM:`) counts as missing: a program PowerShell starts keeps running in the last file-system
    folder. Not applied to the folders the guard only guesses (cmd's readings, package-script
    readings). It covers Laravel test runs only: a package script after a failed `cd` is a named
@@ -4089,11 +4091,16 @@ it was reverted before release. Named limits: npm, pnpm, yarn and bun scripts ru
 `ssh` are still judged from the folder the guard has, or not read (also after a `cd` inside the wsl
 text and after `--prefix`, `-C`, `--cwd`); composer event scripts there; `ssh -o RemoteCommand=…`,
 `ssh host < script` and `mosh`; a distro launcher not on the list; a shell function that wraps
-`wsl`; WSL's bash named through a variable (`$SYSTEMROOT\System32\bash.exe`); a shell fed a script
+`wsl`; WSL's bash named through a variable that holds the whole path; a shell fed a script
 by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a folder that
 exists but cannot be entered, or a file too large to read; a package script after a failed `cd`;
-a failed `cd` followed by another relative one (`cd typo; cd ..; php artisan test`), since only the
-last folder is checked.
+a failed `cd` followed by another relative one (`cd typo; cd ..; php artisan test`) or a `..` through
+a missing folder or a file (`cd typo/..`), since only the last folder is checked, after `..` is
+resolved as text; a folder or composer.json chosen by a wrapper or a variable (`env -C`, `sudo -D`,
+`nsenter --wd`, `Start-Process -WorkingDirectory`, `COMPOSER=`), also outside WSL. UNMEASURED: that
+`wsl` starts in the translated Windows folder when that folder is on a mapped network or `subst`
+drive, or is another distro's `\\wsl.localhost` share, and whether Windows runs a program name
+written with a trailing dot (`bash.exe.`).
 
 **Alternatives considered**:
 - Follow the folder into WSL through `\\wsl.localhost\<distro>\…`, either by trusting `wsl.exe`'s
