@@ -4044,9 +4044,10 @@ are unchanged and still run first.
    launcher (`ubuntu run …`, `ubuntu2204.exe -c …`, …), WSL's bash or `ssh` carries a marker; when
    they nest, `ssh` wins. WSL's bash is an explicit `Windows\System32` or `Windows\Sysnative`
    `bash.exe` in any dialect, read after turning `\` into `/` and collapsing `..` and doubled
-   separators, and, on a Windows host only, a bare `bash` in PowerShell's own text or, when the hook
-   runs PowerShell, in a text the guard reads as cmd or as a package script: those start with
-   PowerShell's PATH, where `System32` usually comes first, while Git Bash puts its own bash first.
+   separators, and, on a Windows host only, a `bash` written without a path in any text the guard
+   reads when the hook runs PowerShell: every process it starts inherits PowerShell's PATH, where
+   `System32` usually comes first, while Git Bash puts its own bash first, also for the PowerShell
+   or cmd it starts.
    The words after `wsl` without `-e`, and after a launcher's `run` or `-c`, are read twice, joined
    with plain spaces and with their quotes kept (`wsl bash -c 'php artisan test'`); either reading
    can refuse. `wslg` keeps the reading of its words that every other program gets, as in 2.27.1,
@@ -4057,36 +4058,42 @@ are unchanged and still run first.
    Code inside WSL (`--wsl` install, ADR-032), where the guard reads the project it runs in; through
    `ssh`, the developer runs it on that machine.
 3. Under the marker, a composer script named in the command (`composer t`, `composer run x`) is
-   refused when the guard cannot read its composer.json: the folder is unknown, a folder option comes
-   from a variable, or no composer.json is found from the folder up. Event scripts (`composer
-   install`, `update`) and the other managers are read as before.
-4. A Laravel test run whose folder differs from the call's folder and that the guard cannot find
-   as a folder on its disk (missing, or a file) is refused. Not applied to the folders the guard
-   only guesses (cmd's readings, package-script readings) nor to a PowerShell provider drive (a
-   segment of two or more letters ending in `:`, like `Set-Location env:`). It covers Laravel test
-   runs only: a package script after a failed `cd` is a named limit, since refusing it would also
-   refuse `git clone … && cd repo && npm ci`.
-5. The marker is part of the word, script and cmd memo keys, so a verdict reached outside it is
-   never reused under it (`cmd /c "composer t" & wsl -e composer t` passed in the first version of
-   this change).
+   refused unless the guard reads the composer.json that runs: always under `ssh`; inside WSL,
+   unless the call runs in the folder `wsl` started in, nothing under the marker changes the folder
+   (`cd`, `pushd`, `Set-Location`, `--cd`, `~`) and no `-d` or `--working-dir` names one, since a
+   composer.json the guard finds on its own disk elsewhere is not the one that runs. Event scripts
+   (`composer install`, `update`) and the other managers are read as before.
+4. A Laravel test run that the other Laravel checks allow, whose folder differs from the call's
+   folder and that the guard cannot find as a folder on its disk (missing, or a file), is refused;
+   the other checks run first, so their reasons are kept. A PowerShell provider drive (`env:`,
+   `HKLM:`) counts as missing: a program PowerShell starts keeps running in the last file-system
+   folder. Not applied to the folders the guard only guesses (cmd's readings, package-script
+   readings). It covers Laravel test runs only: a package script after a failed `cd` is a named
+   limit, since refusing it would also refuse `git clone … && cd repo && npm ci`.
+5. The marker and the folder it started in are part of the word, script and cmd memo keys, so a
+   verdict reached outside it is never reused under it (`cmd /c "composer t" & wsl -e composer t`
+   passed in the first version of this change).
 
 **Direction**: stricter. No command refused by 2.27.1 passes (the rows of #168 and of three
 refutations re-run on the new guard). Newly refused: every Laravel test run inside WSL or `ssh`,
 also in a throwaway project (`wsl -e ./vendor/bin/phpunit`) and for a `phpunit` outside Laravel; a
-composer script named there whose composer.json is not read (`ssh dev composer lint`); a test run
-after a change into a folder that does not exist or is a file (`cd typo && phpunit`, `git clone … &&
-cd repo && php artisan test`), also into one the guard cannot see (`cd /root/app`) and, on Git Bash,
-into an MSYS folder the guard resolves on the drive (`cd /tmp/app`); the reason points to `/c/…`.
+composer script named there whose composer.json is not read (`ssh dev composer lint`, `wsl -e
+composer -d sub lint`); a test run after a change into a folder that does not exist or is a file
+(`cd typo && phpunit`, `git clone … && cd repo && php artisan test`, `Set-Location HKLM:\…`), also
+into one the guard cannot see (`cd /root/app`) and, on Git Bash, into an MSYS folder the guard
+resolves on the drive (`cd /tmp/app`); the reason says to run the tests as a separate command once
+the folder exists.
 The first version of this change put `wslg` among the programs that judge their own words, which
 turned off the reading 2.27.1 ran on them (`wslg ~ npm run pub` passed); the review measured it and
 it was reverted before release. Named limits: npm, pnpm, yarn and bun scripts run inside WSL or
 `ssh` are still judged from the folder the guard has, or not read (also after a `cd` inside the wsl
-text and after `--prefix`, `-C`, `--cwd`); composer event scripts there; a `wsl -e` folder option
-from a variable, read as a literal folder (`wsl -e composer -d "$APP" t`); `ssh -o RemoteCommand=…`,
+text and after `--prefix`, `-C`, `--cwd`); composer event scripts there; `ssh -o RemoteCommand=…`,
 `ssh host < script` and `mosh`; a distro launcher not on the list; a shell function that wraps
 `wsl`; WSL's bash named through a variable (`$SYSTEMROOT\System32\bash.exe`); a shell fed a script
 by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a folder that
-exists but cannot be entered, or a file too large to read; a package script after a failed `cd`.
+exists but cannot be entered, or a file too large to read; a package script after a failed `cd`;
+a failed `cd` followed by another relative one (`cd typo; cd ..; php artisan test`), since only the
+last folder is checked.
 
 **Alternatives considered**:
 - Follow the folder into WSL through `\\wsl.localhost\<distro>\…`, either by trusting `wsl.exe`'s
@@ -4104,9 +4111,10 @@ exists but cannot be entered, or a file too large to read; a package script afte
   `\\` root as unverifiable; there is no path mapping to reuse.
 
 **Consequences**: `tests/unit/terminal-guard-foreign.test.ts`, each block naming the mutation that
-reddens it (26 mutations checked; the marker in the cmd memo key has no input that separates it,
-since every cmd reading follows a bash reading of the same text under the marker, so it stays as a
-defense); two `ssh` rows of `tests/unit/terminal-guard-cmd-rows.data.ts`
+reddens it (over 40 mutations checked; the survivors change nothing measurable: the marker and its
+folder in the cmd memo key and the script key, which already differ through the other fields, and
+the composer rule's checks of the starting folder, which its change-of-folder and folder-option
+checks already cover); two `ssh` rows of `tests/unit/terminal-guard-cmd-rows.data.ts`
 carry the new reason; two `ssh` rows left the cmd-folder block of
 `tests/unit/terminal-guard-cmd.test.ts`, whose `cmd` rows still cover that block's mutation, for
 the new file. The guard is a hook script, so a project gets it when `/rsct-setup` refreshes

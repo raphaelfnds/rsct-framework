@@ -21,10 +21,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   there is now refused, and the reason names the way out: run the suite in the distro's terminal,
   or open Claude Code inside WSL (`--wsl` install), where the guard reads the project it runs in.
   `wslg` is read like `wsl`, and the words after `wsl` or a launcher are also read with their quotes
-  kept (`wsl bash -c 'php artisan test'`). A composer script named inside WSL or `ssh` whose
-  composer.json the guard cannot read (`ssh dev composer test`) is refused too. Locally, a test run
-  after a `cd` into a folder that does not exist, or into a file, is refused: the `cd` fails and the
-  suite would run in the folder before it.
+  kept (`wsl bash -c 'php artisan test'`). A composer script named inside `ssh`, or inside WSL away
+  from the folder `wsl` started in, is refused too (`ssh dev composer test`): the composer.json on
+  the guard's disk is not the one that runs. Locally, a test run after a `cd` into a folder that
+  does not exist, or into a file, is refused: the `cd` fails and the suite would run in the folder
+  before it.
 
 ## [2.27.1] - 2026-12-09
 
