@@ -5024,6 +5024,7 @@ function decodeUnicodeEscapes(text) {
   ...INTERPRETER_FLAGS.keys(),
   "cmd",
   "wsl",
+  "wslg",
   "ssh",
   "su",
   "script",
