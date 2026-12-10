@@ -317,10 +317,8 @@ function inForeign(ctx: Ctx, kind: Foreign): Ctx {
   return { ...ctx, foreign: kind, foreignAt: { folder: kind === 'ssh' ? undefined : ctx.folder.current, units: ctx.units.length } }
 }
 
-const FOLDER_CHANGE_WORDS = new Set([...BASH_FOLDER_CHANGES, ...POWERSHELL_FOLDER_CHANGES])
-
 function movedUnderMarker(ctx: Ctx): boolean {
-  return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => FOLDER_CHANGE_WORDS.has(w.toLowerCase())))
+  return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => POWERSHELL_FOLDER_CHANGES.has(w.toLowerCase())))
 }
 
 const WSL_BASH_PATH = /(?:^|\/)windows\/(?:system32|sysnative)\/bash(?:\.exe)?$/i
