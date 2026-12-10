@@ -2329,7 +2329,7 @@ function inForeign(ctx, kind) {
 function movedUnderMarker(ctx) {
   return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => POWERSHELL_FOLDER_CHANGES.has(w.toLowerCase())));
 }
-var WSL_BASH_PATH = /(?:^|\/)windows\/(?:system32|sysnative)\/bash(?:\.exe)?$/i;
+var WSL_BASH_PATH = /(?:^|\/)(?:system32|sysnative)\/bash(?:\.exe)?$/i;
 function isWslBash(word, name, dialect, ctx) {
   if (name !== "bash") return false;
   if (WSL_BASH_PATH.test(posix.normalize(word.replace(/\\/g, "/")))) return true;
@@ -3472,9 +3472,8 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub, artisanGlobals, p
       "this test run is refused: the guard lost track of the folder it runs in (a `cd` through a variable, or `cd -`), so it cannot confirm the tests use a throwaway database \u2014 write the folder out, run it from the project, or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project."
     );
   }
-  const late = ctx.late.verdict;
   const v = laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php);
-  if (isDeny(v) || ctx.late.verdict !== late) return v;
+  if (isDeny(v) || ctx.late.verdict !== null) return v;
   if (ctx.reading === void 0 && here !== ctx.cwd && ctx.pkg.read(here).kind !== "unreadable") {
     return deny2(
       `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here; if that change fails, the tests run in the folder before it, and the guard cannot confirm that folder uses a throwaway database. Run the tests as a separate command once the folder exists (on Git Bash, a drive folder written as /c/\u2026), or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.`
@@ -5387,7 +5386,7 @@ function judgeManager(call, ctx, piped) {
   const dirs = options.length === 0 ? [base] : options.map((f) => resolveFolder(base, f.value));
   if (ctx.foreign !== void 0 && call.manager === "composer" && plan.named) {
     const entry = ctx.foreign === "wsl" ? ctx.foreignAt?.folder : void 0;
-    const unread = entry === void 0 || plan.folders.length > 0 || call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) || movedUnderMarker(ctx) || dirs.some((d) => d !== entry || findUp(d, plan.file, ctx.pkg.read) === null);
+    const unread = entry === void 0 || ctx.pkg.read(entry).kind !== "unreadable" || plan.folders.length > 0 || call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) || movedUnderMarker(ctx) || dirs.some((d) => d !== entry || findUp(d, plan.file, ctx.pkg.read) === null);
     if (unread) return denyForeignScript(ctx.foreign);
   }
   for (const dir of new Set(dirs)) {
