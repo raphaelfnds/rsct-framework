@@ -1448,7 +1448,8 @@ configuration cache (`bootstrap/cache/config.php`, or `config:cache` in the same
 command) are refused. Since ADR-052 a Laravel test run inside `wsl`, `wslg`, a
 distro launcher, WSL's bash or `ssh` is refused, since the guard cannot read the
 files where it runs; so is a composer script named there whose `composer.json`
-it cannot read, and a test run after a `cd` into a folder that does not exist.
+it cannot read, and a test run after a `cd` into a folder that does not exist
+or is a file.
 `.rsct.json` `database_guard: false` turns the
 database rules off and `database_test_guard: false` only the Laravel check; the
 switches are read from the nearest `.rsct.json` above `CLAUDE_PROJECT_DIR` (or
