@@ -4051,7 +4051,8 @@ are unchanged and still run first.
    The words after `wsl` without `-e`, and after a launcher's `run` or `-c`, are read twice, joined
    with plain spaces and with their quotes kept (`wsl bash -c 'php artisan test'`); either reading
    can refuse. `bash ~ …`, which starts WSL's bash in the Linux home, is read as WSL's bash also
-   outside PowerShell's own text when the bash is WSL's (`…\System32\bash.exe ~ -c …`). `wslg` keeps the reading of its words that every other program gets, as in 2.27.1,
+   outside PowerShell's own text when the bash is WSL's (`…\System32\bash.exe ~ -c …`), and a
+   pipe into `bash ~` counts as bash reading the pipe: the `~` is the start folder, not a script. `wslg` keeps the reading of its words that every other program gets, as in 2.27.1,
    on top of being read as `wsl`.
 2. A Laravel test run (the forms of ADR-038) under the marker is refused, after the
    `database_test_guard` switch and the options that run no test (`--version`, `--list-tests`, …).
