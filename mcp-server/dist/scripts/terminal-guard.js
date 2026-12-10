@@ -3901,7 +3901,7 @@ function readerVerdict(name, args, dialect, piped, viaXargs) {
   const values = args.map((a) => a.value);
   if (POSIX_SHELLS.has(name)) {
     if (piped && viaXargs) return denyReader(name);
-    const s = shellScriptArg(args);
+    const s = shellScriptArg(name === "bash" && args[0]?.value === "~" ? args.slice(1) : args);
     if (s.script?.procsub === true) return denyReader(name);
     if (s.code) return ALLOW;
     if (piped && (s.stdin || s.script === void 0 || STDIN_SCRIPTS.has(s.script.value))) return denyReader(name);
