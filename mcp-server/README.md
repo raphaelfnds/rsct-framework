@@ -1450,6 +1450,8 @@ distro launcher, WSL's bash or `ssh` is refused, since the guard cannot read the
 files where it runs; so is a composer script named there whose `composer.json`
 it cannot read (under `ssh`, or inside WSL away from the folder `wsl` started
 in), and a test run after a `cd` into a folder that does not exist or is a file.
+The composer refusal stays on whatever the switches below say, since the script
+can also run a refused git or database command.
 `.rsct.json` `database_guard: false` turns the
 database rules off and `database_test_guard: false` only the Laravel check; the
 switches are read from the nearest `.rsct.json` above `CLAUDE_PROJECT_DIR` (or

@@ -4065,7 +4065,9 @@ are unchanged and still run first.
    failed `cd` before `wsl` leaves it in the folder before), nothing under the marker changes the folder
    (`cd`, `pushd`, `Set-Location`, `--cd`, `~`) and no `-d` or `--working-dir` names one, since a
    composer.json the guard finds on its own disk elsewhere is not the one that runs. Event scripts
-   (`composer install`, `update`) and the other managers are read as before.
+   (`composer install`, `update`) and the other managers are read as before. No switch turns this
+   refusal off: the script can also run a refused git or database command, which
+   `database_test_guard` does not cover.
 4. A Laravel test run that the other Laravel checks allow, whose folder differs from the call's
    folder and that the guard cannot find as a folder it can enter (missing, a file, or a folder
    without search permission), is refused;
@@ -4105,7 +4107,11 @@ resolved as text; a folder or composer.json chosen by a wrapper or a variable (`
 `wsl` starts in the translated Windows folder when that folder is on a mapped network or `subst`
 drive, or is another distro's `\\wsl.localhost` share, and whether Windows runs `bash.exe.`,
 `bash.com` or `bash.exe::$DATA`, which the guard does not read as bash. A bash under any folder
-named `system32` or `sysnative` counts as WSL's, a rare false refusal.
+named `system32` or `sysnative` counts as WSL's, a rare false refusal. A bare `bash` started from
+Git Bash counts as Git's own, which holds while Git Bash's PATH puts Git's `usr\bin` before
+`System32` (Git's `bin\bash.exe` wrapper does; a `~/.bashrc` that moves `System32` ahead, or a bash
+started without the wrapper, would make it WSL's: UNMEASURED); and cmd looks in its current folder
+first, so `cd /d C:\Windows\System32 && bash -c …` inside cmd text runs WSL's bash.
 
 **Alternatives considered**:
 - Follow the folder into WSL through `\\wsl.localhost\<distro>\…`, either by trusting `wsl.exe`'s
