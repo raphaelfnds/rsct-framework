@@ -98,6 +98,8 @@ describe('terminal guard — a Laravel test run inside wsl, a distro launcher, W
     [PS, 'C:\\Windows\\Sysnative\\bash.exe -c "php artisan test"'],
     [PS, 'C:\\Windows\\System32\\..\\Sysnative\\bash.exe -c "php artisan test"'],
     [BASH, '/c/Windows//System32/bash.exe -c "php artisan test"'],
+    [PS, '& "$env:windir\\System32\\bash.exe" -c \'php artisan test\''],
+    [BASH, '"$WINDIR/Sysnative/bash.exe" -c "php artisan test"'],
     [BASH, 'ubuntu <<< "php artisan test"'],
   ] as Array<[ShellDialect, string]>)('[%s] refuses a test run through a distro launcher or an explicit WSL bash: %s (reddens if launchers or System32 bash are not marked foreign)', (dialect, command) => {
     expect(reasonOf(judge(command, dialect, THROWAWAY))).toMatch(INSIDE_WSL)
@@ -119,7 +121,7 @@ describe('terminal guard — a Laravel test run inside wsl, a distro launcher, W
   it.each([
     [BASH, 'pwsh -c "bash -c \'php artisan test\'"'],
     [PS, "& 'C:\\Program Files\\Git\\bin\\bash.exe' -c 'php artisan test'"],
-    [BASH, '/c/mywindows/System32/bash.exe -c "php artisan test"'],
+    [BASH, '/c/tools/mysystem32/bash.exe -c "php artisan test"'],
   ] as Array<[ShellDialect, string]>)('[%s] on a Windows host, keeps a bash that is not WSL\'s: %s (reddens if PowerShell text from Git Bash, a bash written with a path or a look-alike path counts as WSL\'s)', (dialect, command) => {
     expect(judge(command, dialect, THROWAWAY, { platform: 'win32' })).toEqual({ verdict: 'allow' })
   })
@@ -197,7 +199,8 @@ describe('terminal guard — a composer script inside wsl or ssh whose composer.
     [REAL_DB, `wsl -e composer -d "${THROWAWAY}" e`],
     [REAL_DB, `wsl -e composer "-d${THROWAWAY}" e`],
     [REAL_DB, `wsl -e composer "--working-dir=${THROWAWAY}" e`],
-  ])('from %s, refuses %s: the composer.json it finds on this disk is not the one that runs (reddens if a composer.json found here is trusted after ssh, a change of folder or a folder option)', (cwd, command) => {
+    [THROWAWAY, `cd "${MISSING}"; wsl -e composer e`],
+  ])('from %s, refuses %s: the composer.json it finds on this disk is not the one that runs (reddens if a composer.json found here is trusted after ssh, a change of folder, a folder option or a start folder that does not exist)', (cwd, command) => {
     expect(reasonOf(judge(command, BASH, cwd))).toMatch(COMPOSER_UNREAD)
   })
 
@@ -261,7 +264,15 @@ describe('terminal guard — a test run after a change into a folder that does n
     expect(reasonOf(judge("[Diagnostics.Process]::Start('bash', '-c \"cd missing-x; php artisan test\"')", PS, THROWAWAY, { platform: 'linux' }))).toMatch(MISSING_FOLDER)
   })
 
-  it('does not read cmd\'s cd /d in a launch call as a change into /d (reddens if the cmd text in a launch call is checked as a folder)', () => {
-    expect(judge("[Diagnostics.Process]::Start('cmd', '/c cd /d sub && php artisan test')", PS, THROWAWAY)).toEqual({ verdict: 'allow' })
+  it.each([
+    [PS, 'cmd /c "cd /d sub && php artisan test"'],
+    [BASH, 'cmd //c "cd /d sub && php artisan test"'],
+    [PS, "[Diagnostics.Process]::Start('cmd', '/c cd /d sub && php artisan test')"],
+  ] as Array<[ShellDialect, string]>)('[%s] does not read cmd\'s cd /d as a change into /d: %s (reddens if the folder check runs in cmd\'s readings)', (dialect, command) => {
+    expect(judge(command, dialect, THROWAWAY)).toEqual({ verdict: 'allow' })
+  })
+
+  it('keeps an earlier late reason over the folder check (reddens if the folder check overrides a refusal already decided)', () => {
+    expect(reasonOf(judge("echo x | wsl; cd missing-x; php artisan test", BASH, THROWAWAY))).toMatch(/^'wsl' here would run commands it reads from a pipe/)
   })
 })

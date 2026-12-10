@@ -321,7 +321,7 @@ function movedUnderMarker(ctx: Ctx): boolean {
   return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => POWERSHELL_FOLDER_CHANGES.has(w.toLowerCase())))
 }
 
-const WSL_BASH_PATH = /(?:^|\/)windows\/(?:system32|sysnative)\/bash(?:\.exe)?$/i
+const WSL_BASH_PATH = /(?:^|\/)(?:system32|sysnative)\/bash(?:\.exe)?$/i
 
 function isWslBash(word: string, name: string, dialect: ShellDialect, ctx: Ctx): boolean {
   if (name !== 'bash') return false
@@ -1507,9 +1507,8 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
         'Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
   }
-  const late = ctx.late.verdict
   const v = laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php)
-  if (isDeny(v) || ctx.late.verdict !== late) return v
+  if (isDeny(v) || ctx.late.verdict !== null) return v
   if (ctx.reading === undefined && here !== ctx.cwd && ctx.pkg.read(here).kind !== 'unreadable') {
     return deny(
       `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here; if that change fails, the tests run in the folder before it, ` +
@@ -3481,6 +3480,7 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
     const entry = ctx.foreign === 'wsl' ? ctx.foreignAt?.folder : undefined
     const unread =
       entry === undefined ||
+      ctx.pkg.read(entry).kind !== 'unreadable' ||
       plan.folders.length > 0 ||
       call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) ||
       movedUnderMarker(ctx) ||
