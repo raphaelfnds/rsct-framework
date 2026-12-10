@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { readFileSync, statSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, statSync, readdirSync, accessSync, constants, existsSync } from 'fs';
 import { homedir } from 'os';
 import { resolve, join, dirname, basename, posix, isAbsolute } from 'path';
 import { spawnSync } from 'child_process';
@@ -2326,6 +2326,15 @@ function inForeign(ctx, kind) {
   if (ctx.foreign === "ssh" || ctx.foreign === kind) return ctx;
   return { ...ctx, foreign: kind, foreignAt: { folder: kind === "ssh" ? void 0 : ctx.folder.current, units: ctx.units.length } };
 }
+function enterableFolder(path) {
+  try {
+    if (!statSync(path).isDirectory()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function movedUnderMarker(ctx) {
   return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => POWERSHELL_FOLDER_CHANGES.has(w.toLowerCase())));
 }
@@ -3474,9 +3483,9 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub, artisanGlobals, p
   }
   const v = laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php);
   if (isDeny(v) || ctx.late.verdict !== null) return v;
-  if (ctx.reading === void 0 && here !== ctx.cwd && ctx.pkg.read(here).kind !== "unreadable") {
+  if (ctx.reading === void 0 && here !== ctx.cwd && !enterableFolder(here)) {
     return deny2(
-      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here; if that change fails, the tests run in the folder before it, and the guard cannot confirm that folder uses a throwaway database. Run the tests as a separate command once the folder exists (on Git Bash, a drive folder written as /c/\u2026), or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.`
+      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder it can enter here; if that change fails, the tests run in the folder before it, and the guard cannot confirm that folder uses a throwaway database. Run the tests as a separate command once the folder exists (on Git Bash, a drive folder written as /c/\u2026), or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.`
     );
   }
   return v;
@@ -4578,7 +4587,7 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
     } else if (name === "scalar" && rest().includes("clone")) v = judgePlantingNames("clone", ctx.units);
     else if (POSIX_SHELLS.has(name)) {
       v = judgeShellRunner(rest(), bodies, isWslBash(w.value, name, dialect, ctx) ? inForeign(ctx, "wsl") : ctx);
-      if (!isDeny(v) && dialect === "powershell" && name === "bash" && values[i + 1] === "~") v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), "wsl"));
+      if (!isDeny(v) && name === "bash" && values[i + 1] === "~" && (dialect === "powershell" || isWslBash(w.value, name, dialect, ctx))) v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), "wsl"));
     } else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
     else if (name === "cmd" || isComSpecWord(w)) {
@@ -5386,7 +5395,7 @@ function judgeManager(call, ctx, piped) {
   const dirs = options.length === 0 ? [base] : options.map((f) => resolveFolder(base, f.value));
   if (ctx.foreign !== void 0 && call.manager === "composer" && plan.named) {
     const entry = ctx.foreign === "wsl" ? ctx.foreignAt?.folder : void 0;
-    const unread = entry === void 0 || ctx.pkg.read(entry).kind !== "unreadable" || plan.folders.length > 0 || call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) || movedUnderMarker(ctx) || dirs.some((d) => d !== entry || findUp(d, plan.file, ctx.pkg.read) === null);
+    const unread = entry === void 0 || !enterableFolder(entry) || plan.folders.length > 0 || call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) || movedUnderMarker(ctx) || dirs.some((d) => d !== entry || findUp(d, plan.file, ctx.pkg.read) === null);
     if (unread) return denyForeignScript(ctx.foreign);
   }
   for (const dir of new Set(dirs)) {
