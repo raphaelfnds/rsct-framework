@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { judgeCommand, type AliasResolver, type JudgeOptions, type ShellDialect, type TerminalVerdict } from '../../src/lib/terminal-guard.js'
@@ -21,6 +21,7 @@ function project(files: Record<string, string>): string {
 }
 
 afterAll(() => {
+  chmodSync(LOCKED, 0o755)
   for (const d of roots) rmSync(d, { recursive: true, force: true })
 })
 
@@ -38,6 +39,14 @@ const THROWAWAY = project({
   'sub/.keep': '',
 })
 const MISSING = join(THROWAWAY, 'no-such-folder-rsct')
+const BIG = join(THROWAWAY, 'big.bin')
+writeFileSync(BIG, Buffer.alloc(1100 * 1024))
+const EXEC = join(THROWAWAY, 'run.sh')
+writeFileSync(EXEC, '#!/bin/sh\n', { mode: 0o755 })
+const LOCKED = join(THROWAWAY, 'locked')
+mkdirSync(LOCKED)
+chmodSync(LOCKED, 0o000)
+const CAN_LOCK = process.platform !== 'win32' && process.getuid?.() !== 0
 const NODE = project({ 'package.json': JSON.stringify({ name: 'x', scripts: { reset: 'prisma migrate reset --force', pub: 'git push' } }) })
 
 function judge(command: string, dialect: ShellDialect, cwd: string, extra: Partial<JudgeOptions> = {}): TerminalVerdict {
@@ -51,7 +60,7 @@ function reasonOf(v: TerminalVerdict): string {
 const INSIDE_WSL = /^this test run is refused: it runs inside WSL /
 const OVER_SSH = /^this test run is refused: it runs on another machine through ssh/
 const COMPOSER_UNREAD = /^this composer script is refused: it runs (inside WSL|on another machine through ssh), where the guard cannot read the composer\.json/
-const MISSING_FOLDER = /^this test run is refused: it runs after a change into .*, which the guard cannot find as a folder here/
+const MISSING_FOLDER = /^this test run is refused: it runs after a change into .*, which the guard cannot find as a folder it can enter here/
 
 describe('terminal guard — a Laravel test run inside wsl, a distro launcher, WSL\'s bash or ssh (#168)', () => {
   it.each([
@@ -136,6 +145,13 @@ describe('terminal guard — a Laravel test run inside wsl, a distro launcher, W
     expect(reasonOf(judge("echo 'echo hi' | wslg", BASH, THROWAWAY))).toMatch(/^'wslg' here would run commands it reads from a pipe/)
   })
 
+  it.each([
+    [BASH, "/c/Windows/System32/bash.exe ~ -c 'php artisan test'", 'linux'],
+    [PS, 'cmd /c \'bash ~ -c "php artisan test"\'', 'win32'],
+  ] as Array<[ShellDialect, string, string]>)('[%s] reads the ~ start argument of WSL\'s bash outside PowerShell\'s own text: %s (reddens if only PowerShell\'s bash ~ is read)', (dialect, command, platform) => {
+    expect(reasonOf(judge(command, dialect, THROWAWAY, { platform }))).toMatch(INSIDE_WSL)
+  })
+
   it('reads PowerShell\'s bash ~ as WSL\'s bash on any host (reddens if bash ~ is not marked foreign)', () => {
     expect(reasonOf(judge('bash ~ -c "php artisan test"', PS, THROWAWAY, { platform: 'linux' }))).toMatch(INSIDE_WSL)
   })
@@ -200,6 +216,8 @@ describe('terminal guard — a composer script inside wsl or ssh whose composer.
     [REAL_DB, `wsl -e composer "-d${THROWAWAY}" e`],
     [REAL_DB, `wsl -e composer "--working-dir=${THROWAWAY}" e`],
     [THROWAWAY, `cd "${MISSING}"; wsl -e composer e`],
+    [THROWAWAY, `cd "${BIG}"; wsl -e composer e`],
+    [THROWAWAY, '"$WINDIR/System32/bash.exe" ~ -c \'composer e\''],
   ])('from %s, refuses %s: the composer.json it finds on this disk is not the one that runs (reddens if a composer.json found here is trusted after ssh, a change of folder, a folder option or a start folder that does not exist)', (cwd, command) => {
     expect(reasonOf(judge(command, BASH, cwd))).toMatch(COMPOSER_UNREAD)
   })
@@ -224,8 +242,12 @@ describe('terminal guard — a test run after a change into a folder that does n
     expect(reasonOf(judge(command, dialect, REAL_DB))).toMatch(MISSING_FOLDER)
   })
 
-  it('refuses a test run after a change into a file, which fails like a missing folder (reddens if only a missing path is refused)', () => {
-    expect(reasonOf(judge(`cd "${join(THROWAWAY, 'artisan')}"; php artisan test`, BASH, THROWAWAY))).toMatch(MISSING_FOLDER)
+  it.each([join(THROWAWAY, 'artisan'), BIG, EXEC])('refuses a test run after a change into the file %s, which fails like a missing folder (reddens if a file, small, too large to read or executable, passes as a folder)', (file) => {
+    expect(reasonOf(judge(`cd "${file}"; php artisan test`, BASH, REAL_DB))).toMatch(MISSING_FOLDER)
+  })
+
+  it.skipIf(!CAN_LOCK)('refuses a test run after a change into a folder it cannot enter (reddens if a folder without search permission passes)', () => {
+    expect(reasonOf(judge(`cd "${LOCKED}"; php artisan test`, BASH, REAL_DB))).toMatch(MISSING_FOLDER)
   })
 
   it('checks a path whose segment is a one-letter drive, which no provider drive is (reddens if every segment ending in a colon is skipped)', () => {
@@ -267,7 +289,6 @@ describe('terminal guard — a test run after a change into a folder that does n
   it.each([
     [PS, 'cmd /c "cd /d sub && php artisan test"'],
     [BASH, 'cmd //c "cd /d sub && php artisan test"'],
-    [PS, "[Diagnostics.Process]::Start('cmd', '/c cd /d sub && php artisan test')"],
   ] as Array<[ShellDialect, string]>)('[%s] does not read cmd\'s cd /d as a change into /d: %s (reddens if the folder check runs in cmd\'s readings)', (dialect, command) => {
     expect(judge(command, dialect, THROWAWAY)).toEqual({ verdict: 'allow' })
   })

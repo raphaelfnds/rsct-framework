@@ -2,7 +2,7 @@ import { cmdCommandText, cmdLines, cmdReadings, DENY_SLOW, splitWindowsCommandLi
 import { spawnGitSync } from './git-launch.js'
 import { helperUrl } from './git-url.js'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, posix, resolve } from 'node:path'
 import {
@@ -315,6 +315,16 @@ type Foreign = 'wsl' | 'ssh'
 function inForeign(ctx: Ctx, kind: Foreign): Ctx {
   if (ctx.foreign === 'ssh' || ctx.foreign === kind) return ctx
   return { ...ctx, foreign: kind, foreignAt: { folder: kind === 'ssh' ? undefined : ctx.folder.current, units: ctx.units.length } }
+}
+
+function enterableFolder(path: string): boolean {
+  try {
+    if (!statSync(path).isDirectory()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function movedUnderMarker(ctx: Ctx): boolean {
@@ -1509,9 +1519,9 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
   }
   const v = laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php)
   if (isDeny(v) || ctx.late.verdict !== null) return v
-  if (ctx.reading === undefined && here !== ctx.cwd && ctx.pkg.read(here).kind !== 'unreadable') {
+  if (ctx.reading === undefined && here !== ctx.cwd && !enterableFolder(here)) {
     return deny(
-      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here; if that change fails, the tests run in the folder before it, ` +
+      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder it can enter here; if that change fails, the tests run in the folder before it, ` +
         'and the guard cannot confirm that folder uses a throwaway database. Run the tests as a separate command once the folder exists (on Git Bash, a drive folder written as /c/…), ' +
         'or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
@@ -2725,7 +2735,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
     else if (name === 'scalar' && rest().includes('clone')) v = judgePlantingNames('clone', ctx.units)
     else if (POSIX_SHELLS.has(name)) {
       v = judgeShellRunner(rest(), bodies, isWslBash(w.value, name, dialect, ctx) ? inForeign(ctx, 'wsl') : ctx)
-      if (!isDeny(v) && dialect === 'powershell' && name === 'bash' && values[i + 1] === '~') v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), 'wsl'))
+      if (!isDeny(v) && name === 'bash' && values[i + 1] === '~' && (dialect === 'powershell' || isWslBash(w.value, name, dialect, ctx))) v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), 'wsl'))
     }
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
@@ -3480,7 +3490,7 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
     const entry = ctx.foreign === 'wsl' ? ctx.foreignAt?.folder : undefined
     const unread =
       entry === undefined ||
-      ctx.pkg.read(entry).kind !== 'unreadable' ||
+      !enterableFolder(entry) ||
       plan.folders.length > 0 ||
       call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) ||
       movedUnderMarker(ctx) ||
