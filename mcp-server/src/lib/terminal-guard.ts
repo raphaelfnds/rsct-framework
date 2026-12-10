@@ -69,6 +69,7 @@ export interface JudgeOptions {
   listPackages?: PackageLister
   database?: boolean
   databaseTestGuard?: boolean
+  platform?: string
 }
 
 const BLOCKED_GIT_VERBS: ReadonlyMap<string, string> = new Map([
@@ -302,6 +303,24 @@ interface Ctx {
   units: readonly ShellUnit[]
   input?: Input
   late: { verdict: TerminalVerdict | null }
+  platform: string
+  foreign?: Foreign
+  reading?: 'guessed'
+}
+
+type Foreign = 'wsl' | 'other' | 'ssh'
+
+const FOREIGN_RANK: Readonly<Record<Foreign, number>> = { wsl: 1, other: 2, ssh: 3 }
+
+function inForeign(ctx: Ctx, kind: Foreign): Ctx {
+  return ctx.foreign !== undefined && FOREIGN_RANK[ctx.foreign] >= FOREIGN_RANK[kind] ? ctx : { ...ctx, foreign: kind }
+}
+
+const WSL_BASH_PATH = /(?:^|[\\/])windows[\\/](?:system32|sysnative)[\\/]bash(?:\.exe)?$/i
+
+function isWslBash(word: string, name: string, dialect: ShellDialect, ctx: Ctx): boolean {
+  if (name !== 'bash') return false
+  return WSL_BASH_PATH.test(word) || (ctx.platform === 'win32' && (dialect === 'powershell' || ctx.reading === 'guessed'))
 }
 
 interface Input {
@@ -1143,7 +1162,7 @@ const TEXT_ONLY_PROGRAMS = new Set([
   'invoke-restmethod', 'iwr', 'irm', 'gh', 'glab',
 ])
 const SELF_JUDGED_PROGRAMS = new Set([
-  ...POSIX_SHELLS, ...POWERSHELLS, ...INTERPRETER_FLAGS.keys(), 'cmd', 'wsl', 'ssh', 'su', 'script', 'eval', 'env',
+  ...POSIX_SHELLS, ...POWERSHELLS, ...INTERPRETER_FLAGS.keys(), 'cmd', 'wsl', 'wslg', 'ssh', 'su', 'script', 'eval', 'env',
   'deno', 'invoke-expression', 'iex', 'start-process', 'saps', 'start', 'source', '.',
 ])
 const SHELL_BUILTINS = new Set(['[', '[[', 'test', 'export', 'declare', 'local', 'readonly', 'typeset', 'set', 'unset', 'alias'])
@@ -1472,6 +1491,7 @@ function configOption(args: Word[]): { path: string | null; dynamic: boolean } |
 function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], artisanSub: string | null, artisanGlobals: Word[], php: Word[]): TerminalVerdict {
   if (!ctx.databaseTestGuard) return ALLOW
   if (args.some((w) => NO_TEST_RUN.test(w.value))) return ALLOW
+  if (ctx.foreign !== undefined) return denyForeignTest(ctx.foreign)
   const here = ctx.folder.current
   if (here === undefined) {
     if (ctx.cwd === undefined) return ALLOW
@@ -1479,6 +1499,13 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
       'this test run is refused: the guard lost track of the folder it runs in (a `cd` through a variable, or `cd -`), so it cannot ' +
         'confirm the tests use a throwaway database — write the folder out, run it from the project, or the developer runs it themselves. ' +
         'Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
+    )
+  }
+  if (ctx.reading === undefined && here !== ctx.cwd && !here.split(/[\\/]/).slice(1).some((s) => s.endsWith(':')) && ctx.pkg.read(here).kind === 'missing') {
+    return deny(
+      `this test run is refused: it runs after a change into ${here}, which does not exist here, so that change fails and the tests run in the folder before it — ` +
+        'the guard cannot confirm that folder uses a throwaway database. Change into a folder that exists (on Git Bash, a drive folder written as /c/…), ' +
+        'or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
   }
   const project = laravelProject(ctx, here, scriptPath)
@@ -1520,6 +1547,20 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
   const added = laravelEnvReason(ctx, { project, file, xml, env, configDir, args, artisanSub, artisanGlobals, php })
   if (added !== null) ctx.late.verdict ??= refuseLaravelTest(project, file, [added])
   return ALLOW
+}
+
+function denyForeignTest(kind: Foreign): TerminalVerdict {
+  const where =
+    kind === 'ssh'
+      ? 'it runs on another machine through ssh, whose files the guard cannot read'
+      : 'it runs inside WSL (wsl, wslg, a distro launcher or WSL\'s bash), whose files the guard does not read from here'
+  return deny(
+    `this test run is refused: ${where}, so it cannot confirm the tests use a throwaway database. ` +
+      (kind === 'ssh'
+        ? 'The developer runs the suite on that machine themselves. '
+        : 'The developer runs the suite in the distro\'s own terminal, or opens Claude Code inside WSL (install RSCT there with --wsl), where the guard reads the project it runs in. ') +
+      'Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
+  )
 }
 
 function refuseLaravelTest(dir: string | null, file: string | null, reasons: string[]): TerminalVerdict {
@@ -2452,12 +2493,13 @@ function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
       if (lit === null && !/^['"]/.test(m[1]!)) return denyLaunchArgument()
     }
   }
+  const guessed: Ctx = { ...ctx, reading: 'guessed' }
   for (const l of lines) {
     if (ctx.now() > ctx.workDeadline) return denySlow()
     const v =
       l.dialect === 'powershell'
         ? judgeText(l.text, 'powershell', ctx)
-        : [() => judgeText(l.text, 'bash', ctx), () => judgeCmdTexts([{ text: l.text, source: 'uncertain' }], ctx), () => judgeText(l.text, 'powershell', ctx)].reduce<TerminalVerdict>((found, read) => (isDeny(found) ? found : read()), ALLOW)
+        : [() => judgeText(l.text, 'bash', guessed), () => judgeCmdTexts([{ text: l.text, source: 'uncertain' }], guessed), () => judgeText(l.text, 'powershell', guessed)].reduce<TerminalVerdict>((found, read) => (isDeny(found) ? found : read()), ALLOW)
     if (isDeny(v)) return v
   }
   return ALLOW
@@ -2671,8 +2713,8 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
     }
     else if (name === 'scalar' && rest().includes('clone')) v = judgePlantingNames('clone', ctx.units)
     else if (POSIX_SHELLS.has(name)) {
-      v = judgeShellRunner(rest(), bodies, ctx)
-      if (!isDeny(v) && dialect === 'powershell' && name === 'bash' && values[i + 1] === '~') v = judgeShellRunner(rest().slice(1), bodies, remoteCtx(ctx))
+      v = judgeShellRunner(rest(), bodies, isWslBash(w.value, name, dialect, ctx) ? inForeign(ctx, 'other') : ctx)
+      if (!isDeny(v) && dialect === 'powershell' && name === 'bash' && values[i + 1] === '~') v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), 'other'))
     }
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
@@ -2681,12 +2723,12 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
       v = judgeCmdRunner(rest(), bodies, ctx, source)
       if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program, i, dialect)) && cmdReadsPipe(rest())) v = denyReader('cmd')
     }
-    else if (name === 'wsl') v = judgeWslRunner(rest(), ctx, runs ? bodies : null)
-    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', ctx)
-    else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === '-c') v = scriptBodies([rest().slice(1).join(' ')], (b) => judgeText(b, 'bash', ctx), ctx)
+    else if (name === 'wsl' || name === 'wslg') v = judgeWslRunner(rest(), inForeign(ctx, 'wsl'), runs ? bodies : null)
+    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', inForeign(ctx, 'other'))
+    else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === '-c') v = scriptBodies([rest().slice(1).join(' ')], (b) => judgeText(b, 'bash', inForeign(ctx, 'other')), ctx)
     else if (runs && DISTRO_LAUNCHERS.test(name) && rest().length === 0) {
       if (piped) ctx.late.verdict ??= denyReader(name)
-      v = scriptBodies(bodies, (b) => judgeText(b, 'bash', asScript(ctx)), ctx)
+      v = scriptBodies(bodies, (b) => judgeText(b, 'bash', asScript(inForeign(ctx, 'other'))), ctx)
     }
     else if (name === 'ssh') v = judgeSshRunner(rest(), ctx, runs ? bodies : null)
     else if (name === 'su' || name === 'script') {
@@ -2991,7 +3033,7 @@ function folderKey(folder: string | undefined): string | null {
 }
 
 function wordState(ctx: Ctx): string {
-  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit)])
+  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit), ctx.foreign ?? null, ctx.reading ?? null])
 }
 
 function wordManagerVerdict(call: ManagerCall, ctx: Ctx): TerminalVerdict {
@@ -3423,6 +3465,10 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
   if (plan.names.length === 0) return ALLOW
   const options = plan.folders.filter((f) => !isDynamicWord(call.args[f.at]!))
   const dirs = options.length === 0 ? [base] : options.map((f) => resolveFolder(base, f.value))
+  if (ctx.foreign !== undefined && call.manager === 'composer' && plan.named) {
+    const unread = options.length < plan.folders.length || dirs.some((d) => d === undefined || findUp(d, plan.file, ctx.pkg.read) === null)
+    if (unread) return denyForeignScript(ctx.foreign)
+  }
   for (const dir of new Set(dirs)) {
     if (dir === undefined) continue
     const v = judgePackageScripts(call.manager, plan, dir, ctx)
@@ -3551,7 +3597,7 @@ function judgePackageScripts(manager: Manager, plan: ScriptPlan, dir: string, ct
 
 function judgeScriptName(manager: Manager, path: string, json: Record<string, unknown>, name: string, ctx: Ctx): TerminalVerdict {
   const running = `${path}\u0000${name}`
-  const key = `${running}\u0000${unitsId(ctx.units, false, ctx.pkg)}\u0000${inputKey(ctx)}`
+  const key = `${running}\u0000${unitsId(ctx.units, false, ctx.pkg)}\u0000${inputKey(ctx)}\u0000${ctx.foreign ?? ''}`
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW
   const texts = scriptTexts(manager, json, name)
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames('init or clone', ctx.units) : ALLOW
@@ -3576,7 +3622,7 @@ function judgeScriptTexts(texts: string[], dir: string, ctx: Ctx): TerminalVerdi
       return deny(`the command and the package scripts it runs are over ${MAX_COMMAND_BYTES / 1024} KiB together, too long to judge in time; the developer runs it`)
     }
     const unit: ScriptUnit = { wrote: new Set(), wroteUnknown: false }
-    const scriptCtx: Ctx = { ...ctx, unit, folder: { start: dir, current: dir, stack: [] } }
+    const scriptCtx: Ctx = { ...ctx, unit, folder: { start: dir, current: dir, stack: [] }, reading: 'guessed' }
     for (const variant of text.includes('^') ? [text, text.replace(/\^(.)/gs, '$1')] : [text]) {
       const v = judgeText(variant, 'bash', scriptCtx)
       if (isDeny(v)) return v
@@ -3587,6 +3633,13 @@ function judgeScriptTexts(texts: string[], dir: string, ctx: Ctx): TerminalVerdi
     if (isDeny(ps)) return ps
   }
   return ALLOW
+}
+
+function denyForeignScript(kind: Foreign): TerminalVerdict {
+  return deny(
+    `this composer script is refused: it runs ${kind === 'ssh' ? 'on another machine through ssh' : 'inside WSL'}, where the guard cannot read the composer.json it runs from, ` +
+      'so it cannot tell whether the script runs the test suite or another refused command. The developer runs it themselves.',
+  )
 }
 
 function denyVersion(manager: Manager): TerminalVerdict {
@@ -4128,7 +4181,7 @@ function judgePowerShellRunner(args: string[], dynamic: boolean[], bodies: strin
 function judgeCmdRunner(args: string[], bodies: string[], ctx: Ctx, source: CmdSource | null): TerminalVerdict {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a))
   if (at !== -1) {
-    const v = judgeText(args.slice(at + 1).join(' '), 'bash', ctx)
+    const v = judgeText(args.slice(at + 1).join(' '), 'bash', { ...ctx, reading: 'guessed' })
     if (isDeny(v)) return v
   }
   if (source === null) return ALLOW
@@ -4161,7 +4214,7 @@ function judgeCmdTexts(texts: CmdText[], ctx: Ctx): TerminalVerdict {
 }
 
 function cmdMemoKey(t: CmdText, ctx: Ctx): string {
-  return textKey(JSON.stringify(['cmd', t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null]))
+  return textKey(JSON.stringify(['cmd', t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null, ctx.foreign ?? null, ctx.reading ?? null]))
 }
 
 const inputKeys = new WeakMap<Input, string>()
@@ -4188,7 +4241,7 @@ function judgeCmdText({ text, source }: CmdText, ctx: Ctx): TerminalVerdict {
     if ('deny' in r) return deny(r.deny)
     if (seen.has(r.bash)) continue
     seen.add(r.bash)
-    const v = judgeText(r.bash, 'bash', ctx)
+    const v = judgeText(r.bash, 'bash', { ...ctx, reading: 'guessed' })
     if (isDeny(v)) return deny(v.reason.replace(CMD_VALUE, 'a cmd variable (`%…%` or `!…!`)'))
   }
   return ALLOW
@@ -4333,7 +4386,7 @@ function judgeSshRunner(args: string[], ctx: Ctx, bodies: string[] | null): Term
       j++
       continue
     }
-    const remote = remoteCtx(ctx)
+    const remote = inForeign(remoteCtx(ctx), 'ssh')
     if (bodies === null) return sshTextVerdict(args.slice(j + 1).join(' '), remote)
     const after = sshCommandStart(args, j + 1)
     if (after > j + 1) {
@@ -4424,6 +4477,7 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
     databaseTestGuard: options.databaseTestGuard ?? true,
     units: [],
     late: { verdict: null },
+    platform: options.platform ?? process.platform,
   }
   let v: TerminalVerdict
   try {
