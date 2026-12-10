@@ -4050,7 +4050,8 @@ are unchanged and still run first.
    or cmd it starts.
    The words after `wsl` without `-e`, and after a launcher's `run` or `-c`, are read twice, joined
    with plain spaces and with their quotes kept (`wsl bash -c 'php artisan test'`); either reading
-   can refuse. `wslg` keeps the reading of its words that every other program gets, as in 2.27.1,
+   can refuse. `bash ~ …`, which starts WSL's bash in the Linux home, is read as WSL's bash also
+   outside PowerShell's own text when the bash is WSL's (`…\System32\bash.exe ~ -c …`). `wslg` keeps the reading of its words that every other program gets, as in 2.27.1,
    on top of being read as `wsl`.
 2. A Laravel test run (the forms of ADR-038) under the marker is refused, after the
    `database_test_guard` switch and the options that run no test (`--version`, `--list-tests`, …).
@@ -4059,13 +4060,14 @@ are unchanged and still run first.
    `ssh`, the developer runs it on that machine.
 3. Under the marker, a composer script named in the command (`composer t`, `composer run x`) is
    refused unless the guard reads the composer.json that runs: always under `ssh`; inside WSL,
-   unless the call runs in the folder `wsl` started in, that folder exists as a folder (a failed
-   `cd` before `wsl` leaves it in the folder before), nothing under the marker changes the folder
+   unless the call runs in the folder `wsl` started in, that folder is one the guard can enter (a
+   failed `cd` before `wsl` leaves it in the folder before), nothing under the marker changes the folder
    (`cd`, `pushd`, `Set-Location`, `--cd`, `~`) and no `-d` or `--working-dir` names one, since a
    composer.json the guard finds on its own disk elsewhere is not the one that runs. Event scripts
    (`composer install`, `update`) and the other managers are read as before.
 4. A Laravel test run that the other Laravel checks allow, whose folder differs from the call's
-   folder and that the guard cannot find as a folder on its disk (missing, or a file), is refused;
+   folder and that the guard cannot find as a folder it can enter (missing, a file, or a folder
+   without search permission), is refused;
    the other checks, and any refusal already decided for later in the command, come first, so their
    reasons are kept. A PowerShell provider drive (`env:`,
    `HKLM:`) counts as missing: a program PowerShell starts keeps running in the last file-system
@@ -4091,16 +4093,18 @@ it was reverted before release. Named limits: npm, pnpm, yarn and bun scripts ru
 `ssh` are still judged from the folder the guard has, or not read (also after a `cd` inside the wsl
 text and after `--prefix`, `-C`, `--cwd`); composer event scripts there; `ssh -o RemoteCommand=…`,
 `ssh host < script` and `mosh`; a distro launcher not on the list; a shell function that wraps
-`wsl`; WSL's bash named through a variable that holds the whole path; a shell fed a script
-by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a folder that
-exists but cannot be entered, or a file too large to read; a package script after a failed `cd`;
+`wsl`; WSL's bash named through a variable that holds the whole path or a folder of it, or found
+through a `PATH=` set in the command; a shell fed a script
+by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a package script
+after a failed `cd`;
 a failed `cd` followed by another relative one (`cd typo; cd ..; php artisan test`) or a `..` through
 a missing folder or a file (`cd typo/..`), since only the last folder is checked, after `..` is
 resolved as text; a folder or composer.json chosen by a wrapper or a variable (`env -C`, `sudo -D`,
 `nsenter --wd`, `Start-Process -WorkingDirectory`, `COMPOSER=`), also outside WSL. UNMEASURED: that
 `wsl` starts in the translated Windows folder when that folder is on a mapped network or `subst`
-drive, or is another distro's `\\wsl.localhost` share, and whether Windows runs a program name
-written with a trailing dot (`bash.exe.`).
+drive, or is another distro's `\\wsl.localhost` share, and whether Windows runs `bash.exe.`,
+`bash.com` or `bash.exe::$DATA`, which the guard does not read as bash. A bash under any folder
+named `system32` or `sysnative` counts as WSL's, a rare false refusal.
 
 **Alternatives considered**:
 - Follow the folder into WSL through `\\wsl.localhost\<distro>\…`, either by trusting `wsl.exe`'s
