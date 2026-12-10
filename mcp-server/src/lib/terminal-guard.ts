@@ -306,13 +306,21 @@ interface Ctx {
   platform: string
   hostDialect: ShellDialect
   foreign?: Foreign
+  foreignAt?: { folder: string | undefined; units: number }
   reading?: 'guessed'
 }
 
 type Foreign = 'wsl' | 'ssh'
 
 function inForeign(ctx: Ctx, kind: Foreign): Ctx {
-  return ctx.foreign === 'ssh' || ctx.foreign === kind ? ctx : { ...ctx, foreign: kind }
+  if (ctx.foreign === 'ssh' || ctx.foreign === kind) return ctx
+  return { ...ctx, foreign: kind, foreignAt: { folder: kind === 'ssh' ? undefined : ctx.folder.current, units: ctx.units.length } }
+}
+
+const FOLDER_CHANGE_WORDS = new Set([...BASH_FOLDER_CHANGES, ...POWERSHELL_FOLDER_CHANGES])
+
+function movedUnderMarker(ctx: Ctx): boolean {
+  return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => FOLDER_CHANGE_WORDS.has(w.toLowerCase())))
 }
 
 const WSL_BASH_PATH = /(?:^|\/)windows\/(?:system32|sysnative)\/bash(?:\.exe)?$/i
@@ -320,7 +328,7 @@ const WSL_BASH_PATH = /(?:^|\/)windows\/(?:system32|sysnative)\/bash(?:\.exe)?$/
 function isWslBash(word: string, name: string, dialect: ShellDialect, ctx: Ctx): boolean {
   if (name !== 'bash') return false
   if (WSL_BASH_PATH.test(posix.normalize(word.replace(/\\/g, '/')))) return true
-  return ctx.platform === 'win32' && (ctx.reading === 'guessed' ? ctx.hostDialect : dialect) === 'powershell'
+  return ctx.platform === 'win32' && ctx.hostDialect === 'powershell' && !/[\\/]/.test(word)
 }
 
 interface Input {
@@ -1501,13 +1509,20 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
         'Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
   }
-  if (ctx.reading === undefined && here !== ctx.cwd && !here.split(/[\\/]/).slice(1).some((s) => /^[a-z][a-z0-9-]+:$/i.test(s)) && ctx.pkg.read(here).kind !== 'unreadable') {
+  const late = ctx.late.verdict
+  const v = laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php)
+  if (isDeny(v) || ctx.late.verdict !== late) return v
+  if (ctx.reading === undefined && here !== ctx.cwd && ctx.pkg.read(here).kind !== 'unreadable') {
     return deny(
-      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here, so that change fails and the tests run in the folder before it — ` +
-        'the guard cannot confirm that folder uses a throwaway database. Change into a folder that exists (on Git Bash, a drive folder written as /c/…), ' +
+      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here; if that change fails, the tests run in the folder before it, ` +
+        'and the guard cannot confirm that folder uses a throwaway database. Run the tests as a separate command once the folder exists (on Git Bash, a drive folder written as /c/…), ' +
         'or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
   }
+  return v
+}
+
+function laravelProjectVerdict(ctx: Ctx, here: string, scriptPath: string | null, args: Word[], artisanSub: string | null, artisanGlobals: Word[], php: Word[]): TerminalVerdict {
   const project = laravelProject(ctx, here, scriptPath)
   if (project === null) return ALLOW
   if (artisanSub === 'dusk') return refuseLaravelTest(project, null, ['Dusk swaps in its own environment file, which the guard does not read'])
@@ -2493,13 +2508,12 @@ function launchCallsVerdict(text: string, ctx: Ctx): TerminalVerdict {
       if (lit === null && !/^['"]/.test(m[1]!)) return denyLaunchArgument()
     }
   }
-  const guessed: Ctx = { ...ctx, reading: 'guessed' }
   for (const l of lines) {
     if (ctx.now() > ctx.workDeadline) return denySlow()
     const v =
       l.dialect === 'powershell'
         ? judgeText(l.text, 'powershell', ctx)
-        : [() => judgeText(l.text, 'bash', guessed), () => judgeCmdTexts([{ text: l.text, source: 'uncertain' }], guessed), () => judgeText(l.text, 'powershell', guessed)].reduce<TerminalVerdict>((found, read) => (isDeny(found) ? found : read()), ALLOW)
+        : [() => judgeText(l.text, 'bash', ctx), () => judgeCmdTexts([{ text: l.text, source: 'uncertain' }], ctx), () => judgeText(l.text, 'powershell', ctx)].reduce<TerminalVerdict>((found, read) => (isDeny(found) ? found : read()), ALLOW)
     if (isDeny(v)) return v
   }
   return ALLOW
@@ -2723,7 +2737,7 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
       v = judgeCmdRunner(rest(), bodies, ctx, source)
       if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program, i, dialect)) && cmdReadsPipe(rest())) v = denyReader('cmd')
     }
-    else if (name === 'wsl' || name === 'wslg') v = judgeWslRunner(rest(), inForeign(ctx, 'wsl'), runs ? bodies : null)
+    else if (name === 'wsl' || name === 'wslg') v = judgeWslRunner(name, rest(), inForeign(ctx, 'wsl'), runs ? bodies : null)
     else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = joinedVerdict(rest().slice(1), (t) => judgeText(t, 'bash', inForeign(ctx, 'wsl')))
     else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === '-c') v = scriptBodies([rest().slice(1).join(' '), joinWords(rest().slice(1), 'bash')], (b) => judgeText(b, 'bash', inForeign(ctx, 'wsl')), ctx)
     else if (runs && DISTRO_LAUNCHERS.test(name) && rest().length === 0) {
@@ -3033,7 +3047,7 @@ function folderKey(folder: string | undefined): string | null {
 }
 
 function wordState(ctx: Ctx): string {
-  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit), ctx.foreign ?? null, ctx.reading ?? null])
+  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit), ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null])
 }
 
 function wordManagerVerdict(call: ManagerCall, ctx: Ctx): TerminalVerdict {
@@ -3466,7 +3480,13 @@ function judgeManager(call: ManagerCall, ctx: Ctx, piped: boolean): TerminalVerd
   const options = plan.folders.filter((f) => !isDynamicWord(call.args[f.at]!))
   const dirs = options.length === 0 ? [base] : options.map((f) => resolveFolder(base, f.value))
   if (ctx.foreign !== undefined && call.manager === 'composer' && plan.named) {
-    const unread = options.length < plan.folders.length || dirs.some((d) => d === undefined || findUp(d, plan.file, ctx.pkg.read) === null)
+    const entry = ctx.foreign === 'wsl' ? ctx.foreignAt?.folder : undefined
+    const unread =
+      entry === undefined ||
+      plan.folders.length > 0 ||
+      call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) ||
+      movedUnderMarker(ctx) ||
+      dirs.some((d) => d !== entry || findUp(d, plan.file, ctx.pkg.read) === null)
     if (unread) return denyForeignScript(ctx.foreign)
   }
   for (const dir of new Set(dirs)) {
@@ -3597,7 +3617,7 @@ function judgePackageScripts(manager: Manager, plan: ScriptPlan, dir: string, ct
 
 function judgeScriptName(manager: Manager, path: string, json: Record<string, unknown>, name: string, ctx: Ctx): TerminalVerdict {
   const running = `${path}\u0000${name}`
-  const key = `${running}\u0000${unitsId(ctx.units, false, ctx.pkg)}\u0000${inputKey(ctx)}\u0000${ctx.foreign ?? ''}`
+  const key = `${running}\u0000${unitsId(ctx.units, false, ctx.pkg)}\u0000${inputKey(ctx)}\u0000${ctx.foreign ?? ''}\u0000${folderKey(ctx.foreignAt?.folder) ?? ''}\u0000${ctx.foreignAt?.units ?? ''}`
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW
   const texts = scriptTexts(manager, json, name)
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames('init or clone', ctx.units) : ALLOW
@@ -4214,7 +4234,7 @@ function judgeCmdTexts(texts: CmdText[], ctx: Ctx): TerminalVerdict {
 }
 
 function cmdMemoKey(t: CmdText, ctx: Ctx): string {
-  return textKey(JSON.stringify(['cmd', t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null, ctx.foreign ?? null, ctx.reading ?? null]))
+  return textKey(JSON.stringify(['cmd', t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null, ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null]))
 }
 
 const inputKeys = new WeakMap<Input, string>()
@@ -4316,7 +4336,7 @@ function asScript(ctx: Ctx): Ctx {
 }
 
 function remoteCtx(ctx: Ctx): Ctx {
-  return { ...ctx, folder: { start: undefined, current: undefined, stack: [] } }
+  return { ...ctx, folder: { start: undefined, current: undefined, stack: [] }, ...(ctx.foreignAt === undefined ? {} : { foreignAt: { ...ctx.foreignAt, folder: undefined } }) }
 }
 
 function scriptBodies(bodies: string[], judge: (body: string) => TerminalVerdict, ctx: Ctx): TerminalVerdict {
@@ -4333,18 +4353,18 @@ function joinedVerdict(args: string[], judge: (text: string) => TerminalVerdict)
   return quoted === plain ? v : judge(quoted)
 }
 
-function judgeWslRunner(args: string[], ctx: Ctx, bodies: string[] | null): TerminalVerdict {
-  const today = wslReading(args, ctx, false, WSL_VALUE_OPTIONS, bodies)
+function judgeWslRunner(name: string, args: string[], ctx: Ctx, bodies: string[] | null): TerminalVerdict {
+  const today = wslReading(name, args, ctx, false, WSL_VALUE_OPTIONS, bodies)
   if (isDeny(today)) return today
   if (args.some((a) => a === '~' || WSL_GUID.test(a))) {
-    const skipped = wslReading(args, ctx, true, WSL_VALUE_OPTIONS, bodies)
+    const skipped = wslReading(name, args, ctx, true, WSL_VALUE_OPTIONS, bodies)
     if (isDeny(skipped)) return skipped
   }
   if (!args.includes('--parent-console')) return today
-  return wslReading(args, ctx, true, WSL_LATER_VALUE_OPTIONS, bodies)
+  return wslReading(name, args, ctx, true, WSL_LATER_VALUE_OPTIONS, bodies)
 }
 
-function wslReading(args: string[], ctx: Ctx, later: boolean, valueOptions: ReadonlySet<string>, bodies: string[] | null): TerminalVerdict {
+function wslReading(name: string, args: string[], ctx: Ctx, later: boolean, valueOptions: ReadonlySet<string>, bodies: string[] | null): TerminalVerdict {
   let j = 0
   let cwdChanged = false
   while (j < args.length) {
@@ -4370,7 +4390,7 @@ function wslReading(args: string[], ctx: Ctx, later: boolean, valueOptions: Read
   }
   if (bodies === null) return ALLOW
   const inner = cwdChanged ? remoteCtx(ctx) : ctx
-  if (ctx.input?.pipe === true) ctx.late.verdict ??= denyReader('wsl')
+  if (ctx.input?.pipe === true) ctx.late.verdict ??= denyReader(name)
   return scriptBodies(bodies, (b) => judgeText(b, 'bash', asScript(inner)), ctx)
 }
 

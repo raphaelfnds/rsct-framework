@@ -32,7 +32,7 @@ const REAL_DB = project({
   'phpunit.xml': PHPUNIT('    <env name="DB_CONNECTION" value="mysql"/>'),
 })
 const THROWAWAY = project({
-  'composer.json': COMPOSER({ t: 'php artisan test', moved: 'cd missing-rsct; php artisan test', b: "bash -c 'php artisan test'" }),
+  'composer.json': COMPOSER({ t: 'php artisan test', moved: 'cd missing-rsct; php artisan test', b: "bash -c 'php artisan test'", e: 'echo hi' }),
   artisan: '#!/usr/bin/env php\n',
   'phpunit.xml': PHPUNIT('    <env name="DB_CONNECTION" value="sqlite" force="true"/>\n    <env name="DB_DATABASE" value=":memory:" force="true"/>'),
   'sub/.keep': '',
@@ -108,12 +108,30 @@ describe('terminal guard — a Laravel test run inside wsl, a distro launcher, W
     expect(judge(command, PS, THROWAWAY, { platform: 'linux' })).toEqual({ verdict: 'allow' })
   })
 
-  it('on a Windows host, reads a bare bash in a package script started from PowerShell as WSL\'s bash (reddens if guessed readings ignore the hook\'s shell)', () => {
+  it('on a Windows host, reads a bare bash in a package script started from PowerShell as WSL\'s bash (reddens if a package script never counts a bare bash as WSL\'s)', () => {
     expect(reasonOf(judge('composer b', PS, THROWAWAY, { platform: 'win32' }))).toMatch(/script 'b' that this command runs is refused .*it runs inside WSL /)
   })
 
   it.each(['bash -c "php artisan test"', 'cmd //c "bash -c \'php artisan test\'"', 'composer b'])('on a Windows host, keeps a bare bash started from Git Bash as Git Bash\'s own: %s (reddens if every bare bash in a guessed reading is read as WSL\'s)', (command) => {
     expect(judge(command, BASH, THROWAWAY, { platform: 'win32' })).toEqual({ verdict: 'allow' })
+  })
+
+  it.each([
+    [BASH, 'pwsh -c "bash -c \'php artisan test\'"'],
+    [PS, "& 'C:\\Program Files\\Git\\bin\\bash.exe' -c 'php artisan test'"],
+    [BASH, '/c/mywindows/System32/bash.exe -c "php artisan test"'],
+  ] as Array<[ShellDialect, string]>)('[%s] on a Windows host, keeps a bash that is not WSL\'s: %s (reddens if PowerShell text from Git Bash, a bash written with a path or a look-alike path counts as WSL\'s)', (dialect, command) => {
+    expect(judge(command, dialect, THROWAWAY, { platform: 'win32' })).toEqual({ verdict: 'allow' })
+  })
+
+  it('reads a bare bash by the host the hook runs on when no platform is given (reddens if the default is not the running platform)', () => {
+    const v = judge('bash -c "php artisan test"', PS, THROWAWAY)
+    if (process.platform === 'win32') expect(reasonOf(v)).toMatch(INSIDE_WSL)
+    else expect(v).toEqual({ verdict: 'allow' })
+  })
+
+  it('names wslg when wslg reads commands from a pipe (reddens if the reason always says wsl)', () => {
+    expect(reasonOf(judge("echo 'echo hi' | wslg", BASH, THROWAWAY))).toMatch(/^'wslg' here would run commands it reads from a pipe/)
   })
 
   it('reads PowerShell\'s bash ~ as WSL\'s bash on any host (reddens if bash ~ is not marked foreign)', () => {
@@ -172,6 +190,21 @@ describe('terminal guard — a composer script inside wsl or ssh whose composer.
     expect(reasonOf(judge('bash -c "foo composer t"; wsl -e foo composer t', BASH, THROWAWAY))).toMatch(/script 't' that this command runs is refused .*it runs inside WSL /)
   })
 
+  it.each([
+    [THROWAWAY, `ssh dev "cd '${THROWAWAY}' && composer e"`],
+    [REAL_DB, `wsl -e bash -c "cd '${THROWAWAY}' && composer e"`],
+    [THROWAWAY, `wsl -e bash -c "cd '${THROWAWAY}' && composer e"`],
+    [REAL_DB, `wsl -e composer -d "${THROWAWAY}" e`],
+    [REAL_DB, `wsl -e composer "-d${THROWAWAY}" e`],
+    [REAL_DB, `wsl -e composer "--working-dir=${THROWAWAY}" e`],
+  ])('from %s, refuses %s: the composer.json it finds on this disk is not the one that runs (reddens if a composer.json found here is trusted after ssh, a change of folder or a folder option)', (cwd, command) => {
+    expect(reasonOf(judge(command, BASH, cwd))).toMatch(COMPOSER_UNREAD)
+  })
+
+  it('reads the composer.json of the folder wsl starts in when nothing changes it (reddens if every composer script inside wsl is refused)', () => {
+    expect(judge('wsl -e composer e', BASH, THROWAWAY)).toEqual({ verdict: 'allow' })
+  })
+
   it.each(['ssh dev composer install', 'ssh prod "cd /srv/app && composer install --no-dev"', 'wsl ~ -e composer dump-autoload'])('keeps allowing %s, which names no script (reddens if event scripts count as a named script)', (command) => {
     expect(judge(command, BASH, THROWAWAY)).toEqual({ verdict: 'allow' })
   })
@@ -179,8 +212,9 @@ describe('terminal guard — a composer script inside wsl or ssh whose composer.
 
 describe('terminal guard — a test run after a change into a folder that does not exist (#168, D4)', () => {
   it.each([
-    [BASH, `cd "${MISSING}"; ./vendor/bin/phpunit`],
-    [PS, `cd "${MISSING}"; ./vendor/bin/phpunit`],
+    [BASH, `cd "${MISSING}"; php artisan test`],
+    [PS, `cd "${MISSING}"; php artisan test`],
+    [BASH, 'cd /no-such-folder-rsct; ./vendor/bin/phpunit'],
     [BASH, `cd "${MISSING}" || true; php artisan test`],
     [BASH, 'cd ~/no-such-folder-rsct; php artisan test'],
   ] as Array<[ShellDialect, string]>)('[%s] refuses %s from a real-database project (reddens if the folder is not checked to exist)', (dialect, command) => {
@@ -208,9 +242,26 @@ describe('terminal guard — a test run after a change into a folder that does n
     expect(judge('composer moved', BASH, THROWAWAY)).toEqual({ verdict: 'allow' })
   })
 
-  it('does not read a PowerShell provider drive as a missing folder (reddens if Set-Location env: is checked as a folder)', () => {
-    const reason = reasonOf(judge('Set-Location env:; php artisan test', PS, THROWAWAY))
-    expect(reason).toMatch(/a change into the env: drive lets later commands set environment variables/)
-    expect(reason).not.toMatch(MISSING_FOLDER)
+  it('keeps the earlier reason for a change into the env: drive, which the Laravel check already refuses (reddens if the folder check runs before the project checks)', () => {
+    expect(reasonOf(judge('Set-Location env:; php artisan test', PS, THROWAWAY))).toMatch(/^this Laravel test run is refused: .*a change into the env: drive lets later commands set environment variables/)
+  })
+
+  it.each([
+    [PS, 'Set-Location HKLM:\\Software; php artisan test'],
+    [BASH, `cd "${join(THROWAWAY, 'missing-x:')}"; php artisan test`],
+  ] as Array<[ShellDialect, string]>)('[%s] refuses %s: a provider drive is no folder a native command runs in, and bash fails the change (reddens if a segment ending in a colon is skipped)', (dialect, command) => {
+    expect(reasonOf(judge(command, dialect, THROWAWAY))).toMatch(MISSING_FOLDER)
+  })
+
+  it('does not check the call\'s own folder (reddens if the folder the hook reports is checked to exist)', () => {
+    expect(judge('php artisan test', BASH, MISSING)).toEqual({ verdict: 'allow' })
+  })
+
+  it('checks the folder in a launch call that starts bash (reddens if launch-call lines skip the folder check)', () => {
+    expect(reasonOf(judge("[Diagnostics.Process]::Start('bash', '-c \"cd missing-x; php artisan test\"')", PS, THROWAWAY, { platform: 'linux' }))).toMatch(MISSING_FOLDER)
+  })
+
+  it('does not read cmd\'s cd /d in a launch call as a change into /d (reddens if the cmd text in a launch call is checked as a folder)', () => {
+    expect(judge("[Diagnostics.Process]::Start('cmd', '/c cd /d sub && php artisan test')", PS, THROWAWAY)).toEqual({ verdict: 'allow' })
   })
 })
