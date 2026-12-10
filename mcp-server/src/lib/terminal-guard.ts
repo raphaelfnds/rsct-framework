@@ -4,7 +4,7 @@ import { helperUrl } from './git-url.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 import {
   EXEC_RUNNERS,
   MANAGERS,
@@ -304,23 +304,23 @@ interface Ctx {
   input?: Input
   late: { verdict: TerminalVerdict | null }
   platform: string
+  hostDialect: ShellDialect
   foreign?: Foreign
   reading?: 'guessed'
 }
 
-type Foreign = 'wsl' | 'other' | 'ssh'
-
-const FOREIGN_RANK: Readonly<Record<Foreign, number>> = { wsl: 1, other: 2, ssh: 3 }
+type Foreign = 'wsl' | 'ssh'
 
 function inForeign(ctx: Ctx, kind: Foreign): Ctx {
-  return ctx.foreign !== undefined && FOREIGN_RANK[ctx.foreign] >= FOREIGN_RANK[kind] ? ctx : { ...ctx, foreign: kind }
+  return ctx.foreign === 'ssh' || ctx.foreign === kind ? ctx : { ...ctx, foreign: kind }
 }
 
-const WSL_BASH_PATH = /(?:^|[\\/])windows[\\/](?:system32|sysnative)[\\/]bash(?:\.exe)?$/i
+const WSL_BASH_PATH = /(?:^|\/)windows\/(?:system32|sysnative)\/bash(?:\.exe)?$/i
 
 function isWslBash(word: string, name: string, dialect: ShellDialect, ctx: Ctx): boolean {
   if (name !== 'bash') return false
-  return WSL_BASH_PATH.test(word) || (ctx.platform === 'win32' && (dialect === 'powershell' || ctx.reading === 'guessed'))
+  if (WSL_BASH_PATH.test(posix.normalize(word.replace(/\\/g, '/')))) return true
+  return ctx.platform === 'win32' && (ctx.reading === 'guessed' ? ctx.hostDialect : dialect) === 'powershell'
 }
 
 interface Input {
@@ -1162,7 +1162,7 @@ const TEXT_ONLY_PROGRAMS = new Set([
   'invoke-restmethod', 'iwr', 'irm', 'gh', 'glab',
 ])
 const SELF_JUDGED_PROGRAMS = new Set([
-  ...POSIX_SHELLS, ...POWERSHELLS, ...INTERPRETER_FLAGS.keys(), 'cmd', 'wsl', 'wslg', 'ssh', 'su', 'script', 'eval', 'env',
+  ...POSIX_SHELLS, ...POWERSHELLS, ...INTERPRETER_FLAGS.keys(), 'cmd', 'wsl', 'ssh', 'su', 'script', 'eval', 'env',
   'deno', 'invoke-expression', 'iex', 'start-process', 'saps', 'start', 'source', '.',
 ])
 const SHELL_BUILTINS = new Set(['[', '[[', 'test', 'export', 'declare', 'local', 'readonly', 'typeset', 'set', 'unset', 'alias'])
@@ -1501,9 +1501,9 @@ function laravelTestVerdict(ctx: Ctx, scriptPath: string | null, args: Word[], a
         'Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
   }
-  if (ctx.reading === undefined && here !== ctx.cwd && !here.split(/[\\/]/).slice(1).some((s) => s.endsWith(':')) && ctx.pkg.read(here).kind === 'missing') {
+  if (ctx.reading === undefined && here !== ctx.cwd && !here.split(/[\\/]/).slice(1).some((s) => /^[a-z][a-z0-9-]+:$/i.test(s)) && ctx.pkg.read(here).kind !== 'unreadable') {
     return deny(
-      `this test run is refused: it runs after a change into ${here}, which does not exist here, so that change fails and the tests run in the folder before it — ` +
+      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder here, so that change fails and the tests run in the folder before it — ` +
         'the guard cannot confirm that folder uses a throwaway database. Change into a folder that exists (on Git Bash, a drive folder written as /c/…), ' +
         'or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.',
     )
@@ -2713,8 +2713,8 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
     }
     else if (name === 'scalar' && rest().includes('clone')) v = judgePlantingNames('clone', ctx.units)
     else if (POSIX_SHELLS.has(name)) {
-      v = judgeShellRunner(rest(), bodies, isWslBash(w.value, name, dialect, ctx) ? inForeign(ctx, 'other') : ctx)
-      if (!isDeny(v) && dialect === 'powershell' && name === 'bash' && values[i + 1] === '~') v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), 'other'))
+      v = judgeShellRunner(rest(), bodies, isWslBash(w.value, name, dialect, ctx) ? inForeign(ctx, 'wsl') : ctx)
+      if (!isDeny(v) && dialect === 'powershell' && name === 'bash' && values[i + 1] === '~') v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), 'wsl'))
     }
     else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== 'pwsh')
     else if (dialect === 'powershell' && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 })
@@ -2724,11 +2724,11 @@ function judgeCommandWords(command: Token[], dialect: ShellDialect, outer: Ctx, 
       if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program, i, dialect)) && cmdReadsPipe(rest())) v = denyReader('cmd')
     }
     else if (name === 'wsl' || name === 'wslg') v = judgeWslRunner(rest(), inForeign(ctx, 'wsl'), runs ? bodies : null)
-    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = judgeText(rest().slice(1).join(' '), 'bash', inForeign(ctx, 'other'))
-    else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === '-c') v = scriptBodies([rest().slice(1).join(' ')], (b) => judgeText(b, 'bash', inForeign(ctx, 'other')), ctx)
+    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === 'run') v = joinedVerdict(rest().slice(1), (t) => judgeText(t, 'bash', inForeign(ctx, 'wsl')))
+    else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === '-c') v = scriptBodies([rest().slice(1).join(' '), joinWords(rest().slice(1), 'bash')], (b) => judgeText(b, 'bash', inForeign(ctx, 'wsl')), ctx)
     else if (runs && DISTRO_LAUNCHERS.test(name) && rest().length === 0) {
       if (piped) ctx.late.verdict ??= denyReader(name)
-      v = scriptBodies(bodies, (b) => judgeText(b, 'bash', asScript(inForeign(ctx, 'other'))), ctx)
+      v = scriptBodies(bodies, (b) => judgeText(b, 'bash', asScript(inForeign(ctx, 'wsl'))), ctx)
     }
     else if (name === 'ssh') v = judgeSshRunner(rest(), ctx, runs ? bodies : null)
     else if (name === 'su' || name === 'script') {
@@ -4325,6 +4325,14 @@ function scriptBodies(bodies: string[], judge: (body: string) => TerminalVerdict
   return ALLOW
 }
 
+function joinedVerdict(args: string[], judge: (text: string) => TerminalVerdict): TerminalVerdict {
+  const plain = args.join(' ')
+  const v = judge(plain)
+  if (isDeny(v)) return v
+  const quoted = joinWords(args, 'bash')
+  return quoted === plain ? v : judge(quoted)
+}
+
 function judgeWslRunner(args: string[], ctx: Ctx, bodies: string[] | null): TerminalVerdict {
   const today = wslReading(args, ctx, false, WSL_VALUE_OPTIONS, bodies)
   if (isDeny(today)) return today
@@ -4348,7 +4356,7 @@ function wslReading(args: string[], ctx: Ctx, later: boolean, valueOptions: Read
     }
     const inner = cwdChanged ? remoteCtx(ctx) : ctx
     if (a === '-e' || a === '--exec') return judgeText(joinWords(args.slice(j + 1), 'bash'), 'bash', inner)
-    if (a === '--') return judgeText(args.slice(j + 1).join(' '), 'bash', inner)
+    if (a === '--') return joinedVerdict(args.slice(j + 1), (t) => judgeText(t, 'bash', inner))
     if (valueOptions.has(a)) {
       if (a === '--cd') cwdChanged = true
       j += 2
@@ -4358,7 +4366,7 @@ function wslReading(args: string[], ctx: Ctx, later: boolean, valueOptions: Read
       j++
       continue
     }
-    return judgeText(args.slice(j).join(' '), 'bash', inner)
+    return joinedVerdict(args.slice(j), (t) => judgeText(t, 'bash', inner))
   }
   if (bodies === null) return ALLOW
   const inner = cwdChanged ? remoteCtx(ctx) : ctx
@@ -4478,6 +4486,7 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
     units: [],
     late: { verdict: null },
     platform: options.platform ?? process.platform,
+    hostDialect: options.dialect ?? 'bash',
   }
   let v: TerminalVerdict
   try {
