@@ -12,6 +12,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The terminal guard refuses a Laravel test run inside WSL or `ssh`** (#168, ADR-052). A folder
+  named inside `wsl`, a distro launcher, WSL's bash or `ssh` was looked up on the guard's own disk;
+  nothing was found there, so the run was allowed unchecked, against a real database too
+  (`wsl -d Ubuntu -e bash -lc "cd /home/u/app && ./vendor/bin/phpunit"`). Every Laravel test run
+  there is now refused, and the reason names the way out: run the suite in the distro's terminal,
+  or open Claude Code inside WSL (`--wsl` install), where the guard reads the project it runs in.
+  `wslg` is read like `wsl`. A composer script named inside WSL or `ssh` whose composer.json the
+  guard cannot read (`ssh dev composer test`) is refused too. Locally, a test run after a `cd` into
+  a folder that does not exist is refused: the `cd` fails and the suite would run in the folder
+  before it.
+
 ## [2.27.1] - 2026-12-09
 
 ### Changed
