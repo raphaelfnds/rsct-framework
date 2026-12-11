@@ -2603,7 +2603,9 @@ one).
 with cmd's own rules. Since 2.27.1 (ADR-051) a Laravel test run is also judged with the environment
 the command gives it, which closes the named limit "an inline `DB_URL=…`/`DATABASE_URL=…` written on
 the command line before a Laravel test run" (a value set in the real environment stays given up),
-and database tools are also read through launchers, `ssh` input and variables.
+and database tools are also read through launchers, `ssh` input and variables. Since ADR-052 (#168)
+a Laravel test run inside WSL or `ssh` is refused, and so is one after a change into a folder that
+does not exist.
 **Tags**: gates, hooks, terminal, database, cross-os
 
 **Context**:
@@ -3686,7 +3688,9 @@ The guard is a hook script, so a project gets it when `/rsct-setup` refreshes `.
 ### ADR-051 — The terminal guard also reads PowerShell assignments, substitutions where they run, input handed to inner commands, launchers, definitions and the environment of a Laravel test run (2.27.1)
 **Status**: active. Extends ADR-028 (the git gates), ADR-036 (pipes, argument text, package
 scripts), ADR-038 (the database rules) and ADR-050 (cmd text); the readings they describe are
-unchanged and still run first.
+unchanged and still run first. Since ADR-052 (#168) a composer script named inside WSL or `ssh`
+whose composer.json the guard cannot read is refused, which narrows the named limit "a package
+script run inside `wsl` after `~` or `--cd`" to npm, pnpm, yarn and bun.
 **Tags**: gates, hooks, terminal, database, cross-os
 
 **Context**:
@@ -4011,6 +4015,121 @@ the registered hook line on the three systems and requires exit 2 with the guard
 its time-budget refusal, within 30 s each (it fails on the guard of the two rounds before); the
 habit rows, each block's rows and the loosening sweep live outside the repository. The guard is a
 hook script, so a project gets it when `/rsct-setup` refreshes `.rsct/scripts/`.
+
+### ADR-052 — The terminal guard refuses a Laravel test run inside WSL or ssh, a composer script there whose composer.json it cannot read, and a test run after a change into a folder that does not exist (#168)
+**Status**: active. Extends ADR-038 (the Laravel test rule) and ADR-051; the readings they describe
+are unchanged and still run first.
+**Tags**: gates, hooks, terminal, database, wsl, cross-os
+
+**Context**: MEASURED on Linux with the 2.27.1 guard (2026-12-10):
+- Inside `wsl`, a distro launcher, WSL's bash and `ssh`, a folder named by an absolute path or `~`
+  was looked up on the guard's own disk (`resolveFolder` uses the host's home and path rules). No
+  Laravel project was found there, so the test check allowed: `wsl -d Ubuntu -e bash -lc "cd
+  /home/u/projects/app && ./vendor/bin/phpunit"` against a project whose tests use a real database,
+  `ssh dev "cd <a local throwaway project>; php artisan test"`, `ubuntu run "cd /home/u/app && php
+  artisan test"`, `wslg.exe -e ./vendor/bin/phpunit` (wslg was not read as a runner), and
+  `ssh dev composer t` or `wsl ~ -e composer t`, whose composer.json was never read.
+- `wsl --cd <folder>` always lost the folder, so a test run was refused even in a throwaway project;
+  this is what blocked a developer whose Laravel project lives inside WSL.
+- Locally, `cd /missing; ./vendor/bin/phpunit` was allowed: the guard judged the missing folder as
+  "not Laravel", while the shell, failing the `cd`, ran the suite in the folder before it.
+- Following the folder into WSL needs Windows behaviour that could not be measured: that `wsl.exe`
+  started from a `\\wsl.localhost\<distro>\…` folder starts in the matching Linux folder (Windows
+  Terminal stopped relying on that and passes `--cd`), and how Git Bash and PowerShell 5.1 hand
+  arguments to `wsl.exe`. If that translation fails, a test run with an absolute runner, artisan or
+  `--bootstrap` path boots the real app from another folder.
+
+**Decision**:
+1. A text the guard reads as running inside `wsl`, `wsl.exe`, `wslg` or `wslg.exe`, a distro
+   launcher (`ubuntu run …`, `ubuntu2204.exe -c …`, …), WSL's bash or `ssh` carries a marker; when
+   they nest, `ssh` wins. WSL's bash is a `System32\bash.exe` or `Sysnative\bash.exe` path in any
+   dialect, also under a variable root (`$env:windir\System32\bash.exe`), read after turning `\`
+   into `/` and collapsing `..` and doubled separators, and, on a Windows host only, a `bash` written without a path in any text the guard
+   reads when the hook runs PowerShell: every process it starts inherits PowerShell's PATH, where
+   `System32` usually comes first, while Git Bash puts its own bash first, also for the PowerShell
+   or cmd it starts.
+   The words after `wsl` without `-e`, and after a launcher's `run` or `-c`, are read twice, joined
+   with plain spaces and with their quotes kept (`wsl bash -c 'php artisan test'`); either reading
+   can refuse. `bash ~ …`, which starts WSL's bash in the Linux home, is read as WSL's bash also
+   outside PowerShell's own text when the bash is WSL's (`…\System32\bash.exe ~ -c …`), and a
+   pipe into `bash ~` counts as bash reading the pipe: the `~` is the start folder, not a script. `wslg` keeps the reading of its words that every other program gets, as in 2.27.1,
+   on top of being read as `wsl`.
+2. A Laravel test run (the forms of ADR-038) under the marker is refused, after the
+   `database_test_guard` switch and the options that run no test (`--version`, `--list-tests`, …).
+   The reason names the way out: inside WSL, run the suite in the distro's terminal or open Claude
+   Code inside WSL (`--wsl` install, ADR-032), where the guard reads the project it runs in; through
+   `ssh`, the developer runs it on that machine.
+3. Under the marker, a composer script named in the command (`composer t`, `composer run x`) is
+   refused unless the guard reads the composer.json that runs: always under `ssh`; inside WSL,
+   unless the call runs in the folder `wsl` started in, that folder is one the guard can enter (a
+   failed `cd` before `wsl` leaves it in the folder before), nothing under the marker changes the folder
+   (`cd`, `pushd`, `Set-Location`, `--cd`, `~`) and no `-d` or `--working-dir` names one, since a
+   composer.json the guard finds on its own disk elsewhere is not the one that runs. Event scripts
+   (`composer install`, `update`) and the other managers are read as before. No switch turns this
+   refusal off: the script can also run a refused git or database command, which
+   `database_test_guard` does not cover.
+4. A Laravel test run that the other Laravel checks allow, whose folder differs from the call's
+   folder and that the guard cannot find as a folder it can enter (missing, a file, or a folder
+   without search permission), is refused;
+   the other checks, and any refusal already decided for later in the command, come first, so their
+   reasons are kept. A PowerShell provider drive (`env:`,
+   `HKLM:`) counts as missing: a program PowerShell starts keeps running in the last file-system
+   folder.
+5. The marker and the folder it started in are part of the word, script and cmd memo keys, so a
+   verdict reached outside it is never reused under it (`cmd /c "composer t" & wsl -e composer t`
+   passed in the first version of this change).
+
+**Direction**: stricter. No command refused by 2.27.1 passes (the rows of #168 and of three
+refutations re-run on the new guard). Newly refused: every Laravel test run inside WSL or `ssh`,
+also in a throwaway project (`wsl -e ./vendor/bin/phpunit`) and for a `phpunit` outside Laravel; a
+composer script named there whose composer.json is not read (`ssh dev composer lint`, `wsl -e
+composer -d sub lint`); a test run after a change into a folder that does not exist or is a file
+(`cd typo && phpunit`, `git clone … && cd repo && php artisan test`, `Set-Location HKLM:\…`), also
+into one the guard cannot see (`cd /root/app`) and, on Git Bash, into an MSYS folder the guard
+resolves on the drive (`cd /tmp/app`); the reason says to run the tests as a separate command once
+the folder exists.
+The first version of this change put `wslg` among the programs that judge their own words, which
+turned off the reading 2.27.1 ran on them (`wslg ~ npm run pub` passed); the review measured it and
+it was reverted before release. Named limits: npm, pnpm, yarn and bun scripts run inside WSL or
+`ssh` are still judged from the folder the guard has, or not read (also after a `cd` inside the wsl
+text and after `--prefix`, `-C`, `--cwd`); composer event scripts there; `ssh -o RemoteCommand=…`,
+`ssh host < script` and `mosh`; a distro launcher not on the list; a shell function that wraps
+`wsl`; WSL's bash named through a variable that holds the whole path or a folder of it, or found
+through a `PATH=` set in the command; a shell fed a script
+by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a composer.json chosen by `COMPOSER=`. UNMEASURED: that
+`wsl` starts in the translated Windows folder when that folder is on a mapped network or `subst`
+drive, or is another distro's `\\wsl.localhost` share, and whether Windows runs `bash.exe.`,
+`bash.com` or `bash.exe::$DATA`, which the guard does not read as bash. A bash under any folder
+named `system32` or `sysnative` counts as WSL's, a rare false refusal. A bare `bash` started from
+Git Bash counts as Git's own, which holds while Git Bash's PATH puts Git's `usr\bin` before
+`System32` (Git's `bin\bash.exe` wrapper does; a `~/.bashrc` that moves `System32` ahead, or a bash
+started without the wrapper, would make it WSL's: UNMEASURED); and cmd looks in its current folder
+first, so `cd /d C:\Windows\System32 && bash -c …` inside cmd text runs WSL's bash.
+
+**Alternatives considered**:
+- Follow the folder into WSL through `\\wsl.localhost\<distro>\…`, either by trusting `wsl.exe`'s
+  translation of the current folder (unsafe if it fails, as above) or by allowing one exact form,
+  `wsl -d <distro> -e sh -c 'cd /<path> && <test>'`, read through the share with positive
+  confirmation. The second survived two refutations on paper, but its only pass path rests on
+  Windows behaviour not measured (share reads, argument passing into `wsl.exe`), needs the file
+  reader to tell a share error from a missing file, and would only ever run against a fake reader in
+  CI. Revisit once it is measured on Windows with WSL.
+- Follow `wsl --cd` when it names a Windows path: little value, and it depends on the default distro.
+- Blank the folder inside WSL: turns refused package scripts into passes.
+- Refuse every package script inside WSL or `ssh`: refuses common commands
+  (`ssh host 'cd /app && npm run build'`).
+- Reuse the edit guard's `\\wsl.localhost\` handling, as #168 proposed: the edit guard only marks a
+  `\\` root as unverifiable; there is no path mapping to reuse.
+
+**Consequences**: `tests/unit/terminal-guard-foreign.test.ts`, each block naming the mutation that
+reddens it (over 40 mutations checked; the survivors change nothing measurable: the marker and its
+folder in the cmd memo key and the script key, which already differ through the other fields, and
+the composer rule's checks of the starting folder, which its change-of-folder and folder-option
+checks already cover); two `ssh` rows of `tests/unit/terminal-guard-cmd-rows.data.ts`
+carry the new reason; two `ssh` rows left the cmd-folder block of
+`tests/unit/terminal-guard-cmd.test.ts`, whose `cmd` rows still cover that block's mutation, for
+the new file. The guard is a hook script, so a project gets it when `/rsct-setup` refreshes
+`.rsct/scripts/`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

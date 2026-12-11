@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { readFileSync, statSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, statSync, readdirSync, accessSync, constants, existsSync } from 'fs';
 import { homedir } from 'os';
-import { resolve, join, dirname, basename, isAbsolute } from 'path';
+import { resolve, join, dirname, basename, posix, isAbsolute } from 'path';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 
@@ -550,7 +550,7 @@ function planManager(manager, args) {
     if (first === "run" && words[1] !== void 0) exec = { execAt: words[1].at, execCode: [] };
     else if (!builtins.has(first)) exec = { execAt: words[0].at, execCode: [] };
   }
-  return { file, names: [...names], nameAt, folders, workspaces, versionCommit, writesPackage, global, ...exec };
+  return { file, names: [...names], named: nameWord !== void 0, nameAt, folders, workspaces, versionCommit, writesPackage, global, ...exec };
 }
 function isPackageWrite(manager, first, words) {
   if (first === void 0) return false;
@@ -2322,6 +2322,28 @@ var MAX_POWERSHELL_ASSIGNS = 64;
 var MAX_KEY_CHARS = 4096;
 var MAX_COMMAND_WORDS = 2048;
 var MAX_FOLDER_LENGTH = 4096;
+function inForeign(ctx, kind) {
+  if (ctx.foreign === "ssh" || ctx.foreign === kind) return ctx;
+  return { ...ctx, foreign: kind, foreignAt: { folder: kind === "ssh" ? void 0 : ctx.folder.current, units: ctx.units.length } };
+}
+function enterableFolder(path) {
+  try {
+    if (!statSync(path).isDirectory()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function movedUnderMarker(ctx) {
+  return ctx.units.slice(ctx.foreignAt?.units ?? 0).some((u) => u.words.split(/\s+/).some((w) => POWERSHELL_FOLDER_CHANGES.has(w.toLowerCase())));
+}
+var WSL_BASH_PATH = /(?:^|\/)(?:system32|sysnative)\/bash(?:\.exe)?$/i;
+function isWslBash(word, name, dialect, ctx) {
+  if (name !== "bash") return false;
+  if (WSL_BASH_PATH.test(posix.normalize(word.replace(/\\/g, "/")))) return true;
+  return ctx.platform === "win32" && ctx.hostDialect === "powershell" && !/[\\/]/.test(word);
+}
 var ALLOW = { verdict: "allow" };
 function deny2(reason) {
   return { verdict: "deny", reason };
@@ -3451,6 +3473,7 @@ function configOption(args) {
 function laravelTestVerdict(ctx, scriptPath, args, artisanSub, artisanGlobals, php) {
   if (!ctx.databaseTestGuard) return ALLOW;
   if (args.some((w) => NO_TEST_RUN.test(w.value))) return ALLOW;
+  if (ctx.foreign !== void 0) return denyForeignTest(ctx.foreign);
   const here = ctx.folder.current;
   if (here === void 0) {
     if (ctx.cwd === void 0) return ALLOW;
@@ -3458,6 +3481,16 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub, artisanGlobals, p
       "this test run is refused: the guard lost track of the folder it runs in (a `cd` through a variable, or `cd -`), so it cannot confirm the tests use a throwaway database \u2014 write the folder out, run it from the project, or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project."
     );
   }
+  const v = laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php);
+  if (isDeny(v) || ctx.late.verdict !== null) return v;
+  if (ctx.reading === void 0 && here !== ctx.cwd && !enterableFolder(here)) {
+    return deny2(
+      `this test run is refused: it runs after a change into ${here}, which the guard cannot find as a folder it can enter here; if that change fails, the tests run in the folder before it, and the guard cannot confirm that folder uses a throwaway database. Run the tests as a separate command once the folder exists (on Git Bash, a drive folder written as /c/\u2026), or the developer runs it themselves. Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project.`
+    );
+  }
+  return v;
+}
+function laravelProjectVerdict(ctx, here, scriptPath, args, artisanSub, artisanGlobals, php) {
   const project = laravelProject(ctx, here, scriptPath);
   if (project === null) return ALLOW;
   if (artisanSub === "dusk") return refuseLaravelTest(project, null, ["Dusk swaps in its own environment file, which the guard does not read"]);
@@ -3493,6 +3526,12 @@ function laravelTestVerdict(ctx, scriptPath, args, artisanSub, artisanGlobals, p
   const added = laravelEnvReason(ctx, { project, file, xml, env, configDir, args, artisanSub, artisanGlobals, php });
   if (added !== null) ctx.late.verdict ??= refuseLaravelTest(project, file, [added]);
   return ALLOW;
+}
+function denyForeignTest(kind) {
+  const where = kind === "ssh" ? "it runs on another machine through ssh, whose files the guard cannot read" : "it runs inside WSL (wsl, wslg, a distro launcher or WSL's bash), whose files the guard does not read from here";
+  return deny2(
+    `this test run is refused: ${where}, so it cannot confirm the tests use a throwaway database. ` + (kind === "ssh" ? "The developer runs the suite on that machine themselves. " : "The developer runs the suite in the distro's own terminal, or opens Claude Code inside WSL (install RSCT there with --wsl), where the guard reads the project it runs in. ") + "Turn this check off with database_test_guard=false in .rsct.json if it does not fit this project."
+  );
 }
 function refuseLaravelTest(dir, file, reasons) {
   return deny2(
@@ -3862,7 +3901,7 @@ function readerVerdict(name, args, dialect, piped, viaXargs) {
   const values = args.map((a) => a.value);
   if (POSIX_SHELLS.has(name)) {
     if (piped && viaXargs) return denyReader(name);
-    const s = shellScriptArg(args);
+    const s = shellScriptArg(name === "bash" && args[0]?.value === "~" ? args.slice(1) : args);
     if (s.script?.procsub === true) return denyReader(name);
     if (s.code) return ALLOW;
     if (piped && (s.stdin || s.script === void 0 || STDIN_SCRIPTS.has(s.script.value))) return denyReader(name);
@@ -4547,20 +4586,20 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
       }
     } else if (name === "scalar" && rest().includes("clone")) v = judgePlantingNames("clone", ctx.units);
     else if (POSIX_SHELLS.has(name)) {
-      v = judgeShellRunner(rest(), bodies, ctx);
-      if (!isDeny(v) && dialect === "powershell" && name === "bash" && values[i + 1] === "~") v = judgeShellRunner(rest().slice(1), bodies, remoteCtx(ctx));
+      v = judgeShellRunner(rest(), bodies, isWslBash(w.value, name, dialect, ctx) ? inForeign(ctx, "wsl") : ctx);
+      if (!isDeny(v) && name === "bash" && values[i + 1] === "~" && (dialect === "powershell" || isWslBash(w.value, name, dialect, ctx))) v = judgeShellRunner(rest().slice(1), bodies, inForeign(remoteCtx(ctx), "wsl"));
     } else if (POWERSHELLS.has(name)) v = judgePowerShellRunner(rest(), words.slice(i + 1).map(isVariable), bodies, ctx, name !== "pwsh");
     else if (dialect === "powershell" && START_PROCESS.has(name)) v = judgeStartProcess(words.slice(i + 1), { ...ctx, depth: ctx.depth + 1 });
     else if (name === "cmd" || isComSpecWord(w)) {
       const source = runs ? "switch" : cmdWordSource(w, values, program2, i, dialect);
       v = judgeCmdRunner(rest(), bodies, ctx, source);
       if (!isDeny(v) && piped && (runs || followsCmdLauncher(values, program2, i, dialect)) && cmdReadsPipe(rest())) v = denyReader("cmd");
-    } else if (name === "wsl") v = judgeWslRunner(rest(), ctx, runs ? bodies : null);
-    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = judgeText(rest().slice(1).join(" "), "bash", ctx);
-    else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === "-c") v = scriptBodies([rest().slice(1).join(" ")], (b) => judgeText(b, "bash", ctx), ctx);
+    } else if (name === "wsl" || name === "wslg") v = judgeWslRunner(name, rest(), inForeign(ctx, "wsl"), runs ? bodies : null);
+    else if (DISTRO_LAUNCHERS.test(name) && values[i + 1]?.toLowerCase() === "run") v = joinedVerdict(rest().slice(1), (t) => judgeText(t, "bash", inForeign(ctx, "wsl")));
+    else if (runs && DISTRO_LAUNCHERS.test(name) && values[i + 1] === "-c") v = scriptBodies([rest().slice(1).join(" "), joinWords(rest().slice(1))], (b) => judgeText(b, "bash", inForeign(ctx, "wsl")), ctx);
     else if (runs && DISTRO_LAUNCHERS.test(name) && rest().length === 0) {
       if (piped) ctx.late.verdict ??= denyReader(name);
-      v = scriptBodies(bodies, (b) => judgeText(b, "bash", asScript(ctx)), ctx);
+      v = scriptBodies(bodies, (b) => judgeText(b, "bash", asScript(inForeign(ctx, "wsl"))), ctx);
     } else if (name === "ssh") v = judgeSshRunner(rest(), ctx, runs ? bodies : null);
     else if (name === "su" || name === "script") {
       const texts = flagValues(rest(), SU_COMMAND_FLAG);
@@ -4953,7 +4992,7 @@ function folderKey(folder) {
   return folder === void 0 ? null : textKey(folder);
 }
 function wordState(ctx) {
-  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit)]);
+  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit), ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null]);
 }
 function wordManagerVerdict(call, ctx) {
   const before = wordState(ctx);
@@ -5354,6 +5393,11 @@ function judgeManager(call, ctx, piped) {
   if (plan.names.length === 0) return ALLOW;
   const options = plan.folders.filter((f) => !isDynamicWord(call.args[f.at]));
   const dirs = options.length === 0 ? [base] : options.map((f) => resolveFolder(base, f.value));
+  if (ctx.foreign !== void 0 && call.manager === "composer" && plan.named) {
+    const entry = ctx.foreign === "wsl" ? ctx.foreignAt?.folder : void 0;
+    const unread = entry === void 0 || !enterableFolder(entry) || plan.folders.length > 0 || call.args.some((a) => /^(?:-d.|--working-dir)/.test(a.value)) || movedUnderMarker(ctx) || dirs.some((d) => d !== entry || findUp(d, plan.file, ctx.pkg.read) === null);
+    if (unread) return denyForeignScript(ctx.foreign);
+  }
   for (const dir of new Set(dirs)) {
     if (dir === void 0) continue;
     const v = judgePackageScripts(call.manager, plan, dir, ctx);
@@ -5475,7 +5519,7 @@ function judgePackageScripts(manager, plan, dir, ctx) {
 }
 function judgeScriptName(manager, path, json, name, ctx) {
   const running = `${path}\0${name}`;
-  const key = `${running}\0${unitsId(ctx.units, false, ctx.pkg)}\0${inputKey(ctx)}`;
+  const key = `${running}\0${unitsId(ctx.units, false, ctx.pkg)}\0${inputKey(ctx)}\0${ctx.foreign ?? ""}\0${folderKey(ctx.foreignAt?.folder) ?? ""}\0${ctx.foreignAt?.units ?? ""}`;
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW;
   const texts = scriptTexts(manager, json, name);
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames("init or clone", ctx.units) : ALLOW;
@@ -5499,7 +5543,7 @@ function judgeScriptTexts(texts, dir, ctx) {
       return deny2(`the command and the package scripts it runs are over ${MAX_COMMAND_BYTES / 1024} KiB together, too long to judge in time; the developer runs it`);
     }
     const unit = { wrote: /* @__PURE__ */ new Set(), wroteUnknown: false };
-    const scriptCtx = { ...ctx, unit, folder: { start: dir, current: dir, stack: [] } };
+    const scriptCtx = { ...ctx, unit, folder: { start: dir, current: dir, stack: [] }, reading: "guessed" };
     for (const variant of text.includes("^") ? [text, text.replace(/\^(.)/gs, "$1")] : [text]) {
       const v = judgeText(variant, "bash", scriptCtx);
       if (isDeny(v)) return v;
@@ -5510,6 +5554,11 @@ function judgeScriptTexts(texts, dir, ctx) {
     if (isDeny(ps)) return ps;
   }
   return ALLOW;
+}
+function denyForeignScript(kind) {
+  return deny2(
+    `this composer script is refused: it runs ${kind === "ssh" ? "on another machine through ssh" : "inside WSL"}, where the guard cannot read the composer.json it runs from, so it cannot tell whether the script runs the test suite or another refused command. The developer runs it themselves.`
+  );
 }
 function denyVersion(manager) {
   return deny2(`\`${manager} version\` with a new version commits and tags with git, so it is refused from the terminal: add --no-git-tag-version and commit with rsct_request_commit, or the developer runs it in their own terminal`);
@@ -6052,7 +6101,7 @@ function judgePowerShellRunner(args, dynamic, bodies, ctx, bareIsCommand) {
 function judgeCmdRunner(args, bodies, ctx, source) {
   const at = args.findIndex((a) => /^\/\/?[ck]$/i.test(a));
   if (at !== -1) {
-    const v = judgeText(args.slice(at + 1).join(" "), "bash", ctx);
+    const v = judgeText(args.slice(at + 1).join(" "), "bash", { ...ctx, reading: "guessed" });
     if (isDeny(v)) return v;
   }
   if (source === null) return ALLOW;
@@ -6080,7 +6129,7 @@ function judgeCmdTexts(texts, ctx) {
   return ALLOW;
 }
 function cmdMemoKey(t, ctx) {
-  return textKey(JSON.stringify(["cmd", t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null]));
+  return textKey(JSON.stringify(["cmd", t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null, ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null]));
 }
 var inputKeys = /* @__PURE__ */ new WeakMap();
 function inputKey(ctx) {
@@ -6104,7 +6153,7 @@ function judgeCmdText({ text, source }, ctx) {
     if ("deny" in r) return deny2(r.deny);
     if (seen.has(r.bash)) continue;
     seen.add(r.bash);
-    const v = judgeText(r.bash, "bash", ctx);
+    const v = judgeText(r.bash, "bash", { ...ctx, reading: "guessed" });
     if (isDeny(v)) return deny2(v.reason.replace(CMD_VALUE, "a cmd variable (`%\u2026%` or `!\u2026!`)"));
   }
   return ALLOW;
@@ -6170,24 +6219,31 @@ function asScript(ctx) {
   return ctx.input === void 0 || ctx.input.bodies.length === 0 ? ctx : { ...ctx, input: { ...ctx.input, script: true } };
 }
 function remoteCtx(ctx) {
-  return { ...ctx, folder: { start: void 0, current: void 0, stack: [] } };
+  return { ...ctx, folder: { start: void 0, current: void 0, stack: [] }, ...ctx.foreignAt === void 0 ? {} : { foreignAt: { ...ctx.foreignAt, folder: void 0 } } };
 }
 function scriptBodies(bodies, judge, ctx) {
   const v = bodies.map(judge).find(isDeny);
   if (v !== void 0) ctx.late.verdict ??= v;
   return ALLOW;
 }
-function judgeWslRunner(args, ctx, bodies) {
-  const today = wslReading(args, ctx, false, WSL_VALUE_OPTIONS, bodies);
+function joinedVerdict(args, judge) {
+  const plain = args.join(" ");
+  const v = judge(plain);
+  if (isDeny(v)) return v;
+  const quoted = joinWords(args);
+  return quoted === plain ? v : judge(quoted);
+}
+function judgeWslRunner(name, args, ctx, bodies) {
+  const today = wslReading(name, args, ctx, false, WSL_VALUE_OPTIONS, bodies);
   if (isDeny(today)) return today;
   if (args.some((a) => a === "~" || WSL_GUID.test(a))) {
-    const skipped = wslReading(args, ctx, true, WSL_VALUE_OPTIONS, bodies);
+    const skipped = wslReading(name, args, ctx, true, WSL_VALUE_OPTIONS, bodies);
     if (isDeny(skipped)) return skipped;
   }
   if (!args.includes("--parent-console")) return today;
-  return wslReading(args, ctx, true, WSL_LATER_VALUE_OPTIONS, bodies);
+  return wslReading(name, args, ctx, true, WSL_LATER_VALUE_OPTIONS, bodies);
 }
-function wslReading(args, ctx, later, valueOptions, bodies) {
+function wslReading(name, args, ctx, later, valueOptions, bodies) {
   let j = 0;
   let cwdChanged = false;
   while (j < args.length) {
@@ -6199,7 +6255,7 @@ function wslReading(args, ctx, later, valueOptions, bodies) {
     }
     const inner2 = cwdChanged ? remoteCtx(ctx) : ctx;
     if (a === "-e" || a === "--exec") return judgeText(joinWords(args.slice(j + 1)), "bash", inner2);
-    if (a === "--") return judgeText(args.slice(j + 1).join(" "), "bash", inner2);
+    if (a === "--") return joinedVerdict(args.slice(j + 1), (t) => judgeText(t, "bash", inner2));
     if (valueOptions.has(a)) {
       if (a === "--cd") cwdChanged = true;
       j += 2;
@@ -6209,11 +6265,11 @@ function wslReading(args, ctx, later, valueOptions, bodies) {
       j++;
       continue;
     }
-    return judgeText(args.slice(j).join(" "), "bash", inner2);
+    return joinedVerdict(args.slice(j), (t) => judgeText(t, "bash", inner2));
   }
   if (bodies === null) return ALLOW;
   const inner = cwdChanged ? remoteCtx(ctx) : ctx;
-  if (ctx.input?.pipe === true) ctx.late.verdict ??= denyReader("wsl");
+  if (ctx.input?.pipe === true) ctx.late.verdict ??= denyReader(name);
   return scriptBodies(bodies, (b) => judgeText(b, "bash", asScript(inner)), ctx);
 }
 function sshTextVerdict(text, remote) {
@@ -6235,7 +6291,7 @@ function judgeSshRunner(args, ctx, bodies) {
       j++;
       continue;
     }
-    const remote = remoteCtx(ctx);
+    const remote = inForeign(remoteCtx(ctx), "ssh");
     if (bodies === null) return sshTextVerdict(args.slice(j + 1).join(" "), remote);
     const after = sshCommandStart(args, j + 1);
     if (after > j + 1) {
@@ -6318,7 +6374,9 @@ function judgeCommand(text, options = {}) {
     database: options.database ?? false,
     databaseTestGuard: options.databaseTestGuard ?? true,
     units: [],
-    late: { verdict: null }
+    late: { verdict: null },
+    platform: options.platform ?? process.platform,
+    hostDialect: options.dialect ?? "bash"
   };
   let v;
   try {

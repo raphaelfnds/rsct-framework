@@ -167,6 +167,7 @@ export interface ExecPlan {
 export interface ManagerPlan extends ExecPlan {
   file: PackageFile
   names: string[]
+  named: boolean
   nameAt: number[]
   folders: ArgValue[]
   workspaces: boolean
@@ -401,7 +402,7 @@ export function planManager(manager: Manager, args: string[]): ManagerPlan {
     else if (!builtins.has(first)) exec = { execAt: words[0]!.at, execCode: [] }
   }
 
-  return { file, names: [...names], nameAt, folders, workspaces, versionCommit, writesPackage, global, ...exec }
+  return { file, names: [...names], named: nameWord !== undefined, nameAt, folders, workspaces, versionCommit, writesPackage, global, ...exec }
 }
 
 function isPackageWrite(manager: Manager, first: string | undefined, words: ArgValue[]): boolean {

@@ -260,8 +260,6 @@ describe('terminal guard — Laravel test runs through cmd', () => {
     [PS, `cmd /c "cd ${THROWAWAY} & php artisan test"`],
     [PS, `cmd /c "pushd ${THROWAWAY} & php artisan test"`],
     [BASH, `cmd <<< "cd ${THROWAWAY} & php artisan test"`],
-    [BASH, `ssh h "cd ${THROWAWAY} & php artisan test"`],
-    [BASH, `ssh h "pushd ${THROWAWAY} & php artisan test"`],
   ] as Array<[ShellDialect, string]>)('[%s] on Linux and macOS, also reads a cmd folder rooted at / as a folder it does not know: %s (reddens if such a guard only follows it on its own disk)', (dialect, command) => {
     const v = judge(command, dialect, REAL_DB)
     expect(v.verdict === 'deny' && v.reason).toMatch(/lost track of the folder/)
