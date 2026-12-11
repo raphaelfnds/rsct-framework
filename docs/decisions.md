@@ -4074,9 +4074,7 @@ are unchanged and still run first.
    the other checks, and any refusal already decided for later in the command, come first, so their
    reasons are kept. A PowerShell provider drive (`env:`,
    `HKLM:`) counts as missing: a program PowerShell starts keeps running in the last file-system
-   folder. Not applied to the folders the guard only guesses (cmd's readings, package-script
-   readings). It covers Laravel test runs only: a package script after a failed `cd` is a named
-   limit, since refusing it would also refuse `git clone … && cd repo && npm ci`.
+   folder.
 5. The marker and the folder it started in are part of the word, script and cmd memo keys, so a
    verdict reached outside it is never reused under it (`cmd /c "composer t" & wsl -e composer t`
    passed in the first version of this change).
@@ -4098,12 +4096,7 @@ text and after `--prefix`, `-C`, `--cwd`); composer event scripts there; `ssh -o
 `ssh host < script` and `mosh`; a distro launcher not on the list; a shell function that wraps
 `wsl`; WSL's bash named through a variable that holds the whole path or a folder of it, or found
 through a `PATH=` set in the command; a shell fed a script
-by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a package script
-after a failed `cd`;
-a failed `cd` followed by another relative one (`cd typo; cd ..; php artisan test`) or a `..` through
-a missing folder or a file (`cd typo/..`), since only the last folder is checked, after `..` is
-resolved as text; a folder or composer.json chosen by a wrapper or a variable (`env -C`, `sudo -D`,
-`nsenter --wd`, `Start-Process -WorkingDirectory`, `COMPOSER=`), also outside WSL. UNMEASURED: that
+by redirection (`wsl < t.sh`, like `bash < t.sh` locally, both allowed by 2.27.1); a composer.json chosen by `COMPOSER=`. UNMEASURED: that
 `wsl` starts in the translated Windows folder when that folder is on a mapped network or `subst`
 drive, or is another distro's `\\wsl.localhost` share, and whether Windows runs `bash.exe.`,
 `bash.com` or `bash.exe::$DATA`, which the guard does not read as bash. A bash under any folder

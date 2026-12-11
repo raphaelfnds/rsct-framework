@@ -301,7 +301,7 @@ describe('terminal guard — a test run after a change into a folder that does n
   it.each([
     [PS, 'cmd /c "cd /d sub && php artisan test"'],
     [BASH, 'cmd //c "cd /d sub && php artisan test"'],
-  ] as Array<[ShellDialect, string]>)('[%s] does not read cmd\'s cd /d as a change into /d: %s (reddens if the folder check runs in cmd\'s readings)', (dialect, command) => {
+  ] as Array<[ShellDialect, string]>)('[%s] reads cmd\'s cd /d sub as a change into sub: %s', (dialect, command) => {
     expect(judge(command, dialect, THROWAWAY)).toEqual({ verdict: 'allow' })
   })
 
