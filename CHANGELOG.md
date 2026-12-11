@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.27.2] - 2026-12-11
+
 ### Changed
 
 - **The terminal guard refuses a Laravel test run inside WSL or `ssh`** (#168, ADR-052). A folder
@@ -25,7 +27,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   from the folder `wsl` started in, is refused too (`ssh dev composer test`): the composer.json on
   the guard's disk is not the one that runs. Locally, a test run after a `cd` into a folder that
   does not exist, or into a file, is refused: the `cd` fails and the suite would run in the folder
-  before it.
+  before it. A project gets the new guard when `/rsct-setup` refreshes `.rsct/scripts/`.
+
+### Security
+
+- **`cross-spawn` 7.0.6 → 7.1.2** (#170) — the three open Dependabot alerts, all Windows-only:
+  GHSA-ghv9-86vm-4v8m (critical, command injection when spawning batch files), GHSA-w3gc-668g-rf8f
+  (high, the same when the command is not a plain program name) and GHSA-m6qr-m48x-3xhh (high,
+  argument injection via backslashes before a double quote). It comes in through the MCP SDK, a dev
+  dependency; not bundled, so it never shipped.
+
+`npm audit` reports **0 vulnerabilities**.
 
 ## [2.27.1] - 2026-12-09
 
