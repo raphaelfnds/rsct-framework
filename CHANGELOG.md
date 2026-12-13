@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.28.0] - 2026-12-13
+
 ### Changed
 
 - **A guard that reaches its timeout now refuses the call** (#160, ADR-053). `/rsct-setup` writes

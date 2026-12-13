@@ -1,1 +1,1 @@
-export const RSCT_MCP_VERSION = '2.27.2'
+export const RSCT_MCP_VERSION = '2.28.0'
