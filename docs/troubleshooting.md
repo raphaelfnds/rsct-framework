@@ -77,6 +77,11 @@ The message says which failure mode it found:
   `edit-scope-guard.js` until `/rsct-setup` runs again, because the command
   gained `NODE_OPTIONS=` and `|| exit 2`; any other time it means the entry was
   edited.
+- **"`X` is installed, but Claude Code 2.1.295 and later drop the whole settings
+  file its hook entry is in"** — a guard entry there has an `onFailure` other than
+  `"block"` or `"continue"`, and no hook of that file loads. RSCT checks the two
+  guard entries only: the same mistake in a hook of your own drops the file too,
+  and Claude Code reports it as a Settings Error when an interactive session starts.
 
 - **"`X` is not installed"** — the file is not under `.rsct/scripts/`. Usually
   the project was set up before that script existed, or before the `rsct-mcp`
@@ -119,8 +124,21 @@ If it survives that:
   matcher `^(Edit|Write|MultiEdit|NotebookEdit)$` with
   `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2`,
   and matcher `^(Bash|PowerShell|Monitor)$` with the same command for
-  `terminal-guard.js`. Any of them may live in `.claude/settings.local.json`
+  `terminal-guard.js`, both with `"onFailure": "block"`. Any of them may live in `.claude/settings.local.json`
   instead — RSCT accepts both.
+
+**"The hook entry has no "onFailure": "block""** is a suggestion, not this
+message: the guard runs and refuses what it judges. Without the key, a call goes
+through when the guard reaches its timeout or its shell is killed. Claude Code
+2.1.295 and later honour the key; older versions ignore it. The hint names the
+file:
+
+- `.claude/settings.json` — run `/rsct-setup` again; it adds the key and keeps
+  the rest of the entry. A project set up with 2.15.0 to 2.27.2 shows this until
+  then.
+- `.claude/settings.local.json` — `/rsct-setup` does not write there, and Claude
+  Code uses that entry over the same one in the shared file. Add the key to it in
+  your own editor.
 
 **While the message is up** the commit, push, merge, rebase and
 batch-authorization dialogs carry a warning line, and each of those calls — and
@@ -286,12 +304,13 @@ or Monitor tool. The message names the reason:
   refused, see below.
 
 **Every terminal command, or every edit, is refused.** A guard that cannot run
-blocks rather than lets everything through: its entry ends in `|| exit 2` on
-purpose. The usual causes are a script missing from `.rsct/scripts/` (deleted,
+blocks rather than lets everything through: its entry ends in `|| exit 2` and
+carries `"onFailure": "block"` on purpose. The usual causes are a script missing from `.rsct/scripts/` (deleted,
 or cleaned away before it was committed), a machine where `node` is not on the
 PATH Claude Code gives its hooks (a teammate who has Claude Code but not Node),
 or a guard that breaks on every call (`guard_failed`, "the terminal guard
-failed"). When the script or Node is missing, the message is Node's or the
+failed"). "timed out; blocking because onFailure is "block"" is Claude Code saying
+the guard did not answer in time. When the script or Node is missing, the message is Node's or the
 shell's own error, not an `[rsct]` line.
 
 The agent cannot repair this: its commands go through the same guard, and the
@@ -313,10 +332,11 @@ removing RSCT from a project, take the entries out first, then delete
 `.rsct/scripts/`.
 
 **Windows without Git Bash.** Claude Code then runs hook commands in
-PowerShell (from the documentation; not measured). Windows PowerShell 5.1 cannot
-parse `NODE_OPTIONS= node … || exit 2`, so the guards would not run and
-`rsct_status` cannot tell; PowerShell 7 runs it as an unknown command, so every
-edit and every terminal command would be refused. Install Git for Windows.
+PowerShell (from the documentation; not measured), which cannot run
+`NODE_OPTIONS= node … || exit 2`. With `"onFailure": "block"` on Claude Code
+2.1.295 and later, every edit and every terminal command is then refused; on an
+older version, Windows PowerShell 5.1 does not parse the command, so the guards
+would not run and `rsct_status` cannot tell. Install Git for Windows.
 
 **One blind spot worth knowing.** RSCT only reads this project's
 `.claude/settings.json` and `.claude/settings.local.json`. A hook you registered

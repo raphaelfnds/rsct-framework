@@ -12,6 +12,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A guard that reaches its timeout now refuses the call** (#160, ADR-053). `/rsct-setup` writes
+  `"onFailure": "block"` on the two PreToolUse entries, and Claude Code 2.1.295 and later then block
+  the edit or the command when the guard itself fails. Until now a guard that reached its timeout, or
+  whose shell was killed, let the call through: its `|| exit 2` only covers a guard that exits. Older
+  versions ignore the key and keep refusing through `|| exit 2`, which stays. Re-run `/rsct-setup` in
+  each project to get it: it adds the key to the existing entries and keeps their other fields.
+  Until then `rsct_status`, `rsct_audit` and `rsct_load_context` suggest it, and name the file; no
+  dialog changes. A copy of a guard entry in `.claude/settings.local.json` is yours to fix, because
+  Claude Code uses it over the shared one. A value Claude Code rejects on a guard entry is reported as
+  enforcement not running, since it makes the whole settings file be dropped. On Windows without
+  Git Bash, where hooks run in PowerShell and the guards cannot start, every edit and terminal
+  command is now refused (from the Claude Code documentation, not measured): install Git for
+  Windows. Measured on Linux with Claude Code 2.1.346, on `Bash` and `Write` calls.
+
 ## [2.27.2] - 2026-12-11
 
 ### Changed

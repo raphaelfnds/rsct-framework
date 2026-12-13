@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { AuditEntry } from '../../src/lib/audit-log.js'
@@ -11,6 +11,8 @@ import {
   TERMINAL_GUARD_HOOK,
   getInstallDriftNotice,
   readHooksDisabled,
+  type InstallDriftNotice,
+  type ScriptEvidence,
 } from '../../src/lib/version-drift.js'
 import { planAuthorizeHandler, type PlanAuthorizeOutput } from '../../src/tools/plan-authorize.js'
 import { requestRebaseHandler, type RequestRebaseOutput } from '../../src/tools/request-rebase.js'
@@ -135,8 +137,8 @@ function healthyManaged(): string {
       hooks: {
         SessionStart: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/sanitize-permissions.js"' }] }],
         PreToolUse: [
-          { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] },
-          { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command }] },
+          { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command, onFailure: EDIT_GUARD_HOOK.onFailure }] },
+          { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command, onFailure: TERMINAL_GUARD_HOOK.onFailure }] },
         ],
       },
     },
@@ -204,12 +206,101 @@ describe('the not-running line reaches the rebase and the batch-authorization di
     }
   })
 
+  it('keeps both dialogs plain, and the audit log without a drift line, when the guards only lack onFailure (#160)', async () => {
+    const root = healthyManaged()
+    const file = join(root, '.claude', 'settings.json')
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/,\s*"onFailure":\s*"block"/g, ''))
+    expect(readFileSync(file, 'utf8')).not.toContain('onFailure')
+    for (const dialogs of [await rebaseDialog(root), await authorizeDialog(root)]) {
+      expect(dialogs).toHaveLength(1)
+      expect(dialogs[0]).not.toContain('RSCT enforcement')
+    }
+    const audit = join(root, '.rsct', 'audit.log')
+    expect(existsSync(audit) ? readFileSync(audit, 'utf8') : '').not.toContain('install.drift_detected')
+  })
+
   it('keeps both dialogs plain when enforcement is running', async () => {
     const healthy = healthyManaged()
     for (const dialogs of [await rebaseDialog(healthy), await authorizeDialog(healthy)]) {
       expect(dialogs).toHaveLength(1)
       expect(dialogs[0]).not.toContain('RSCT enforcement')
     }
+  })
+})
+
+describe('getInstallDriftNotice — a guard entry without onFailure: block (#160)', () => {
+  const notice = (evidence: ScriptEvidence[]): InstallDriftNotice =>
+    getInstallDriftNotice({ projectRoot: temp('rsct-hooks-off-'), projectVersion: '9.9.9', mcpVersion: '9.9.9', hooksDisabled: null, evidence })
+  const entry = (name: string, extra: Partial<ScriptEvidence> = {}): ScriptEvidence => ({
+    name, state: 'current', security_relevant: true, stamp_version: '9.9.9', registration: 'registered', ...extra,
+  })
+  const shared = '.claude/settings.json'
+  const local = '.claude/settings.local.json'
+
+  it('is a suggestion to re-run /rsct-setup, never enforcement not running', () => {
+    const n = notice([entry('edit-scope-guard.js', { without_on_failure: [shared] }), entry('terminal-guard.js', { without_on_failure: [shared] })])
+    expect(n.severity).toBe('normal')
+    expect(n.hint).toContain('edit-scope-guard.js and terminal-guard.js in .claude/settings.json')
+    expect(n.hint).toContain('re-run /rsct-setup to add it to .claude/settings.json')
+    expect(n.hint).not.toContain('not running')
+    expect(n.hint).not.toContain(local)
+    expect(n.affected_components.map((c) => c.without_on_failure)).toEqual([[shared], [shared]])
+  })
+
+  it('sends the developer, not /rsct-setup, to an entry in settings.local.json, and never tells them to remove it', () => {
+    const n = notice([entry('terminal-guard.js', { without_on_failure: [local] })])
+    expect(n.hint).toContain('terminal-guard.js in .claude/settings.local.json')
+    expect(n.hint).toContain('the developer adds it to .claude/settings.local.json')
+    expect(n.hint).not.toContain('re-run /rsct-setup')
+    expect(n.hint).not.toMatch(/remove|delete/i)
+  })
+
+  it('names each guard under the file that holds its entry', () => {
+    const n = notice([entry('edit-scope-guard.js', { without_on_failure: [shared] }), entry('terminal-guard.js', { without_on_failure: [local] })])
+    expect(n.hint).toContain('(edit-scope-guard.js in .claude/settings.json; terminal-guard.js in .claude/settings.local.json)')
+    expect(n.hint).toContain('re-run /rsct-setup to add it to .claude/settings.json; the developer adds it to .claude/settings.local.json')
+  })
+
+  it('keeps the older-project notice beside it, and alone when no key is missing', () => {
+    const older = (evidence: ScriptEvidence[]): InstallDriftNotice =>
+      getInstallDriftNotice({ projectRoot: temp('rsct-hooks-off-'), projectVersion: '9.9.8', mcpVersion: '9.9.9', hooksDisabled: null, evidence })
+    const both = older([entry('terminal-guard.js', { without_on_failure: [local] })])
+    expect(both.hint).toContain('set up with RSCT v9.9.8; the installed rsct-mcp is v9.9.9')
+    expect(both.hint).toContain('terminal-guard.js in .claude/settings.local.json')
+    const alone = older([entry('terminal-guard.js')])
+    expect(alone.hint).toContain('set up with RSCT v9.9.8')
+    expect(alone.hint).not.toContain('onFailure')
+    expect(older([entry('terminal-guard.js', { state: 'stale' })]).hint).not.toContain('set up with RSCT')
+  })
+
+  it('says both when a script also differs, and names only the differing script there', () => {
+    const n = notice([entry('edit-scope-guard.js', { without_on_failure: [shared] }), entry('terminal-guard.js', { state: 'stale' })])
+    expect(n.severity).toBe('normal')
+    expect(n.hint).toContain("terminal-guard.js differs from this binary's copy")
+    expect(n.hint).not.toContain('edit-scope-guard.js differs')
+    expect(n.hint).toContain('edit-scope-guard.js in .claude/settings.json')
+  })
+
+  it('stays behind a guard that is not running', () => {
+    const n = notice([entry('edit-scope-guard.js', { without_on_failure: [shared] }), entry('terminal-guard.js', { state: 'absent' })])
+    expect(n.severity).toBe('security')
+    expect(n.hint).toContain('terminal-guard.js is not installed')
+  })
+})
+
+describe('getInstallDriftNotice — a settings file Claude Code drops (#160)', () => {
+  it('is enforcement not running, and names the cause', () => {
+    const n = getInstallDriftNotice({
+      projectRoot: temp('rsct-hooks-off-'),
+      projectVersion: null,
+      mcpVersion: '9.9.9',
+      hooksDisabled: null,
+      evidence: [{ name: 'sanitize-permissions.js', state: 'current', security_relevant: true, stamp_version: '9.9.9', registration: 'dropped' }],
+    })
+    expect(n.severity).toBe('security')
+    expect(n.hint).toContain('sanitize-permissions.js is installed, but Claude Code 2.1.295 and later drop the whole settings file')
+    expect(n.hint).toContain('onFailure value other than "block" or "continue"')
+    expect(n.hint).toContain('Run /rsct-setup to repair it')
   })
 })
 

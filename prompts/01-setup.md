@@ -4310,7 +4310,9 @@ half of the re-bootstrap gate (item 5). A project state it cannot use
 (missing/corrupt state, unmanaged project) lets the edit through, as before.
 A guard that cannot start — the copy missing or crashing — now blocks the
 edit: the command ends in `|| exit 2` and starts the guard with `NODE_OPTIONS`
-cleared (ADR-028). It also refuses, in any project, a write to a Claude Code
+cleared (ADR-028). `"onFailure": "block"` on the entry makes Claude Code 2.1.295
+and later also block when the guard reaches its timeout or its shell is killed;
+older versions ignore the key (ADR-053). It also refuses, in any project, a write to a Claude Code
 settings file that would switch every hook off, change or remove an RSCT hook
 entry, leave such a file unparseable, or add, change or remove any `env` entry (ADR-041).
 Gate the whole
@@ -4375,6 +4377,7 @@ if [ -n "$SANITIZER_SRC" ]; then
       settings.hooks = settings.hooks || {};
       settings.hooks.PreToolUse = settings.hooks.PreToolUse || [];
       let canonical = false;
+      let completed = false;
       let replaced = 0;
       const emptied = new Set();
       settings.hooks.PreToolUse.forEach(group => {
@@ -4382,19 +4385,24 @@ if [ -n "$SANITIZER_SRC" ]; then
         const before = group.hooks.length;
         group.hooks = group.hooks.filter(h => {
           if (!h || typeof h.command !== "string" || h.command.indexOf(MARKER) === -1) return true;
-          if (!canonical && h.command === HOOK_CMD && group.matcher === MATCHER) { canonical = true; return true; }
+          if (!canonical && h.command === HOOK_CMD && group.matcher === MATCHER) {
+            canonical = true;
+            if (h.onFailure !== "block") { h.onFailure = "block"; completed = true; }
+            return true;
+          }
           replaced += 1;
           return false;
         });
         if (before > 0 && group.hooks.length === 0) emptied.add(group);
       });
       settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(group => !emptied.has(group));
-      if (!canonical) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ type: "command", command: HOOK_CMD }] });
-      if (canonical && replaced === 0) {
+      if (!canonical) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ type: "command", command: HOOK_CMD, onFailure: "block" }] });
+      if (canonical && replaced === 0 && !completed) {
         console.log(LABEL + " already present — no change.");
       } else {
         fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
         if (replaced > 0) console.log("Re-registered the " + LABEL + " in the form this rsct-mcp installs (" + replaced + " older or changed entry/entries replaced) in " + target);
+        else if (completed) console.log("Set onFailure to block on the " + LABEL + " in " + target);
         else console.log("Installed " + LABEL + " in " + target);
       }
     ' "$SETTINGS_PATH"
@@ -4404,12 +4412,14 @@ fi
 
 Re-running `/rsct-setup` refreshes the copied guard and leaves exactly one
 hook entry carrying the `.rsct/scripts/edit-scope-guard.js` marker, in the
-form this rsct-mcp installs: matcher `^(Edit|Write|MultiEdit|NotebookEdit)$`
-and the command `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2`.
-Any other entry carrying the marker — the forms older setups wrote, or an
-edited one — is replaced; entries without the marker are not touched.
-`rsct_status` reports a guard entry in any other form as enforcement not
-running (ADR-028). Devs should NOT hand-edit `.rsct/scripts/`.
+form this rsct-mcp installs: matcher `^(Edit|Write|MultiEdit|NotebookEdit)$`,
+the command `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2`
+and `"onFailure": "block"`. An entry that only lacks that key, or holds another
+value, gets it in place and keeps its other fields. Any other entry carrying the
+marker — the forms older setups wrote, or an edited one — is replaced; entries
+without the marker are not touched. `rsct_status` reports a guard entry in any
+other form as enforcement not running (ADR-028), and one without the key as a
+suggestion to re-run `/rsct-setup` (ADR-053). Devs should NOT hand-edit `.rsct/scripts/`.
 
 **On the first run after #114 the guard goes live here.** A hook that was
 already registered runs the file this step just wrote, with no restart, so a
@@ -4436,7 +4446,8 @@ check alone). The
 developer runs anything else they want by hand in their own terminal; the
 guard only sees the agent's tools. It fails **closed**: the command clears
 `NODE_OPTIONS` and ends in `|| exit 2`, so a guard that cannot start blocks
-the command. The entry is registered only when the copy landed.
+the command, and `"onFailure": "block"` makes Claude Code 2.1.295 and later block
+it when the guard reaches its timeout or its shell is killed (ADR-053). The entry is registered only when the copy landed.
 
 ```bash
 echo "  CHECKPOINT: Phase 4.V.e executing canonical terminal guard install"
@@ -4485,6 +4496,7 @@ if [ -n "$SANITIZER_SRC" ]; then
       settings.hooks = settings.hooks || {};
       settings.hooks.PreToolUse = settings.hooks.PreToolUse || [];
       let canonical = false;
+      let completed = false;
       let replaced = 0;
       const emptied = new Set();
       settings.hooks.PreToolUse.forEach(group => {
@@ -4492,19 +4504,24 @@ if [ -n "$SANITIZER_SRC" ]; then
         const before = group.hooks.length;
         group.hooks = group.hooks.filter(h => {
           if (!h || typeof h.command !== "string" || h.command.indexOf(MARKER) === -1) return true;
-          if (!canonical && h.command === HOOK_CMD && group.matcher === MATCHER) { canonical = true; return true; }
+          if (!canonical && h.command === HOOK_CMD && group.matcher === MATCHER) {
+            canonical = true;
+            if (h.onFailure !== "block") { h.onFailure = "block"; completed = true; }
+            return true;
+          }
           replaced += 1;
           return false;
         });
         if (before > 0 && group.hooks.length === 0) emptied.add(group);
       });
       settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(group => !emptied.has(group));
-      if (!canonical) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ type: "command", command: HOOK_CMD }] });
-      if (canonical && replaced === 0) {
+      if (!canonical) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ type: "command", command: HOOK_CMD, onFailure: "block" }] });
+      if (canonical && replaced === 0 && !completed) {
         console.log(LABEL + " already present — no change.");
       } else {
         fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
         if (replaced > 0) console.log("Re-registered the " + LABEL + " in the form this rsct-mcp installs (" + replaced + " older or changed entry/entries replaced) in " + target);
+        else if (completed) console.log("Set onFailure to block on the " + LABEL + " in " + target);
         else console.log("Installed " + LABEL + " in " + target);
       }
     ' "$SETTINGS_PATH"

@@ -27730,11 +27730,13 @@ function readClaudeSettings(projectRoot) {
 // src/lib/version-drift.ts
 var EDIT_GUARD_HOOK = {
   matcher: "^(Edit|Write|MultiEdit|NotebookEdit)$",
-  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2'
+  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2',
+  onFailure: "block"
 };
 var TERMINAL_GUARD_HOOK = {
   matcher: "^(Bash|PowerShell|Monitor)$",
-  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/terminal-guard.js" || exit 2'
+  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/terminal-guard.js" || exit 2',
+  onFailure: "block"
 };
 var ENFORCEMENT_SCRIPTS = /* @__PURE__ */ new Map([
   [
@@ -27746,6 +27748,8 @@ var ENFORCEMENT_SCRIPTS = /* @__PURE__ */ new Map([
 ]);
 var STAMP_RE = /^\s*\/\/\s*rsct-mcp\s+v=([0-9]\S*)/;
 var STAMP_LINE_RE = /^\s*\/\/\s*rsct-mcp\s+v=/;
+var settingsLabel = (name2) => `.claude/${name2}`;
+var SETUP_SETTINGS_FILE = settingsLabel("settings.json");
 var INERT_GUARD_NAME = "edit-scope-guard.js";
 var INERT_GUARD_LINE = "if (isCliEntry()) {";
 function shippedScriptsDir() {
@@ -27824,29 +27828,53 @@ function hookEntries(data, event) {
     const inner = g?.hooks;
     if (!Array.isArray(inner)) continue;
     for (const entry of inner) {
-      const command = asRecord(entry)?.command;
-      if (typeof command === "string") entries.push({ matcher: g?.matcher, command });
+      const hook = asRecord(entry);
+      const command = hook?.command;
+      if (typeof command === "string") entries.push({ matcher: g?.matcher, command, onFailure: hook?.onFailure });
     }
   }
   return entries;
+}
+var GUARD_COMMANDS = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command];
+var LOADABLE_ON_FAILURE = [void 0, "continue", "block"];
+function isDropped(data) {
+  return hookEntries(data, "PreToolUse").some(
+    (e) => GUARD_COMMANDS.includes(e.command) && !LOADABLE_ON_FAILURE.includes(e.onFailure)
+  );
+}
+function readWithoutOnFailure(settings, script) {
+  const { canonical } = script;
+  if (!canonical) return [];
+  return settings.filter(
+    (file) => hookEntries(file.data, script.event).some(
+      (e) => e.command === canonical.command && e.onFailure !== canonical.onFailure
+    )
+  ).map((file) => settingsLabel(basename(file.path)));
 }
 function readRegistration(settings, script) {
   if (settings.length === 0) return "unknown";
   let complete = true;
   let altered = false;
+  let dropped = false;
   for (const file of settings) {
     if (file.status === "absent") continue;
     if (file.status !== "ok") {
       complete = false;
       continue;
     }
+    const fileDropped = isDropped(file.data);
     for (const entry of hookEntries(file.data, script.event)) {
       if (!entry.command.replace(/\\/g, "/").includes(script.marker)) continue;
+      if (fileDropped) {
+        dropped = true;
+        continue;
+      }
       if (!script.canonical) return "registered";
       if (entry.matcher === script.canonical.matcher && entry.command === script.canonical.command) return "registered";
       altered = true;
     }
   }
+  if (dropped) return "dropped";
   if (altered) return "altered";
   return complete ? "unregistered" : "unknown";
 }
@@ -27875,9 +27903,11 @@ function readScriptEvidence(projectRoot, shippedDir = shippedScriptsDir()) {
   if (typeof projectRoot !== "string" || projectRoot.length === 0) return [];
   const installedDir = join(projectRoot, ".rsct", "scripts");
   const settings = readClaudeSettings(projectRoot);
-  const registrationOf = (name2) => {
+  const hookOf = (name2) => {
     const script = ENFORCEMENT_SCRIPTS.get(name2);
-    return script ? readRegistration(settings, script) : "unknown";
+    if (!script) return { registration: "unknown" };
+    const without = readWithoutOnFailure(settings, script);
+    return { registration: readRegistration(settings, script), ...without.length > 0 && { without_on_failure: without } };
   };
   let entries = [];
   let listed2 = true;
@@ -27890,14 +27920,14 @@ function readScriptEvidence(projectRoot, shippedDir = shippedScriptsDir()) {
   const evidence = [];
   for (const name2 of names) {
     const security_relevant = ENFORCEMENT_SCRIPTS.has(name2);
-    const registration = registrationOf(name2);
+    const hook = hookOf(name2);
     if (!entries.includes(name2)) {
       evidence.push({
         name: name2,
         state: listed2 ? "absent" : "unreadable",
         security_relevant,
         stamp_version: null,
-        registration
+        ...hook
       });
       continue;
     }
@@ -27908,24 +27938,24 @@ function readScriptEvidence(projectRoot, shippedDir = shippedScriptsDir()) {
         state: "unreadable",
         security_relevant,
         stamp_version: null,
-        registration
+        ...hook
       });
       continue;
     }
     const stamp_version = stampOf(installed);
     if (name2 === INERT_GUARD_NAME && installed.split("\n").includes(INERT_GUARD_LINE)) {
-      evidence.push({ name: name2, state: "inert", security_relevant, stamp_version, registration });
+      evidence.push({ name: name2, state: "inert", security_relevant, stamp_version, ...hook });
       continue;
     }
     const shipped = shippedDir === null ? null : readNormalized(join(shippedDir, name2));
     if (shipped === null) {
-      evidence.push({ name: name2, state: "unreadable", security_relevant, stamp_version, registration });
+      evidence.push({ name: name2, state: "unreadable", security_relevant, stamp_version, ...hook });
       continue;
     }
     const a = installedBody(installed);
     const b = shippedBody(shipped);
     const state = a.length === 0 || b.length === 0 ? "stale" : a === b ? "current" : "stale";
-    evidence.push({ name: name2, state, security_relevant, stamp_version, registration });
+    evidence.push({ name: name2, state, security_relevant, stamp_version, ...hook });
   }
   return evidence;
 }
@@ -27937,17 +27967,34 @@ function describeNotRunning(c) {
   if (c.registration === "altered") {
     return `${c.name} is installed, but its hook entry is not in the form this rsct-mcp installs (an older /rsct-setup, or an edit of the matcher or the command)`;
   }
+  if (c.registration === "dropped") {
+    return `${c.name} is installed, but Claude Code 2.1.295 and later drop the whole settings file its hook entry is in, because a guard entry there has an onFailure value other than "block" or "continue"`;
+  }
   const event = ENFORCEMENT_SCRIPTS.get(c.name)?.event;
-  const searched = PROJECT_SETTINGS_FILES.map((f) => `.claude/${f}`).join(" or ");
+  const searched = PROJECT_SETTINGS_FILES.map(settingsLabel).join(" or ");
   return `${c.name} is installed, but no ${event ?? "hook"} entry pointing at it was found in this project's ${searched}`;
 }
 function describeStale(c) {
   const at = c.stamp_version ? ` (installed at v${c.stamp_version})` : "";
   return `${c.name} differs from this binary's copy${at}`;
 }
+function describeWithoutOnFailure(components) {
+  const files = PROJECT_SETTINGS_FILES.map(settingsLabel).filter(
+    (f) => components.some((c) => c.without_on_failure?.includes(f))
+  );
+  const where = files.map((f) => {
+    const names = components.filter((c) => c.without_on_failure?.includes(f)).map((c) => c.name);
+    return `${names.join(" and ")} in ${f}`;
+  });
+  const repair = files.map(
+    (f) => f === SETUP_SETTINGS_FILE ? `re-run /rsct-setup to add it to ${f}` : `the developer adds it to ${f}, which /rsct-setup does not write and which Claude Code uses over ${SETUP_SETTINGS_FILE}`
+  );
+  return `The hook entry has no "onFailure": "block" (${where.join("; ")}): the guard still refuses what it judges, but a call goes through when the guard reaches its timeout or its shell is killed. Claude Code 2.1.295 and later honour the key; ${repair.join("; ")}. (suggestion only)`;
+}
+var NOT_RUNNING = ["unregistered", "altered", "dropped"];
 function isNotRunning(e) {
   if (e.state === "absent" || e.state === "inert") return true;
-  if (e.state === "current" || e.state === "stale") return e.registration === "unregistered" || e.registration === "altered";
+  if (e.state === "current" || e.state === "stale") return NOT_RUNNING.includes(e.registration);
   return false;
 }
 function getInstallDriftNotice(args2) {
@@ -27958,11 +28005,14 @@ function getInstallDriftNotice(args2) {
     name: e.name,
     state: e.state,
     stamp_version: e.stamp_version,
-    registration: e.registration
+    registration: e.registration,
+    ...e.without_on_failure && { without_on_failure: e.without_on_failure }
   });
   const relevant = evidence.filter((e) => e.security_relevant);
   const notRunning = relevant.filter(isNotRunning).map(toComponent);
-  const affected_components = relevant.filter((e) => isNotRunning(e) || e.state === "stale").map(toComponent);
+  const affected_components = relevant.filter((e) => isNotRunning(e) || e.state === "stale" || e.without_on_failure !== void 0).map(toComponent);
+  const stale = affected_components.filter((c) => c.state === "stale");
+  const withoutOnFailure = affected_components.filter((c) => c.without_on_failure !== void 0);
   const m = mcpVersion.replace(/^v/, "");
   if (hooksDisabled) {
     const rest = notRunning.length > 0 ? `; ${notRunning.map(describeNotRunning).join("; ")}` : "";
@@ -27981,22 +28031,18 @@ function getInstallDriftNotice(args2) {
       hint: `\u26A0 SECURITY: RSCT enforcement is not running in this project \u2014 ${notRunning.map(describeNotRunning).join("; ")}. Run /rsct-setup to repair it, then restart the IDE. See docs/troubleshooting.md. (never blocks)`
     };
   }
-  if (affected_components.length > 0) {
-    return {
-      severity: "normal",
-      affected_components,
-      hint: `This project's RSCT enforcement scripts are not the ones rsct-mcp v${m} ships \u2014 ${affected_components.map(describeStale).join("; ")}. That usually just means the project has not been re-synced since an update; re-run /rsct-setup. (suggestion only)`
-    };
+  const hints = [];
+  if (stale.length > 0) {
+    hints.push(
+      `This project's RSCT enforcement scripts are not the ones rsct-mcp v${m} ships \u2014 ${stale.map(describeStale).join("; ")}. That usually just means the project has not been re-synced since an update; re-run /rsct-setup. (suggestion only)`
+    );
+  } else if (projectVersion && isNewer(mcpVersion, projectVersion)) {
+    hints.push(
+      `This project was set up with RSCT v${projectVersion.replace(/^v/, "")}; the installed rsct-mcp is v${m}. Re-run /rsct-setup to apply the current version's rules/prompts to this project. (suggestion only)`
+    );
   }
-  if (!projectVersion) return { hint: null, severity: "normal", affected_components: [] };
-  if (!isNewer(mcpVersion, projectVersion))
-    return { hint: null, severity: "normal", affected_components: [] };
-  const p = projectVersion.replace(/^v/, "");
-  return {
-    severity: "normal",
-    affected_components: [],
-    hint: `This project was set up with RSCT v${p}; the installed rsct-mcp is v${m}. Re-run /rsct-setup to apply the current version's rules/prompts to this project. (suggestion only)`
-  };
+  if (withoutOnFailure.length > 0) hints.push(describeWithoutOnFailure(withoutOnFailure));
+  return { severity: "normal", affected_components, hint: hints.length > 0 ? hints.join(" ") : null };
 }
 
 // src/lib/database-switches.ts
@@ -31186,12 +31232,12 @@ function parseEnvFileAt(projectRoot, relPath) {
   } catch {
     return null;
   }
-  const basename5 = relPath.split("/").pop() ?? relPath;
-  const isProperties = /\.properties$/i.test(basename5);
-  const isEnv = /^\.env/.test(basename5);
+  const basename6 = relPath.split("/").pop() ?? relPath;
+  const isProperties = /\.properties$/i.test(basename6);
+  const isEnv = /^\.env/.test(basename6);
   if (!isProperties && !isEnv) return null;
   const format = isProperties ? "properties" : "env";
-  const profile = isProperties ? getProfileFromBasename(basename5) : null;
+  const profile = isProperties ? getProfileFromBasename(basename6) : null;
   const entries = isProperties ? parseProperties(content) : parseDotEnv(content);
   return { path: relPath, format, profile, entries };
 }

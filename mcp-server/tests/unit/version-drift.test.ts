@@ -453,7 +453,9 @@ describe('readScriptRegistration — file-backed (#24)', () => {
 
   const GUARD_CMD = 'node ${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js'
   const SANITIZE_CMD = 'node ${CLAUDE_PROJECT_DIR}/.rsct/scripts/sanitize-permissions.js'
-  const canonicalGuard = (hook = EDIT_GUARD_HOOK): string => withHook('PreToolUse', hook.command, { matcher: hook.matcher })
+  const guardWith = (hook: object, base = EDIT_GUARD_HOOK): string =>
+    JSON.stringify({ hooks: { PreToolUse: [{ matcher: base.matcher, hooks: [{ type: 'command', command: base.command, ...hook }] }] } }, null, 2) + '\n'
+  const canonicalGuard = (hook = EDIT_GUARD_HOOK): string => guardWith({ onFailure: hook.onFailure }, hook)
 
   it('recognizes the hook entry setup writes', () => {
     expect(readScriptRegistration(project({ settings: canonicalGuard() }), 'edit-scope-guard.js')).toBe('registered')
@@ -472,6 +474,57 @@ describe('readScriptRegistration — file-backed (#24)', () => {
     for (const settings of forms) expect(readScriptRegistration(project({ settings }), 'edit-scope-guard.js')).toBe('altered')
     const terminal = withHook('PreToolUse', TERMINAL_GUARD_HOOK.command, { matcher: 'Bash' })
     expect(readScriptRegistration(project({ settings: terminal }), 'terminal-guard.js')).toBe('altered')
+  })
+
+  it('reads a guard entry with no onFailure, or with continue, as registered: the guard still refuses (#160)', () => {
+    for (const hook of [{}, { onFailure: 'continue' }]) {
+      expect(readScriptRegistration(project({ settings: guardWith(hook) }), 'edit-scope-guard.js')).toBe('registered')
+    }
+  })
+
+  it('reads every RSCT hook of a file as dropped when a guard entry there has an onFailure Claude Code rejects (#160)', () => {
+    const all = (edit: object[], terminal: object[]): string =>
+      JSON.stringify({
+        hooks: {
+          SessionStart: [{ hooks: [{ type: 'command', command: SANITIZE_CMD }] }],
+          PreToolUse: [
+            ...edit.map((h) => ({ matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command, ...h }] })),
+            ...terminal.map((h) => ({ matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command, ...h }] })),
+          ],
+        },
+      })
+    const block = { onFailure: 'block' }
+    const states = (files: { settings?: string; local?: string }): string[] => {
+      const root = project(files)
+      return ['sanitize-permissions.js', 'edit-scope-guard.js', 'terminal-guard.js'].map((n) => readScriptRegistration(root, n))
+    }
+    for (const onFailure of ['Block', '', 'bogus', true, null, ['block']]) {
+      expect(states({ settings: all([{ onFailure }], [block]) })).toEqual(['dropped', 'dropped', 'dropped'])
+      expect(states({ settings: all([block], [{ onFailure }]) })).toEqual(['dropped', 'dropped', 'dropped'])
+    }
+    const bad = { onFailure: 'Block' }
+    expect(states({ settings: all([block, bad], [block]) })).toEqual(['dropped', 'dropped', 'dropped'])
+    expect(states({ settings: all([bad], [block]), local: guardWith(block) })).toEqual(['dropped', 'registered', 'dropped'])
+    expect(states({ settings: all([block], [block]), local: guardWith(bad) })).toEqual(['registered', 'registered', 'registered'])
+  })
+
+  it('names every settings file whose guard entry lacks onFailure: block, whichever one Claude Code uses (#160)', () => {
+    const named = (files: { settings?: string; local?: string }): string[] | undefined =>
+      readScriptEvidence(project(files)).find((e) => e.name === 'edit-scope-guard.js')?.without_on_failure
+    const block = guardWith({ onFailure: 'block' })
+    expect(named({ settings: block })).toBeUndefined()
+    expect(named({ settings: block, local: block })).toBeUndefined()
+    expect(named({ settings: guardWith({}) })).toEqual(['.claude/settings.json'])
+    expect(named({ settings: block, local: guardWith({}) })).toEqual(['.claude/settings.local.json'])
+    expect(named({ settings: guardWith({}), local: block })).toEqual(['.claude/settings.json'])
+    expect(named({ settings: guardWith({ onFailure: 'continue' }), local: guardWith({}) })).toEqual(['.claude/settings.json', '.claude/settings.local.json'])
+    const otherMatcher = block.replace(EDIT_GUARD_HOOK.matcher, 'Edit').replace(/,\s*"onFailure": "block"/, '')
+    expect(named({ settings: block, local: otherMatcher })).toEqual(['.claude/settings.local.json'])
+  })
+
+  it('never asks the SessionStart sanitizer for onFailure (#160)', () => {
+    const root = project({ settings: withHook('SessionStart', SANITIZE_CMD) })
+    expect(readScriptEvidence(root).find((e) => e.name === 'sanitize-permissions.js')).not.toHaveProperty('without_on_failure')
   })
 
   it('takes the canonical entry when an altered one sits beside it', () => {
@@ -598,8 +651,8 @@ describe('readScriptEvidence — against the real dist/scripts artifacts', () =>
               { hooks: [{ type: 'command', command: 'node ${CLAUDE_PROJECT_DIR}/.rsct/scripts/sanitize-permissions.js' }] },
             ],
             PreToolUse: [
-              { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] },
-              { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command }] },
+              { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command, onFailure: EDIT_GUARD_HOOK.onFailure }] },
+              { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command, onFailure: TERMINAL_GUARD_HOOK.onFailure }] },
             ],
           },
         },
@@ -627,8 +680,9 @@ describe('readScriptEvidence — against the real dist/scripts artifacts', () =>
         projectVersion: '9.9.9',
         mcpVersion: '9.9.9',
         evidence: ev,
-      }).severity,
-    ).toBe('normal')
+        hooksDisabled: null,
+      }),
+    ).toEqual({ severity: 'normal', affected_components: [], hint: null })
   })
 
   it('detects a real tampered install', () => {

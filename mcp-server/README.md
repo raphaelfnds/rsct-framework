@@ -1485,15 +1485,20 @@ closes the front door. The developer runs any of these commands in their own
 terminal — the guard sees only the agent's tools. Subagent tool calls and the developer's own `!` commands were not measured.
 
 The two PreToolUse guards are registered as
-`NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/<name>.js" || exit 2`,
+`NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/<name>.js" || exit 2`
+with `"onFailure": "block"`,
 the SessionStart sanitizer as `node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/sanitize-permissions.js"`.
 The quotes are load-bearing: without them a project path containing a space is
 split by the shell: the sanitizer then exits 1 without running, and a guard
 entry would refuse every call. The guard starts with `NODE_OPTIONS` cleared, and `|| exit 2` turns a guard that cannot
-start into a refusal — Claude Code lets the call through on any exit other than
-2 (MEASURED on 2.1.173; its `onFailure` setting had no effect there). `/rsct-setup`
-replaces any other form of a guard entry; `rsct_status` reports a guard entry in
-any other form, and `"disableAllHooks": true` in the local, project or user
+start into a refusal — without it, Claude Code lets the call through on any exit other than
+2 (MEASURED on 2.1.173, which ignores `onFailure`). On Claude Code 2.1.295 and
+later `"onFailure": "block"` also refuses the call when the guard reaches its
+timeout or the hook's shell is killed, which no exit code can answer (MEASURED on
+2.1.346, ADR-053).
+`/rsct-setup` adds the key to an entry that only lacks it and replaces any other
+form of a guard entry; `rsct_status` suggests `/rsct-setup` for an entry without
+the key, and reports a guard entry in any other form, and `"disableAllHooks": true` in the local, project or user
 settings, as enforcement not running.
 
 **Releases 2.2.0 to 2.12.3 shipped a guard that never refused an edit** (#114):

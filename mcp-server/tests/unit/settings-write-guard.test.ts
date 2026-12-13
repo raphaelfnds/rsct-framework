@@ -261,6 +261,20 @@ describe('judgeSettingsWrite — the RSCT hook entry itself (REVIEW #91 round 3)
     }
   })
 
+  it('refuses a write that drops or changes onFailure on the entry, and passes one that keeps it (#160)', () => {
+    const blocking = { ...hook, onFailure: 'block' }
+    const entries = (h: object): object => ({ PreToolUse: [{ ...entry, hooks: [h] }] })
+    const root = project({ permissions: { allow: [] }, hooks: entries(blocking) })
+    const file = join(root, '.claude', 'settings.local.json')
+    for (const h of [hook, { ...hook, onFailure: 'continue' }, { ...hook, onFailure: 'bogus' }]) {
+      expect(judgeSettingsWrite('Write', { file_path: file, content: withHooks(entries(h)) }, file)).toMatchObject({
+        block: true,
+        reason: expect.stringContaining('the RSCT hook entry for terminal-guard.js'),
+      })
+    }
+    expect(blocked('Write', { file_path: file, content: withHooks(entries(blocking), { model: 'x' }) }, file)).toBe(false)
+  })
+
   it('refuses an unparseable result even when it still names the script', () => {
     const root = project({ permissions: { allow: [] }, ...GUARD_ENTRY })
     const file = join(root, '.claude', 'settings.local.json')
