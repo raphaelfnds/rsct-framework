@@ -55,13 +55,23 @@ function run(anchor: string, seedFiles: Record<string, string>, runs = 1): RunBl
 
 interface HookGroup {
   matcher?: string
-  hooks: Array<{ type: string; command: string }>
+  hooks: Array<{ type: string; command: string; onFailure?: string; timeout?: number }>
 }
 
 function groups(r: RunBlockResult, event: 'SessionStart' | 'PreToolUse'): HookGroup[] {
   const settings = JSON.parse(readIn(r, '.claude/settings.json')) as { hooks?: Record<string, HookGroup[]> }
   return settings.hooks?.[event] ?? []
 }
+
+const entryOf = (hook: typeof EDIT_GUARD_HOOK, extra: object = {}): HookGroup => ({
+  matcher: hook.matcher,
+  hooks: [{ type: 'command', command: hook.command, onFailure: hook.onFailure, ...extra }],
+})
+
+const withoutKey = (hook: typeof EDIT_GUARD_HOOK, extra: object = {}): HookGroup => ({
+  matcher: hook.matcher,
+  hooks: [{ type: 'command', command: hook.command, ...extra }],
+})
 
 const withEntry = (event: string, command: string, extra: object = {}): string =>
   JSON.stringify({ hooks: { [event]: [{ ...extra, hooks: [{ type: 'command', command }] }] } }, null, 2) + '\n'
@@ -98,7 +108,7 @@ describe.skipIf(!BASH || !NODE)('block: the registered hook command quotes the p
     expect(r.out).toContain('Re-registered the RSCT PreToolUse edit-scope guard hook in the form this rsct-mcp installs')
     expect(r.out).toContain('already present')
     const found = groups(r, 'PreToolUse')
-    expect(found).toEqual([{ matcher: MATCHER, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] }])
+    expect(found).toEqual([entryOf(EDIT_GUARD_HOOK)])
   }, 90_000)
 
   it('4.V.d replaces an entry under a different matcher and leaves the other hooks of that group alone', () => {
@@ -118,7 +128,7 @@ describe.skipIf(!BASH || !NODE)('block: the registered hook command quotes the p
     const r = run(GUARD_ANCHOR, seed({ '.claude/settings.json': before }))
     expect(groups(r, 'PreToolUse')).toEqual([
       { matcher: '^Write$', hooks: [{ type: 'command', command: 'node lint-on-write.js' }] },
-      { matcher: MATCHER, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] },
+      entryOf(EDIT_GUARD_HOOK),
     ])
   }, 60_000)
 
@@ -218,9 +228,7 @@ describe.skipIf(!BASH || !NODE)('block: 4.V.e installs the terminal guard (#91)'
     const r = run(TERMINAL_ANCHOR, seed(), 2)
     expect(r.out).toContain('Installed RSCT PreToolUse terminal guard hook')
     expect(r.out).toContain('already present')
-    expect(groups(r, 'PreToolUse')).toEqual([
-      { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command }] },
-    ])
+    expect(groups(r, 'PreToolUse')).toEqual([entryOf(TERMINAL_GUARD_HOOK)])
     expect(readScriptRegistration(r.dir, TERMINAL)).toBe('registered')
     expect(readScriptEvidence(r.dir, DIST).find((e) => e.name === TERMINAL)?.state).toBe('current')
   }, 90_000)
@@ -229,17 +237,14 @@ describe.skipIf(!BASH || !NODE)('block: 4.V.e installs the terminal guard (#91)'
     const before = JSON.stringify({
       hooks: {
         PreToolUse: [
-          { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] },
+          entryOf(EDIT_GUARD_HOOK),
           { matcher: 'Bash', hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/.rsct/scripts/${TERMINAL}"` }] },
         ],
       },
     })
     const r = run(TERMINAL_ANCHOR, seed({ '.claude/settings.json': before }))
     expect(r.out).toContain('Re-registered the RSCT PreToolUse terminal guard hook')
-    expect(groups(r, 'PreToolUse')).toEqual([
-      { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] },
-      { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command }] },
-    ])
+    expect(groups(r, 'PreToolUse')).toEqual([entryOf(EDIT_GUARD_HOOK), entryOf(TERMINAL_GUARD_HOOK)])
   }, 60_000)
 
   it('registers nothing when the script is not shipped beside the sanitizer', () => {
@@ -249,6 +254,39 @@ describe.skipIf(!BASH || !NODE)('block: 4.V.e installs the terminal guard (#91)'
     expect(r.exit).toBe(0)
     expect(groups(r, 'PreToolUse')).toEqual([])
     expect(() => readIn(r, `.rsct/scripts/${TERMINAL}`)).toThrow()
+  }, 60_000)
+})
+
+describe.skipIf(!BASH || !NODE).each([
+  ['4.V.d', GUARD_ANCHOR, GUARD, EDIT_GUARD_HOOK],
+  ['4.V.e', TERMINAL_ANCHOR, TERMINAL, TERMINAL_GUARD_HOOK],
+] as const)('block: %s sets onFailure to block on the guard entry (#160)', (_phase, anchor, script, hook) => {
+  const own = { matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-own-hook.js' }] }
+  const settings = (...entries: HookGroup[]): string => JSON.stringify({ hooks: { PreToolUse: entries } })
+
+  it('writes the key on a new entry, and only there', () => {
+    const r = run(anchor, seed({ '.claude/settings.json': settings(own) }))
+    expect(hook.onFailure).toBe('block')
+    expect(groups(r, 'PreToolUse')).toEqual([own, entryOf(hook)])
+  }, 60_000)
+
+  it.each([
+    ['no key', {}],
+    ['continue', { onFailure: 'continue' }],
+    ['a value Claude Code rejects', { onFailure: 'Block' }],
+  ])('completes in place an entry with %s, keeping its other fields, once', (_label, held) => {
+    const before = settings(withoutKey(hook, { timeout: 30, ...held }), own)
+    const r = run(anchor, seed({ '.claude/settings.json': before }), 2)
+    expect(r.out).toContain('Set onFailure to block on the RSCT PreToolUse')
+    expect(r.out).toContain('already present')
+    expect(r.out).not.toContain('Re-registered')
+    expect(groups(r, 'PreToolUse')).toEqual([entryOf(hook, { timeout: 30 }), own])
+    expect(readScriptEvidence(r.dir, DIST).find((e) => e.name === script)).not.toHaveProperty('without_on_failure')
+  }, 90_000)
+
+  it('leaves one entry with the key when the file holds the command twice', () => {
+    const r = run(anchor, seed({ '.claude/settings.json': settings(withoutKey(hook), entryOf(hook)) }))
+    expect(groups(r, 'PreToolUse')).toEqual([entryOf(hook)])
   }, 60_000)
 })
 
@@ -338,8 +376,8 @@ describe.skipIf(!BASH || !NODE)('block: 03-uninstall 4.V.a1 scrubs both guard en
     const before = JSON.stringify({
       hooks: {
         PreToolUse: [
-          { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command }] },
-          { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command }] },
+          entryOf(EDIT_GUARD_HOOK),
+          withoutKey(TERMINAL_GUARD_HOOK),
           { matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-own-hook.js' }] },
         ],
       },

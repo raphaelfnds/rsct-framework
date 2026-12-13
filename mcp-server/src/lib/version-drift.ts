@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -16,6 +16,7 @@ type HookEvent = 'SessionStart' | 'PreToolUse'
 interface CanonicalHook {
   matcher: string
   command: string
+  onFailure: 'block'
 }
 
 interface EnforcementScript {
@@ -27,11 +28,13 @@ interface EnforcementScript {
 export const EDIT_GUARD_HOOK: CanonicalHook = {
   matcher: '^(Edit|Write|MultiEdit|NotebookEdit)$',
   command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2',
+  onFailure: 'block',
 }
 
 export const TERMINAL_GUARD_HOOK: CanonicalHook = {
   matcher: '^(Bash|PowerShell|Monitor)$',
   command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/terminal-guard.js" || exit 2',
+  onFailure: 'block',
 }
 
 const ENFORCEMENT_SCRIPTS: ReadonlyMap<string, EnforcementScript> = new Map([
@@ -51,10 +54,14 @@ export type DriftSeverity = 'normal' | 'security'
 
 export type ScriptState = 'current' | 'stale' | 'inert' | 'absent' | 'unreadable'
 
+const settingsLabel = (name: string): string => `.claude/${name}`
+
+const SETUP_SETTINGS_FILE = settingsLabel('settings.json')
+
 const INERT_GUARD_NAME = 'edit-scope-guard.js'
 const INERT_GUARD_LINE = 'if (isCliEntry()) {'
 
-export type RegistrationState = 'registered' | 'altered' | 'unregistered' | 'unknown'
+export type RegistrationState = 'registered' | 'altered' | 'dropped' | 'unregistered' | 'unknown'
 
 export interface ScriptEvidence {
   name: string
@@ -62,6 +69,7 @@ export interface ScriptEvidence {
   security_relevant: boolean
   stamp_version: string | null
   registration: RegistrationState
+  without_on_failure?: string[]
 }
 
 export interface AffectedComponent {
@@ -69,6 +77,7 @@ export interface AffectedComponent {
   state: ScriptState
   stamp_version: string | null
   registration: RegistrationState
+  without_on_failure?: string[]
 }
 
 export interface HooksDisabled {
@@ -159,24 +168,53 @@ function stampOf(text: string): string | null {
   return m ? (m[1] ?? null) : null
 }
 
-function hookEntries(data: unknown, event: HookEvent): Array<{ matcher: unknown; command: string }> {
+interface HookEntry {
+  matcher: unknown
+  command: string
+  onFailure: unknown
+}
+
+function hookEntries(data: unknown, event: HookEvent): HookEntry[] {
   const asRecord = (v: unknown): Record<string, unknown> | null =>
     typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null
 
   const groups = asRecord(asRecord(data)?.hooks)?.[event]
   if (!Array.isArray(groups)) return []
 
-  const entries: Array<{ matcher: unknown; command: string }> = []
+  const entries: HookEntry[] = []
   for (const group of groups) {
     const g = asRecord(group)
     const inner = g?.hooks
     if (!Array.isArray(inner)) continue
     for (const entry of inner) {
-      const command = asRecord(entry)?.command
-      if (typeof command === 'string') entries.push({ matcher: g?.matcher, command })
+      const hook = asRecord(entry)
+      const command = hook?.command
+      if (typeof command === 'string') entries.push({ matcher: g?.matcher, command, onFailure: hook?.onFailure })
     }
   }
   return entries
+}
+
+const GUARD_COMMANDS: readonly string[] = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command]
+
+const LOADABLE_ON_FAILURE: readonly unknown[] = [undefined, 'continue', 'block']
+
+function isDropped(data: unknown): boolean {
+  return hookEntries(data, 'PreToolUse').some(
+    (e) => GUARD_COMMANDS.includes(e.command) && !LOADABLE_ON_FAILURE.includes(e.onFailure),
+  )
+}
+
+function readWithoutOnFailure(settings: SettingsFile[], script: EnforcementScript): string[] {
+  const { canonical } = script
+  if (!canonical) return []
+  return settings
+    .filter((file) =>
+      hookEntries(file.data, script.event).some(
+        (e) => e.command === canonical.command && e.onFailure !== canonical.onFailure,
+      ),
+    )
+    .map((file) => settingsLabel(basename(file.path)))
 }
 
 function readRegistration(settings: SettingsFile[], script: EnforcementScript): RegistrationState {
@@ -184,19 +222,26 @@ function readRegistration(settings: SettingsFile[], script: EnforcementScript): 
 
   let complete = true
   let altered = false
+  let dropped = false
   for (const file of settings) {
     if (file.status === 'absent') continue
     if (file.status !== 'ok') {
       complete = false
       continue
     }
+    const fileDropped = isDropped(file.data)
     for (const entry of hookEntries(file.data, script.event)) {
       if (!entry.command.replace(/\\/g, '/').includes(script.marker)) continue
+      if (fileDropped) {
+        dropped = true
+        continue
+      }
       if (!script.canonical) return 'registered'
       if (entry.matcher === script.canonical.matcher && entry.command === script.canonical.command) return 'registered'
       altered = true
     }
   }
+  if (dropped) return 'dropped'
   if (altered) return 'altered'
   return complete ? 'unregistered' : 'unknown'
 }
@@ -236,9 +281,11 @@ export function readScriptEvidence(
   if (typeof projectRoot !== 'string' || projectRoot.length === 0) return []
   const installedDir = join(projectRoot, '.rsct', 'scripts')
   const settings = readClaudeSettings(projectRoot)
-  const registrationOf = (name: string): RegistrationState => {
+  const hookOf = (name: string): Pick<ScriptEvidence, 'registration' | 'without_on_failure'> => {
     const script = ENFORCEMENT_SCRIPTS.get(name)
-    return script ? readRegistration(settings, script) : 'unknown'
+    if (!script) return { registration: 'unknown' }
+    const without = readWithoutOnFailure(settings, script)
+    return { registration: readRegistration(settings, script), ...(without.length > 0 && { without_on_failure: without }) }
   }
 
   let entries: string[] = []
@@ -254,7 +301,7 @@ export function readScriptEvidence(
 
   for (const name of names) {
     const security_relevant = ENFORCEMENT_SCRIPTS.has(name)
-    const registration = registrationOf(name)
+    const hook = hookOf(name)
 
     if (!entries.includes(name)) {
       evidence.push({
@@ -262,7 +309,7 @@ export function readScriptEvidence(
         state: listed ? 'absent' : 'unreadable',
         security_relevant,
         stamp_version: null,
-        registration,
+        ...hook,
       })
       continue
     }
@@ -274,26 +321,26 @@ export function readScriptEvidence(
         state: 'unreadable',
         security_relevant,
         stamp_version: null,
-        registration,
+        ...hook,
       })
       continue
     }
 
     const stamp_version = stampOf(installed)
     if (name === INERT_GUARD_NAME && installed.split('\n').includes(INERT_GUARD_LINE)) {
-      evidence.push({ name, state: 'inert', security_relevant, stamp_version, registration })
+      evidence.push({ name, state: 'inert', security_relevant, stamp_version, ...hook })
       continue
     }
     const shipped = shippedDir === null ? null : readNormalized(join(shippedDir, name))
     if (shipped === null) {
-      evidence.push({ name, state: 'unreadable', security_relevant, stamp_version, registration })
+      evidence.push({ name, state: 'unreadable', security_relevant, stamp_version, ...hook })
       continue
     }
 
     const a = installedBody(installed)
     const b = shippedBody(shipped)
     const state: ScriptState = a.length === 0 || b.length === 0 ? 'stale' : a === b ? 'current' : 'stale'
-    evidence.push({ name, state, security_relevant, stamp_version, registration })
+    evidence.push({ name, state, security_relevant, stamp_version, ...hook })
   }
 
   return evidence
@@ -313,8 +360,14 @@ function describeNotRunning(c: AffectedComponent): string {
       `(an older /rsct-setup, or an edit of the matcher or the command)`
     )
   }
+  if (c.registration === 'dropped') {
+    return (
+      `${c.name} is installed, but Claude Code 2.1.295 and later drop the whole settings file its hook entry is in, ` +
+      `because a guard entry there has an onFailure value other than "block" or "continue"`
+    )
+  }
   const event = ENFORCEMENT_SCRIPTS.get(c.name)?.event
-  const searched = PROJECT_SETTINGS_FILES.map((f) => `.claude/${f}`).join(' or ')
+  const searched = PROJECT_SETTINGS_FILES.map(settingsLabel).join(' or ')
   return (
     `${c.name} is installed, but no ${event ?? 'hook'} entry pointing at it was found in ` +
     `this project's ${searched}`
@@ -326,9 +379,31 @@ function describeStale(c: AffectedComponent): string {
   return `${c.name} differs from this binary's copy${at}`
 }
 
+function describeWithoutOnFailure(components: AffectedComponent[]): string {
+  const files = PROJECT_SETTINGS_FILES.map(settingsLabel).filter((f) =>
+    components.some((c) => c.without_on_failure?.includes(f)),
+  )
+  const where = files.map((f) => {
+    const names = components.filter((c) => c.without_on_failure?.includes(f)).map((c) => c.name)
+    return `${names.join(' and ')} in ${f}`
+  })
+  const repair = files.map((f) =>
+    f === SETUP_SETTINGS_FILE
+      ? `re-run /rsct-setup to add it to ${f}`
+      : `the developer adds it to ${f}, which /rsct-setup does not write and which Claude Code uses over ${SETUP_SETTINGS_FILE}`,
+  )
+  return (
+    `The hook entry has no "onFailure": "block" (${where.join('; ')}): the guard still refuses what it judges, ` +
+    `but a call goes through when the guard reaches its timeout or its shell is killed. Claude Code 2.1.295 and later honour the key; ` +
+    `${repair.join('; ')}. (suggestion only)`
+  )
+}
+
+const NOT_RUNNING: readonly RegistrationState[] = ['unregistered', 'altered', 'dropped']
+
 function isNotRunning(e: ScriptEvidence): boolean {
   if (e.state === 'absent' || e.state === 'inert') return true
-  if (e.state === 'current' || e.state === 'stale') return e.registration === 'unregistered' || e.registration === 'altered'
+  if (e.state === 'current' || e.state === 'stale') return NOT_RUNNING.includes(e.registration)
   return false
 }
 
@@ -348,13 +423,16 @@ export function getInstallDriftNotice(args: {
     state: e.state,
     stamp_version: e.stamp_version,
     registration: e.registration,
+    ...(e.without_on_failure && { without_on_failure: e.without_on_failure }),
   })
 
   const relevant = evidence.filter((e) => e.security_relevant)
   const notRunning = relevant.filter(isNotRunning).map(toComponent)
   const affected_components: AffectedComponent[] = relevant
-    .filter((e) => isNotRunning(e) || e.state === 'stale')
+    .filter((e) => isNotRunning(e) || e.state === 'stale' || e.without_on_failure !== undefined)
     .map(toComponent)
+  const stale = affected_components.filter((c) => c.state === 'stale')
+  const withoutOnFailure = affected_components.filter((c) => c.without_on_failure !== undefined)
 
   const m = mcpVersion.replace(/^v/, '')
 
@@ -385,27 +463,20 @@ export function getInstallDriftNotice(args: {
     }
   }
 
-  if (affected_components.length > 0) {
-    return {
-      severity: 'normal',
-      affected_components,
-      hint:
-        `This project's RSCT enforcement scripts are not the ones rsct-mcp v${m} ships — ` +
-        `${affected_components.map(describeStale).join('; ')}. ` +
+  const hints: string[] = []
+  if (stale.length > 0) {
+    hints.push(
+      `This project's RSCT enforcement scripts are not the ones rsct-mcp v${m} ships — ` +
+        `${stale.map(describeStale).join('; ')}. ` +
         `That usually just means the project has not been re-synced since an update; re-run /rsct-setup. (suggestion only)`,
-    }
+    )
+  } else if (projectVersion && isNewer(mcpVersion, projectVersion)) {
+    hints.push(
+      `This project was set up with RSCT v${projectVersion.replace(/^v/, '')}; the installed rsct-mcp is v${m}. ` +
+        `Re-run /rsct-setup to apply the current version's rules/prompts to this project. (suggestion only)`,
+    )
   }
+  if (withoutOnFailure.length > 0) hints.push(describeWithoutOnFailure(withoutOnFailure))
 
-  if (!projectVersion) return { hint: null, severity: 'normal', affected_components: [] }
-  if (!isNewer(mcpVersion, projectVersion))
-    return { hint: null, severity: 'normal', affected_components: [] }
-
-  const p = projectVersion.replace(/^v/, '')
-  return {
-    severity: 'normal',
-    affected_components: [],
-    hint:
-      `This project was set up with RSCT v${p}; the installed rsct-mcp is v${m}. ` +
-      `Re-run /rsct-setup to apply the current version's rules/prompts to this project. (suggestion only)`,
-  }
+  return { severity: 'normal', affected_components, hint: hints.length > 0 ? hints.join(' ') : null }
 }
