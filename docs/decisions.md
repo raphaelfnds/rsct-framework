@@ -1518,7 +1518,9 @@ runs is also read with cmd's own rules, after the bash reading described below. 
 input a command hands to the texts it re-reads, launchers and argument text, alias and
 command-table definitions and git aliases in the folder a command reaches; with the database rules
 on it refuses a command run from a variable, which narrows the named limit "a command line carried
-in a variable through a program the guard does not read".
+in a variable through a program the guard does not read". Since ADR-053 (#160) both entries also carry
+`"onFailure": "block"`, which the 2.1.173 measured below ignores and which changes what happens on
+Windows without Git Bash.
 **Tags**: gates, hooks, terminal, cross-os
 
 **Context**: every commit, push, merge and rebase gate lives inside an RSCT tool; the agent's
@@ -4131,6 +4133,78 @@ carry the new reason; two `ssh` rows left the cmd-folder block of
 the new file. The guard is a hook script, so a project gets it when `/rsct-setup` refreshes
 `.rsct/scripts/`.
 
+### ADR-053 — The guard hook entries carry `"onFailure": "block"`: a guard that reaches its timeout, or whose shell is killed, refuses the call (#160)
+**Status**: active. Extends ADR-028: the command, its `|| exit 2` and the matcher are unchanged.
+**Tags**: gates, hooks, setup
+
+**Context**: the registered command refuses when the guard exits badly, but nothing in a command can
+answer for a command Claude Code cancels. MEASURED (2026-12-12, Linux, Claude Code 2.1.346, sandbox
+with a local stand-in for the API that always asks for one `Bash` call; the timeout and killed-shell
+rows, and exit 0 and 2 with the key, also with a `Write` call):
+
+| The hook | without the key | `"onFailure": "block"` |
+|---|---|---|
+| exits 1, or its script is missing | call runs (`\|\| exit 2` already refuses these) | refused |
+| reaches its `timeout`, also with `\|\| exit 2` | **call runs** | refused |
+| its shell is killed by a signal (a killed `node` alone is already refused by `\|\| exit 2`) | **call runs** | refused |
+| exits 0 / exits 2 | runs / refused | the same |
+
+- The other hooks of the file keep loading, and a key Claude Code does not know on a hook entry is ignored.
+- A value outside `"continue"` and `"block"` drops the whole settings file: no hook in it loads.
+- The same command in `settings.json` and `settings.local.json` runs once, with the `onFailure` of
+  `settings.local.json`: a copy there without the key undoes the one in `settings.json`.
+- Claude Code 2.1.173, same harness: the key changes nothing, whatever its value, and every hook still
+  loads. 2.1.294: its hook schema, read in the binary, has no such key and is not a strict one; 2.1.295
+  is the first that has it. Neither was measured (the harness hung on both without any hook), nor any
+  version before 2.1.173.
+
+**Decision**:
+1. `/rsct-setup` writes the key on both PreToolUse entries, always. An entry with the installed command
+   and matcher that lacks it, or holds another value, gets it in place and keeps its other fields, such
+   as a `timeout`. The SessionStart sanitizer has nothing to refuse and does not get it.
+2. `|| exit 2` stays: before 2.1.295 it is the only thing that refuses, and an unchanged command is
+   what lets an older `rsct-mcp` recognise the entry and leave the key on it.
+3. An entry without the key, or with `"continue"`, is still `registered`: the guard runs and refuses.
+   `rsct_status`, `rsct_audit` and `rsct_load_context` add a suggestion, with no dialog line and no
+   audit line. It names every settings file whose entry lacks the key, not only the one that wins:
+   `settings.local.json` is personal, so a team that receives `settings.json` alone is exposed even
+   when this machine is not. `/rsct-setup` writes `settings.json` only; a copy in
+   `settings.local.json` is the developer's to fix. The suggestion sits beside the one about stale
+   scripts or an older project version and never replaces it.
+4. Any other value on a guard entry makes every RSCT hook of that file `dropped`, enforcement not
+   running, unless the same hook is also registered in the other file. `/rsct-setup` repairs it in
+   `settings.json`.
+
+**Direction**: stricter. No refusal becomes a pass. Newly refused, on 2.1.295 and later: a call whose
+guard reached its timeout (600 s unless the entry sets one) or whose shell was killed; and, on Windows without Git
+Bash, where hooks run in PowerShell and Windows PowerShell 5.1 cannot parse the command, every call the
+guards cover, where ADR-028 recorded that the guards would not run (from the documentation, which
+says 2.1.299 and later refuse there without the key too; not measured). An installed project gets the
+key when `/rsct-setup` runs again.
+
+**Alternatives considered**:
+- Writing the key only where setup detects 2.1.295 or later, as #160 proposed — its reason, a version
+  that would reject the key and load no guard, was not found on the versions checked. No documented
+  variable gives the version; `claude` may be missing from PATH (the VS Code extension) or be the
+  Windows one inside WSL; and the file is committed, so the machine that runs setup does not speak for
+  a teammate's.
+- `altered` for a missing key — it would say enforcement is not running, which is false, in every
+  installed project and every dialog until setup runs again.
+- Replacing the entry instead of completing it — it would drop a shorter `timeout` the developer set.
+
+**What is given up, by name**: an entry the developer marks `"async": true`, where the key has no effect
+(from the documentation); a value Claude Code rejects on the sanitizer's entry or on a hook of the
+developer's own, which drops the file as well and which RSCT does not report (Claude Code shows a
+Settings Error when an interactive session starts); the key on Windows, macOS and WSL, taken from the
+documentation, not measured.
+
+**Consequences**: `tests/bash/hook-registration.test.ts` (both setup blocks, new and existing entries,
+the scrub), `tests/unit/version-drift.test.ts`, `tests/unit/hooks-off-detection.test.ts` (the hint, the
+dialogs and the audit log), `tests/unit/settings-write-guard.test.ts` (the agent cannot drop the key).
+The installed guard, registered by the real setup blocks, was driven through Claude Code 2.1.346: it
+refused `git commit`, passed `echo`, and a guard that hangs or is missing refused `echo`; before the
+new setup the hanging one let it run.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
@@ -4343,7 +4417,7 @@ requires.
   model reads the stderr, under `--permission-mode bypassPermissions` and
   `--dangerously-skip-permissions` too (control without the hook: the commit landed). Exit 1, a
   missing script and a crashing script let the call run, with or without `onFailure: "block"`;
-  `node "<script>" || exit 2` refused all three. `Bash`, `PowerShell` and `Monitor` each run
+  `node "<script>" || exit 2` refused all three. From 2.1.295 on, `onFailure` works (ADR-053). `Bash`, `PowerShell` and `Monitor` each run
   commands and each carries `tool_input.command`; a matcher on `Bash` alone let the other two
   commit with the hook never called. The command text arrives verbatim, multi-line. A hook entry
   written to `.claude/settings.json` mid-session runs from the next call on. The same command under
@@ -4788,7 +4862,8 @@ those files. Keyed by module and symbol; restatements of what the code says were
   binary. Component: is enforcement running — the script is there AND its hook is registered
   (#24: a byte-perfect script with no hook entry enforces nothing and used to read as healthy).
 - **What escalates to `security`.** `absent`; `unregistered`, only for a script that could be
-  seen (`current` or `stale`); and since #114 `inert`. `unreadable` never does: a script that
+  seen (`current` or `stale`), as are `altered` (ADR-028) and `dropped` (ADR-053); and since #114
+  `inert`. `unreadable` never does: a script that
   could not be read, or settings that could not be parsed, is absence of evidence.
 - **`stale` does not escalate.** The scripts are bundles — `edit-scope-guard.js` embeds the whole
   config layer, so one unrelated `.rsct.json` key changes its bytes. Ranked as security it would
@@ -4809,9 +4884,10 @@ those files. Keyed by module and symbol; restatements of what the code says were
   empty bodies would compare equal, a fail-open in the very case the check exists for.
 - **Registration.** `registered` on a marker match under the canonical event in any project
   settings file — for the two PreToolUse guards only in the canonical form, matcher and command
-  (ADR-028), and `altered` when the marker is there in any other form; `unregistered` only when
+  (ADR-028), `altered` when the marker is there in any other form, and `dropped` when a guard entry
+  of that file has an `onFailure` value Claude Code rejects (ADR-053); `unregistered` only when
   every candidate was parsed or is provably absent (an absent file holds no hook — the fresh-clone
-  case of #24); `unknown` otherwise, and when there is no candidate at all. Four states, because
+  case of #24); `unknown` otherwise, and when there is no candidate at all. Five states, because
   `null` would have to mean both "could not read" and "no canonical event". The event is required: a sanitizer wired under `PreToolUse` does not run
   at session start. Backslashes are folded on the parsed command — setup writes forward slashes,
   so this matters only for a hand-edited Windows path, where a miss would be a false security
