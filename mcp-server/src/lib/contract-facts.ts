@@ -313,25 +313,29 @@ interface UniverseRoots {
   roots: Map<string, string>
   fromReal: Map<string, string>
   fromWritten: Map<string, string>
+  namedBy: Map<string, string[]>
 }
 
 function universeRoots(sources: ConfigFacts[], recorded: ScopeRecord | undefined, home: string | undefined): UniverseRoots {
   const roots = new Map<string, string>()
   const fromReal = new Map<string, string>()
   const fromWritten = new Map<string, string>()
+  const namedBy = new Map<string, string[]>()
   for (const s of sources) {
     const mini = { app: { name: s.app ?? '', org: s.org ?? '' }, universe: { name: s.universeName ?? undefined, local: s.universeLocal ?? undefined } } as unknown as RsctConfig
     for (const [dir, into] of [[s.dir, fromReal], [s.written, fromWritten]] as const) {
       const found = resolveUniverseRoot(mini, dir, home !== undefined ? { home } : {})
       if (found.kind !== 'found') continue
-      roots.set(rootKey(found.path), found.path)
-      into.set(rootKey(found.path), found.path)
+      const key = rootKey(found.path)
+      roots.set(key, found.path)
+      into.set(key, found.path)
+      namedBy.set(key, [...new Set([...(namedBy.get(key) ?? []), s.dir])])
     }
   }
   for (const r of recorded?.roots ?? []) {
     if (!roots.has(rootKey(r.path)) && isUniverseDir(r.path)) roots.set(rootKey(r.path), r.path)
   }
-  return { roots, fromReal, fromWritten }
+  return { roots, fromReal, fromWritten, namedBy }
 }
 
 export function contractUniverses(args: {
@@ -339,12 +343,14 @@ export function contractUniverses(args: {
   config: RsctConfig | null
   executor: GitExecutor
   home?: string
-}): { multiRepo: boolean; roots: string[]; remotes: string[] } {
+}): { multiRepo: boolean; roots: string[]; namedBy: Map<string, string[]>; remotes: string[] } {
   const sources = readConfigSources(args.projectRoot, args.config, args.executor)
   const recorded = readBaseline(args.projectRoot, args.config?.audit).scopes[rootKey(args.projectRoot)]
+  const { roots, namedBy } = universeRoots(sources, recorded, args.home)
   return {
     multiRepo: sources.some((s) => s.mode === 'multi-repo'),
-    roots: [...universeRoots(sources, recorded, args.home).roots.values()],
+    roots: [...roots.values()],
+    namedBy,
     remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r): r is string => r !== null))],
   }
 }

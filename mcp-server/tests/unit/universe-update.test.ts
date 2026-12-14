@@ -159,6 +159,26 @@ describe('the local copy stays', () => {
     mateSends(lab, [ORDERS, BILLING])
     await stays("inside this project's folder")
   })
+
+  it('it sits inside a project with no git, or inside the main worktree of a linked one', async () => {
+    const inside = join(lab.project, 'uni')
+    git(lab.project, 'clone', '-q', lab.remote, inside)
+    put(lab.project, '.gitignore', 'uni/\n.rsct/\n')
+    projectConfig(lab, { universe: { local: inside } })
+    commitAll(lab.project, 'universe inside')
+    rmSync(lab.universe, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    lab.universe = inside
+    const main = lab.project
+    lab.project = join(lab.base, 'linked')
+    git(main, 'worktree', 'add', '-q', '-b', 'linked', lab.project)
+    await sync(lab, true)
+    mateSends(lab, [ORDERS, BILLING])
+    await stays("inside this project's folder")
+    lab.project = main
+    rmSync(join(main, '.git'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await sync(lab, true)
+    await stays("inside this project's folder")
+  })
 })
 
 describe('what was never sent', () => {

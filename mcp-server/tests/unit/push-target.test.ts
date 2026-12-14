@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { GitExecResult, GitExecutor } from '../../src/lib/git.js'
-import { maskUrl, readPushOptions, readPushUrls, readSubmoduleMode, repoIdentity, sameRepository } from '../../src/lib/push-target.js'
+import { maskUrl, readFetchUrl, readPushOptions, readPushUrls, readSubmoduleMode, repoIdentity, sameRepository } from '../../src/lib/push-target.js'
 
 const ok = (stdout: string): GitExecResult => ({ ok: true, stdout, stderr: '', exitCode: 0 })
 const fail = (exitCode: number): GitExecResult => ({ ok: false, stdout: '', stderr: '', exitCode })
@@ -17,10 +17,26 @@ describe('maskUrl', () => {
     expect(maskUrl('git@github.com:o/r.git')).toBe('***@github.com:o/r.git')
   })
 
+  it('masks the address behind a transport helper, and leaves its command as it is', () => {
+    expect(maskUrl('gcrypt::https://user:pass@example.invalid/o/r.git')).toBe('gcrypt::https://***@example.invalid/o/r.git')
+    expect(maskUrl('gcrypt::https://example.invalid?x@github.com/o/r.git')).toBe('gcrypt::https://example.invalid?x@github.com/o/r.git')
+    expect(maskUrl('ext::ssh me@host:run %S')).toBe('ext::ssh me@host:run %S')
+    expect(maskUrl('ext::a://run one@host %S')).toBe('ext::a://run one@host %S')
+  })
+
   it('leaves URLs with no userinfo and local paths as they are', () => {
     expect(maskUrl('https://example.invalid/o/r.git')).toBe('https://example.invalid/o/r.git')
     expect(maskUrl('C:/work/remote.git')).toBe('C:/work/remote.git')
     expect(maskUrl('../remote.git')).toBe('../remote.git')
+  })
+})
+
+describe('readFetchUrl', () => {
+  it('is the address as git has it, or null when git gives none', () => {
+    const says = (stdout: string, ok = true) => readFetchUrl('/p', 'origin', () => ({ ok, stdout, stderr: '', exitCode: ok ? 0 : 2 }))
+    expect(says('/srv/a.git \r\n')).toBe('/srv/a.git \r')
+    expect(says('\n')).toBeNull()
+    expect(says('', false)).toBeNull()
   })
 })
 

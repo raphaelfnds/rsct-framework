@@ -29,7 +29,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A push and a merge are refused when the universe could not be synced** (`universe_not_synced`), in
   projects whose confirmed mode is `multi-repo` and whose universe has a remote (#155, ADR-055). A
   commit goes on and its dialog says when the last good sync was. The push and merge dialogs now also
-  list the contract surfaces they carry.
+  list the contract surfaces they carry. After a project moves to another universe that has a remote,
+  push and merge do not wait for the old one while its folder is there.
 - **The contract gate also reads the default branch of the universe's remote** (#155), not only the
   upstream of the branch the local copy is on.
 - **`rsct_request_push` refuses to send the universe** (`universe_push`): the developer reviews and

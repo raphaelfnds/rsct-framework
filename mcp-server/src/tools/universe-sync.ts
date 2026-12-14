@@ -17,10 +17,11 @@ import {
   readSyncRecords,
   saveSync,
   syncLine,
+  syncNote,
   syncUniverse,
   syncWayOut,
   viewUniverses,
-  withProject,
+  withProjects,
   withoutProject,
   type SyncChange,
   type SyncContext,
@@ -74,7 +75,7 @@ export interface UniverseSyncInternal {
 export const universeSyncTool: Tool = {
   name: 'rsct_universe_sync',
   description:
-    "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them. The fetch runs none of the universe's hooks, has no terminal to ask in (a password needs a credential helper, a passphrase the ssh agent) and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes, no contract is dropped or changed and no submodule moves; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that its remote does not, with the diff: show it to the developer and suggest sending it — the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
+    "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them (for a universe the project moved away from, what was not approved does not run and a hint says so). The fetch runs none of the universe's hooks, has no terminal to ask in (a password needs a credential helper, a passphrase the ssh agent) and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes, no contract is dropped or changed and no submodule moves; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that its remote does not, with the diff: show it to the developer and suggest sending it — the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -131,7 +132,8 @@ function dialogLines(projectRoot: string, { view, entries, fresh }: Pending, rec
 function entryHints(entry: UniverseSyncEntry): string[] {
   const hints: string[] = []
   if (entry.status === 'not_synced') hints.push(`${syncLine(entry)} ${syncWayOut([entry])}`)
-  if (entry.status === 'synced' && entry.reason !== null) hints.push(`Universe ${entry.path}: ${entry.reason}.`)
+  const note = syncNote(entry)
+  if (note !== null) hints.push(note)
   if (entry.update?.advanced) hints.push(`Universe ${entry.path}: the local copy moved forward ${entry.update.commits_behind} commit(s) — re-read its governance with rsct_get_universe.`)
   if (entry.update !== null && entry.update.reason !== null) {
     const behind = entry.update.commits_behind !== null ? `${entry.update.commits_behind} commit(s) behind and ` : ''
@@ -164,7 +166,7 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
     home: internal.home,
   }
   let records = readSyncRecords(projectRoot, config?.audit)
-  const notKept: string[] = []
+  const notes: string[] = []
   const { views, declared } = viewUniverses(context, records)
   const done = (status: UniverseSyncStatus, more: Partial<UniverseSyncOutput> = {}): UniverseSyncOutput => ({
     rsct_installed: resolution.rsct_installed,
@@ -187,7 +189,7 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
   const read = readPending(views, records, executor)
   if (!read.ok) return reject('programs_unreadable', read.reason)
 
-  if (read.pending.length > 0) {
+  if (read.pending.length > 0 && (input.dev_approval !== undefined || read.pending.some((p) => p.view.required))) {
     const shown = read.pending.flatMap((p) => dialogLines(projectRoot, p, records.get(p.view.key), declared))
     if (input.dev_approval === undefined) {
       return done('approval_needed', {
@@ -230,7 +232,7 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
           path: view.path,
           address,
           approved: entries.map((e) => e.identity),
-          projects: withProject(now, projectRoot),
+          projects: withProjects(now, view.namedBy),
           last_good: now !== undefined && now.address === address ? now.last_good : null,
           last_result: 'approved',
         }
@@ -240,7 +242,7 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
     ;(internal.approvalRecorder ?? recordConsumedApproval)(gate.approval, { projectRoot, now, auditConfig: config?.audit })
     const saved = saveSync(context, approved)
     records = saved.records
-    if (saved.error !== null) notKept.push(`⚠ The approval could not be written to the audit log (${saved.error}), so the next commit, push or merge asks for it again.`)
+    if (saved.error !== null) notes.push(`⚠ The approval could not be written to the audit log (${saved.error}), so the next commit, push or merge asks for it again.`)
   }
 
   const universes: UniverseSyncEntry[] = []
@@ -250,15 +252,20 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
     if (change !== null) changes.set(view.key, change)
     const usable = view.remote !== null && view.blocked === null
     const programs = usable ? listPrograms(view, executor, 'update') : null
+    const approved = new Set(records.get(view.key)?.approved ?? [])
+    const cleared = programs?.ok === true && programs.entries.every((e) => approved.has(e.identity))
     const hookNames = programs?.ok ? programs.hookNames : []
+    if (report.status === 'synced' && !cleared) {
+      notes.push(`⚠ Universe ${view.path}: a program git would run there is new or changed since the last approval, so its local copy was not read or moved. Call rsct_universe_sync with dev_approval: it shows the developer which one.`)
+    }
     universes.push({
       ...report,
-      update: report.status === 'synced' ? advanceUniverse(view, hookNames, executor) : null,
-      local_changes: usable ? localChanges(view, hookNames, executor) : null,
+      update: report.status === 'synced' && cleared ? advanceUniverse(view, hookNames, executor) : null,
+      local_changes: cleared ? localChanges(view, hookNames, executor) : null,
     })
   }
   saveSync(context, changes)
-  const status: UniverseSyncStatus = universes.some((u) => u.status === 'not_synced') ? 'not_synced' : universes.some((u) => u.status === 'synced') ? 'synced' : 'not_needed'
+  const status: UniverseSyncStatus = universes.some((u) => u.status === 'not_synced' && u.required) ? 'not_synced' : universes.some((u) => u.status === 'synced') ? 'synced' : 'not_needed'
   const audit = appendAudit(
     projectRoot,
     {
@@ -271,8 +278,8 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
   )
   return done(status, {
     universes,
-    reason: universes.find((u) => u.status === 'not_synced')?.reason ?? null,
+    reason: universes.find((u) => u.status === 'not_synced' && u.required)?.reason ?? null,
     ...auditFields(audit),
-    hints: [...notKept, ...(status === 'not_needed' ? ['The linked universe has no remote of its own, so there is nothing to fetch.'] : universes.flatMap(entryHints))],
+    hints: [...notes, ...(status === 'not_needed' ? ['The linked universe has no remote of its own, so there is nothing to fetch.'] : universes.flatMap(entryHints))],
   })
 }

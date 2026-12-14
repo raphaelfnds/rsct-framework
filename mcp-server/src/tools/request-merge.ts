@@ -410,6 +410,7 @@ export async function requestMergeHandler(
     ...(allow_unrelated_histories ? ['⚠ --allow-unrelated-histories joins two histories with no common commit; it needs your exception.'] : []),
     ...(findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : []),
     ...secretFindingLines(projectRoot, 'merge', findings),
+    ...sync.lines,
     ...contracts,
     ...programsDialogLines(projectRoot, 'merge', 'merge', programs.read, programs.fresh),
     ...ack.facts,

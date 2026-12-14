@@ -616,6 +616,7 @@ export async function requestPushHandler(
     ...ack.facts,
     ...roadmap.facts,
     ...shownList('Push option sent', options.value),
+    ...sync.lines,
     ...contracts,
     ...programsDialogLines(projectRoot, 'push', 'push', programs.read, programs.fresh),
     ...(submodules === 'check' ? ['Submodules: checked, never pushed.'] : []),

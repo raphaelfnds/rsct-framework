@@ -5,7 +5,7 @@ import { UNIVERSE_DEFAULT_REF, blobAt, contractUniverses, newestUniverseEntry, r
 import { specLabel } from './dialog-text.js'
 import { defaultGitExecutor, type GitExecutor } from './git.js'
 import { spawnGitSync } from './git-launch.js'
-import { addressEntry, configuredPrograms, maskCredentials, type ProgramEntry } from './git-programs.js'
+import { addressEntry, configuredPrograms, localPathRemote, maskCredentials, type ProgramEntry } from './git-programs.js'
 import type { RsctAuditConfig, RsctConfig } from './project-root.js'
 import { probeEnv } from './push-probe.js'
 import { maskUrl, readFetchUrl, repoIdentity } from './push-target.js'
@@ -46,6 +46,8 @@ export interface UniverseView {
   path: string
   key: string
   top: string
+  namedBy: string[]
+  required: boolean
   nested: boolean
   absent: boolean
   branch: string | null
@@ -55,6 +57,7 @@ export interface UniverseView {
 
 export interface UniverseSyncReport {
   path: string
+  required: boolean
   status: 'synced' | 'not_synced' | 'not_needed'
   failure: SyncFailure | null
   reason: string | null
@@ -167,10 +170,9 @@ function projectFolders(projectRoot: string): string[] {
   }
 }
 
-export function withProject(record: SyncRecord | undefined, projectRoot: string): string[] {
-  const folders = projectFolders(projectRoot)
-  const mine = folders.find((dir) => existsSync(join(dir, '.rsct.json'))) ?? folders[0]!
-  return [...(record?.projects ?? []).filter((p) => existsSync(p) && rootKey(p) !== rootKey(mine)), mine]
+export function withProjects(record: SyncRecord | undefined, namedBy: readonly string[]): string[] {
+  const named = namedBy.map(rootKey)
+  return [...(record?.projects ?? []).filter((p) => existsSync(p) && !named.includes(rootKey(p))), ...namedBy]
 }
 
 export function withoutProject(record: SyncRecord, projectRoot: string): string[] {
@@ -200,7 +202,7 @@ function repositoryKey(executor: GitExecutor, top: string): string | null {
 }
 
 export function viewUniverse(projectRoot: string, path: string, executor: GitExecutor): UniverseView {
-  const view: UniverseView = { path, key: rootKey(path), top: path, nested: false, absent: false, branch: null, remote: null, blocked: null }
+  const view: UniverseView = { path, key: rootKey(path), top: path, namedBy: [], required: true, nested: false, absent: false, branch: null, remote: null, blocked: null }
   const top = executor(path, ['rev-parse', '--show-toplevel'])
   if (!top.ok) {
     if (hasGitFolder(path)) view.blocked = { failure: 'unreadable', reason: `git could not read it (${said(top.stderr || top.error || '')})` }
@@ -208,11 +210,9 @@ export function viewUniverse(projectRoot: string, path: string, executor: GitExe
   }
   view.top = top.stdout.trim()
   const projectTop = executor(projectRoot, ['rev-parse', '--show-toplevel'])
-  if (projectTop.ok) {
-    const own = repositoryKey(executor, projectTop.stdout.trim())
-    if (own !== null && own === repositoryKey(executor, view.top)) return view
-    view.nested = isInside(projectTop.stdout.trim(), view.top)
-  }
+  const own = projectTop.ok ? repositoryKey(executor, projectTop.stdout.trim()) : null
+  if (own !== null && own === repositoryKey(executor, view.top)) return view
+  view.nested = isInside(projectTop.ok ? projectTop.stdout.trim() : projectRoot, view.top) || (own !== null && own === repositoryKey(executor, dirname(view.top)))
   const listed = executor(path, ['remote'])
   if (!listed.ok) {
     view.blocked = { failure: 'unreadable', reason: `git could not list its remotes (${said(listed.stderr || listed.error || '')})` }
@@ -224,7 +224,11 @@ export function viewUniverse(projectRoot: string, path: string, executor: GitExe
   view.branch = head.startsWith('refs/heads/') ? head.slice('refs/heads/'.length) : null
   const tracked = view.branch === null ? '' : executor(path, ['config', '--get', `branch.${view.branch}.remote`]).stdout.trim()
   const name = [tracked, 'origin', ...(names.length === 1 ? names : [])].find((n) => names.includes(n))
-  if (name === undefined || !REMOTE_NAME.test(name)) {
+  if (name !== undefined && !REMOTE_NAME.test(name)) {
+    view.blocked = { failure: 'remote_unclear', reason: `the name of its remote, ${specLabel(`"${name}"`)}, has characters RSCT does not hand to git; the developer renames it (git remote rename)` }
+    return view
+  }
+  if (name === undefined) {
     view.blocked = { failure: 'remote_unclear', reason: 'it has several remotes, none named origin, and its current branch tracks none of them; the developer sets the upstream of that branch' }
     return view
   }
@@ -232,6 +236,12 @@ export function viewUniverse(projectRoot: string, path: string, executor: GitExe
   if (url === null) view.blocked = { failure: 'unreadable', reason: `git could not say where its remote "${name}" points` }
   else view.remote = { name, url }
   return view
+}
+
+function movedOn(record: SyncRecord | undefined, views: readonly UniverseView[], projectRoot: string): boolean {
+  const mine = projectFolders(projectRoot).map(rootKey)
+  const from = (record?.projects ?? []).map(rootKey).filter((p) => mine.includes(p))
+  return views.some((v) => v.remote !== null && v.namedBy.length > 0 && (from.length === 0 || v.namedBy.some((dir) => from.includes(rootKey(dir)))))
 }
 
 export function viewUniverses(context: SyncContext, records: ReadonlyMap<string, SyncRecord>): { multiRepo: boolean; views: UniverseView[]; declared: string[] } {
@@ -242,29 +252,36 @@ export function viewUniverses(context: SyncContext, records: ReadonlyMap<string,
     executor,
     ...(context.home !== undefined && { home: context.home }),
   })
-  const views = found.roots.map((path) => viewUniverse(context.projectRoot, path, executor))
+  const views = found.roots.map((path) => {
+    const view = viewUniverse(context.projectRoot, path, executor)
+    return { ...view, namedBy: found.namedBy.get(view.key) ?? [] }
+  })
   const gone = (record: SyncRecord, now: string): UniverseView['blocked'] => ({ failure: 'remote_missing', reason: `it was approved for sync from ${record.address}, and ${now}` })
   for (const view of views) {
     const record = records.get(view.key)
     if (view.remote === null && view.blocked === null && record !== undefined && record.address !== null) view.blocked = gone(record, 'it has no remote now')
   }
-  if (views.every((v) => v.remote === null && v.blocked === null)) {
-    for (const [key, record] of records) {
-      if (record.address === null || withoutProject(record, context.projectRoot).length === record.projects.length) continue
-      if (views.some((v) => v.key === key)) continue
-      views.push({ path: record.path, key, top: record.path, nested: false, absent: true, branch: null, remote: null, blocked: gone(record, 'this project now reads no universe that has a remote') })
-    }
+  for (const view of views) view.required = view.namedBy.length > 0 || !movedOn(records.get(view.key), views, context.projectRoot)
+  const absent: UniverseView[] = []
+  for (const [key, record] of records) {
+    if (record.address === null || withoutProject(record, context.projectRoot).length === record.projects.length) continue
+    if (views.some((v) => v.key === key)) continue
+    const there = isUniverseDir(record.path)
+    const now = there ? 'no .rsct.json leads to it now' : 'its folder is gone or has no .universe.json now'
+    absent.push({ path: record.path, key, top: record.path, namedBy: [], required: !there || !movedOn(record, views, context.projectRoot), nested: false, absent: true, branch: null, remote: null, blocked: gone(record, now) })
   }
-  return { multiRepo: found.multiRepo, views, declared: found.remotes }
+  return { multiRepo: found.multiRepo, views: [...views, ...absent], declared: found.remotes }
 }
 
 export type ListedPrograms = { ok: true; entries: ProgramEntry[]; hookNames: string[] } | { ok: false; reason: string }
 
 export function listPrograms(view: UniverseView, executor: GitExecutor, use: 'fetch' | 'update'): ListedPrograms {
   if (view.remote === null) return { ok: true, entries: [], hookNames: [] }
+  const local = localPathRemote(view.remote.url, view.top) !== null
   const read = configuredPrograms(view.top, executor, view.key, (section, name) => {
     if (section === 'core') return FETCH_CORE_KEYS.has(name)
     if (section === 'credential') return true
+    if (section === 'uploadpack') return local
     if (section === 'remote') return name !== 'receivepack'
     return use === 'update' && (section === 'filter' || section === 'gpg')
   })
@@ -289,12 +306,12 @@ export function fetchUniverse(view: UniverseView, hookNames: readonly string[], 
   for (;;) {
     const args = [
       '-c', 'core.askPass=', '-c', 'credential.interactive=never',
-      'fetch', '--quiet', '--refmap=', '--no-tags', '--no-recurse-submodules', ...(prune ? ['--prune'] : []),
+      'fetch', '--quiet', '--refmap=', '--no-tags', '--no-recurse-submodules', prune ? '--prune' : '--no-prune',
       '--', remote.name, heads, ...(withHead ? [`+HEAD:${UNIVERSE_DEFAULT_REF}`] : []),
     ]
     const outcome = fetcher(view.top, args, hookNames)
     if (outcome.ok) {
-      if (!withHead) return { failure: null, reason: 'its remote has no default branch yet, so only the other branches were fetched' }
+      if (!withHead) return { failure: null, reason: 'its remote has no default branch (its HEAD names a branch that is not there), so only the other branches were fetched' }
       if (executor(view.top, ['rev-parse', '--verify', '-q', `${UNIVERSE_DEFAULT_REF}^{commit}`]).ok) return { failure: null, reason: null }
       return { failure: 'failed', reason: 'the fetch left no copy of the default branch' }
     }
@@ -307,10 +324,12 @@ export function fetchUniverse(view: UniverseView, hookNames: readonly string[], 
 export function syncUniverse(view: UniverseView, record: SyncRecord | undefined, context: SyncContext): { report: UniverseSyncReport; change: SyncChange | null } {
   const executor = context.executor ?? defaultGitExecutor
   const address = view.remote === null ? (record?.address ?? null) : maskUrl(view.remote.url)
-  const base = { path: view.path, address, last_good: record?.last_good ?? null }
+  const base = { path: view.path, required: view.required, address, last_good: record?.last_good ?? null }
+  const out = view.required ? ' — if the project left it for good, the developer deletes its folder or removes its remote, and confirms that in rsct_universe_sync' : ''
+  const left = view.namedBy.length === 0 && !view.absent ? `; no .rsct.json leads to it now, and it is read for as long as its folder is there${out}` : ''
   const missed = (failure: SyncFailure, reason: string): { report: UniverseSyncReport; change: SyncChange | null } => ({
-    report: { ...base, status: 'not_synced', failure, reason },
-    change: (now) => (now === undefined ? null : { ...now, ...(view.remote !== null && { projects: withProject(now, context.projectRoot) }), last_result: failure }),
+    report: { ...base, status: 'not_synced', failure, reason: reason + left },
+    change: (now) => (now === undefined ? null : { ...now, ...(view.remote !== null && { projects: withProjects(now, view.namedBy) }), last_result: failure }),
   })
   if (view.blocked !== null) return missed(view.blocked.failure, view.blocked.reason)
   if (view.remote === null) return { report: { ...base, status: 'not_needed', failure: null, reason: null }, change: null }
@@ -325,7 +344,7 @@ export function syncUniverse(view: UniverseView, record: SyncRecord | undefined,
   const at = (context.now ?? new Date()).toISOString()
   return {
     report: { ...base, last_good: at, status: 'synced', failure: null, reason: end.reason },
-    change: (now) => (now === undefined ? null : { ...now, projects: withProject(now, context.projectRoot), last_good: at, last_result: 'synced' }),
+    change: (now) => (now === undefined ? null : { ...now, projects: withProjects(now, view.namedBy), last_good: at, last_result: 'synced' }),
   }
 }
 
@@ -337,7 +356,7 @@ export function pushedUniverse(projectRoot: string, config: RsctConfig | null, p
   }
   for (const path of contractUniverses({ projectRoot, config, executor }).roots) {
     const { remote } = viewUniverse(projectRoot, path, executor)
-    if (remote !== null && pushUrls.some((u) => repoIdentity(u) === repoIdentity(remote.url))) return path
+    if (remote !== null && pushUrls.some((u) => repoIdentity(u) === repoIdentity(remote.url.trim()))) return path
   }
   return null
 }
@@ -352,12 +371,16 @@ export function syncReminder(projectRoot: string, config: RsctConfig | null, pat
 
 export function syncLine(report: UniverseSyncReport): string {
   const where = report.last_good === null ? 'it was never synced from this project' : `last good sync ${report.last_good}`
-  return `⚠ Universe ${shortPath(report.path)} was NOT synced: ${report.reason}; ${where}. The contracts read are the ones already on this machine.`
+  return `⚠ Universe ${shortPath(report.path)} was NOT synced: ${report.reason}; ${where}. The contract gate reads only what is already on this machine.${report.required ? '' : ' Push and merge do not wait for it.'}`
+}
+
+export function syncNote(report: UniverseSyncReport): string | null {
+  return report.status === 'synced' && report.reason !== null ? `⚠ Universe ${shortPath(report.path)}: ${report.reason}.` : null
 }
 
 const WAY_OUT: Record<SyncFailure, string> = {
-  programs_new: 'Call rsct_universe_sync: it shows the developer what is new or changed and asks for approval.',
-  remote_missing: 'Call rsct_universe_sync: it asks the developer to confirm that.',
+  programs_new: 'Call rsct_universe_sync with dev_approval: it shows the developer what is new or changed and asks for approval.',
+  remote_missing: 'Call rsct_universe_sync with dev_approval: it asks the developer to confirm that.',
   remote_unclear: 'The developer fixes that in the universe folder.',
   unreadable: 'The developer runs git fetch in the universe folder to see what is wrong.',
   offline: 'Try again when its remote answers.',
@@ -388,14 +411,13 @@ export function syncForGate(context: SyncContext, doing: string): GateSync {
     if (change !== null) changes.set(view.key, change)
   }
   saveSync(context, changes)
-  const missed = reports.filter((r) => r.status === 'not_synced')
-  const failed = missed.map(syncLine)
+  const missed = reports.filter((r) => r.status === 'not_synced' && r.required)
   return {
     reports,
-    lines: failed,
+    lines: reports.flatMap((r) => (r.status === 'not_synced' ? [syncLine(r)] : (syncNote(r) ?? []))),
     refusal:
       missed.length === 0
         ? null
-        : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${failed.join(' ')} ${syncWayOut(missed)} Without that, the developer does this by hand in their own terminal.`,
+        : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${missed.map(syncLine).join(' ')} ${syncWayOut(missed)} Without that, the developer does this by hand in their own terminal.`,
   }
 }

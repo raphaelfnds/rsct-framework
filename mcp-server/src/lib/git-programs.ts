@@ -9,6 +9,7 @@ import type { GitExecutor } from './git.js'
 import { helperUrl } from './git-url.js'
 import type { RsctAuditConfig } from './project-root.js'
 import { holdsGitRepository } from './protected-paths.js'
+import { maskUrl } from './push-target.js'
 import { canonicalPath } from './repo-anchor.js'
 
 const GIT_PROGRAMS_BASELINE_EVENT = 'git_programs.baseline'
@@ -143,7 +144,7 @@ export function configuredPrograms(cwd: string, executor: GitExecutor, scopeKey:
   const entries = all
     .filter((e) => {
       const { section, name } = splitKey(e.key)
-      return runs(section, name) && isProgramKey(e.key, e.value, 'repository')
+      return runs(section, name) && (isProgramKey(e.key, e.value, 'repository') || (section === 'uploadpack' && name === 'packobjectshook'))
     })
     .map((e) => configEntry(e, 'repository', scopeKey))
   return { ok: true, entries, hookNames: [...new Set(hookNames)] }
@@ -151,7 +152,8 @@ export function configuredPrograms(cwd: string, executor: GitExecutor, scopeKey:
 
 export function addressEntry(remote: string, url: string, scopeKey: string): ProgramEntry {
   const via = helperUrl(url) ? ', run by a transport helper' : ''
-  return { scopeKey, identity: digest('universe-address', maskCredentials(url)), label: `address ${specLabel(`"${shown(url)}"`)} (remote ${specLabel(`"${remote}"`)}${via})` }
+  const address = maskUrl(url)
+  return { scopeKey, identity: digest('universe-address', address), label: `address ${specLabel(`"${address}"`)} (remote ${specLabel(`"${remote}"`)}${via})` }
 }
 
 function hookEntries(hooksDir: string, scope: ProgramScope, scopeKey: string): ProgramEntry[] | null {

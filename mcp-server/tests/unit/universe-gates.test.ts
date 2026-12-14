@@ -129,6 +129,26 @@ describe('rsct_request_push and rsct_request_merge', () => {
     expect(lab.shown[0]).toContain('The contract gate is inactive')
   })
 
+  it('do not wait for a universe the project left, and their dialogs say it was not synced', async () => {
+    put(lab.project, 'first.md', 'x\n')
+    expect((await commit()).status).toBe('committed')
+    const next = join(lab.base, 'next')
+    git(lab.base, 'clone', '-q', lab.remote, next)
+    projectConfig(lab, { universe: { local: next } })
+    expect((await commit()).status).toBe('committed')
+    await sync(lab, true)
+    const left: UniverseFetcher = (top) => ({ ok: top.endsWith('next'), timedOut: false, stderr: 'fatal: gone' })
+    const line = 'Push and merge do not wait for it.'
+    lab.shown.length = 0
+    expect((await push(left)).status).toBe('pushed')
+    expect(lab.shown[0]).toContain(line)
+    git(lab.project, 'branch', '-q', '-f', 'main', 'feat/x')
+    work('other.md')
+    git(lab.project, 'checkout', '-q', 'main')
+    expect((await merge(left)).status).toBe('merged')
+    expect(lab.shown[1]).toContain(line)
+  })
+
   it('do not wait in a project whose contract gate is off', async () => {
     projectConfig(lab, { topology: { mode: 'mono' } })
     work('other.md')
@@ -179,6 +199,8 @@ describe('rsct_request_push never sends the universe', () => {
     git(lab.project, 'remote', 'set-url', 'origin', lab.remote)
     work('other.md')
     refused(await push())
+    for (const folder of [lab.project, lab.universe]) git(folder, 'remote', 'set-url', 'origin', `${lab.remote} `)
+    refused(await push())
     expect(lab.shown).toEqual([])
   })
 
@@ -188,7 +210,7 @@ describe('rsct_request_push never sends the universe', () => {
     work('other.md')
     const waiting = await push()
     expect(waiting.reject_kind).toBe('universe_not_synced')
-    expect(waiting.reason).toContain('now reads no universe that has a remote')
+    expect(waiting.reason).toContain('no .rsct.json leads to it now')
     await sync(lab, true)
     expect((await push()).status).toBe('pushed')
   })

@@ -46,6 +46,9 @@ fetches it for you, so a contract a teammate sent is seen without anyone running
 - **Before every commit, push and merge** in a multi-repo project the fetch runs again, silently. If it
   fails, a commit goes on and its dialog says when the last good sync was; **a push and a
   merge are refused** until the universe is synced.
+- **If the project moves to another universe** that has a remote, push and merge stop waiting for the old one
+  once the new `.rsct.json` is committed. A universe recorded by a commit you approved is still read while its
+  folder is there; after you delete the folder, `rsct_universe_sync` asks you to confirm it once.
 - **Your local copy moves forward** (fast-forward only) when you have nothing uncommitted or unsent
   there and the new version drops or changes no contract. Otherwise the agent tells you why, and you
   update it by hand (`git pull --ff-only` in the universe folder).

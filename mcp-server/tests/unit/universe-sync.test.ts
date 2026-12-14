@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { appendAuditEntry } from '../../src/lib/audit-log.js'
 import { UNIVERSE_DEFAULT_REF, gatherContractFacts } from '../../src/lib/contract-facts.js'
 import { defaultGitExecutor } from '../../src/lib/git.js'
 import { listPrograms, quietGitEnv, readSyncRecords, runQuietGit, saveSync, syncForGate, viewUniverse, type FetchOutcome, type GateSync, type UniverseFetcher } from '../../src/lib/universe-sync.js'
@@ -84,6 +85,24 @@ describe('the approval comes before the first fetch', () => {
     git(lab.universe, 'remote', 'set-url', 'origin', join(lab.base, 'never-reached.git'))
     const other = await sync(lab, true)
     expect({ status: other.status, last: other.universes[0]!.last_good }).toEqual({ status: 'not_synced', last: null })
+  })
+
+  it('the host git connects to is what is approved and shown, whatever comes after a "?" or a "#"', async () => {
+    await sync(lab, true)
+    const { fetcher } = answers({ ok: true })
+    git(lab.universe, 'remote', 'set-url', 'origin', 'https://dev@127.0.0.1:1/acme/universe.git')
+    expect((await sync(lab, true, { fetcher })).status).toBe('synced')
+    for (const mark of ['?', '#']) {
+      git(lab.universe, 'remote', 'set-url', 'origin', `https://127.0.0.1:2${mark}x@127.0.0.1:1/acme/universe.git`)
+      expect(gate(fetcher).reports.map((r) => r.failure)).toEqual(['programs_new'])
+      expect((await sync(lab)).reason).toContain(`NEW OR CHANGED: address "https://127.0.0.1:2${mark}x@127.0.0.1:1/acme/universe.git"`)
+    }
+  })
+
+  it('a space at the end of the address is part of it', async () => {
+    await sync(lab, true)
+    git(lab.universe, 'remote', 'set-url', 'origin', `${lab.remote} `)
+    expect(gate(answers({ ok: true }).fetcher).reports.map((r) => r.failure)).toEqual(['programs_new'])
   })
 
   it('warns when .rsct.json names another address, and does not for the same one in another form', async () => {
@@ -216,6 +235,59 @@ describe('projects that share one audit log', () => {
     expect(gate().reports.map((r) => r.failure)).toEqual(['remote_missing'])
   })
 
+  it('whoever asked, what waits is every folder whose .rsct.json leads to the universe', async () => {
+    const app = (name: string): string => {
+      put(lab.project, `apps/${name}/.rsct.json`, JSON.stringify({ rsct_version: '1.0.0', app: { name, org: 'zeta' } }))
+      return join(lab.project, 'apps', name)
+    }
+    const a = app('a')
+    const b = app('b')
+    commitAll(lab.project, 'two applications')
+    rmSync(join(lab.project, '.rsct.json'))
+    expect((await syncAt(a)).status).toBe('synced')
+    expect([...readSyncRecords(lab.project).values()][0]!.projects).toEqual([realpathSync.native(lab.project)])
+    rmSync(join(lab.universe, '.universe.json'))
+    for (const folder of [a, b, lab.project]) expect(gate(undefined, folder).reports.map((r) => r.failure)).toEqual(['remote_missing'])
+  })
+
+  it('a second universe that is gone is waited for, and one the project left is said until the developer confirms it', async () => {
+    const other = join(lab.base, 'other')
+    git(lab.base, 'clone', '-q', lab.remote, other)
+    const configure = (local: string): string => JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'zeta' }, topology: { mode: 'multi-repo' }, universe: { local } })
+    put(lab.project, 'apps/a/.rsct.json', configure(other))
+    commitAll(lab.project, 'an application with its own universe')
+    const a = join(lab.project, 'apps', 'a')
+    expect((await syncAt(a)).universes.map((u) => u.status)).toEqual(['synced', 'synced'])
+    put(lab.project, 'apps/a/.rsct.json', configure(lab.universe))
+    commitAll(lab.project, 'one universe for all')
+    const left = gate(undefined, a)
+    expect(left.refusal).toBeNull()
+    expect(left.reports.map((r) => [r.failure, r.required])).toEqual([[null, true], ['remote_missing', false]])
+    expect(left.lines).toEqual([expect.stringContaining('no .rsct.json leads to it now')])
+    const asked = await universeSyncHandler({ project_root: a }, { now: NOW, promptFn: answering(lab) })
+    expect(asked.status).toBe('synced')
+    expect(asked.hints.join('\n')).toContain('Call rsct_universe_sync with dev_approval: it asks the developer to confirm that.')
+    expect((await syncAt(a)).universes.map((u) => u.status)).toEqual(['synced', 'not_needed'])
+    expect(gate(undefined, a)).toMatchObject({ lines: [], reports: [{ status: 'synced' }] })
+    put(lab.project, 'apps/a/.rsct.json', configure(other))
+    expect(gate(undefined, a).reports.map((r) => r.status)).toEqual(['synced', 'synced'])
+    put(lab.project, 'apps/a/.rsct.json', configure(join(lab.base, 'nowhere')))
+    commitAll(lab.project, 'leads nowhere, and the top still reads its own')
+    expect(gate(undefined, a).reports.map((r) => [r.failure, r.required])).toEqual([[null, true], ['remote_missing', true]])
+    put(lab.project, 'apps/a/.rsct.json', configure(lab.universe))
+    commitAll(lab.project, 'one universe for all again')
+    const shared = [...readSyncRecords(lab.project).values()].find((r) => r.path.endsWith('universe'))!
+    expect([...shared.projects].sort()).toEqual([lab.project, a].map((p) => realpathSync.native(p)))
+    rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    const refused = gate(undefined, a)
+    expect(refused.reports.map((r) => r.failure)).toEqual([null, 'remote_missing'])
+    expect(refused.refusal).toContain('its folder is gone')
+    expect(refused.refusal).not.toContain('for as long as its folder is there')
+    expect(gate().refusal).toBeNull()
+    expect((await syncAt(a)).status).toBe('synced')
+    expect(gate(undefined, a).refusal).toBeNull()
+  })
+
   it('a worktree whose only fetch failed waits too, when the universe is gone', async () => {
     await sync(lab, true)
     const worktree = join(lab.project, 'trees', 'x')
@@ -274,6 +346,14 @@ describe('what the fetch runs', () => {
     expect(ran(lab)).toEqual(['uploadpack'])
   })
 
+  it('the program a remote in a local folder runs to pack is listed, and only for such a remote', () => {
+    git(lab.universe, 'config', 'uploadpack.packObjectsHook', 'planted')
+    const labels = (): string => JSON.stringify(listPrograms(viewUniverse(lab.project, lab.universe, defaultGitExecutor), defaultGitExecutor, 'fetch')).toLowerCase()
+    expect(labels()).toContain('uploadpack.packobjectshook')
+    git(lab.universe, 'remote', 'set-url', 'origin', 'https://example.invalid/acme/universe.git')
+    expect(labels()).not.toContain('uploadpack.packobjectshook')
+  })
+
   it('a filter is listed for the update and not asked of the gates, which only fetch', async () => {
     await sync(lab, true)
     git(lab.universe, 'config', 'filter.f.smudge', 'cat')
@@ -310,7 +390,7 @@ describe('what the fetch runs', () => {
     expect(calls).toEqual([
       [
         '-c', 'core.askPass=', '-c', 'credential.interactive=never',
-        'fetch', '--quiet', '--refmap=', '--no-tags', '--no-recurse-submodules',
+        'fetch', '--quiet', '--refmap=', '--no-tags', '--no-recurse-submodules', '--no-prune',
         '--', 'origin', '+refs/heads/*:refs/remotes/origin/*', '+HEAD:refs/rsct/default',
       ],
     ])
@@ -397,7 +477,6 @@ describe('what the gate reads after the fetch', () => {
     mateSends(lab, [ORDERS])
     await sync(lab, true)
     const facts = () => gatherContractFacts({ projectRoot: lab.project, config: null, readPaths: () => [], executor: defaultGitExecutor })!
-    const { appendAuditEntry } = await import('../../src/lib/audit-log.js')
     appendAuditEntry(lab.project, facts().baseline)
     git(lab.remote, 'update-ref', 'refs/heads/main', first)
     gate()
@@ -440,6 +519,7 @@ describe('when the fetch cannot be trusted or fails', () => {
   })
 
   it('a deleted branch whose name became a folder: tries again and removes the stale ref only then', () => {
+    git(lab.universe, 'config', 'fetch.prune', 'true')
     git(lab.mate, 'push', '-q', 'origin', 'HEAD:feat', 'HEAD:kept')
     gate()
     git(lab.mate, 'push', '-q', 'origin', ':kept')
@@ -451,17 +531,19 @@ describe('when the fetch cannot be trusted or fails', () => {
     expect(git(lab.universe, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/feat/x')).not.toBe('')
   })
 
-  it('a remote with no default branch yet is fetched without it, and the tool says so', async () => {
+  it('a remote with no default branch is fetched without it, and the gates and the tool say so', async () => {
     const { fetcher, calls } = answers({ stderr: "fatal: couldn't find remote ref HEAD" }, { ok: true })
-    expect(gate(fetcher).refusal).toBeNull()
+    const out = gate(fetcher)
+    expect(out.refusal).toBeNull()
+    expect(out.lines).toEqual([expect.stringContaining('its remote has no default branch')])
     expect(calls.map((c) => c.some((a) => a.startsWith('+HEAD:')))).toEqual([true, false])
     const bare = join(lab.base, 'empty.git')
     mkdirSync(bare)
     git(bare, 'init', '-q', '--bare')
     git(lab.universe, 'remote', 'set-url', 'origin', bare)
-    const out = await sync(lab, true)
-    expect(out.status).toBe('synced')
-    expect(out.hints.join('\n')).toContain('no default branch yet')
+    const asked = await sync(lab, true)
+    expect(asked.status).toBe('synced')
+    expect(asked.hints.join('\n')).toContain('its remote has no default branch')
   })
 
   it('a removed remote is not "no remote to fetch": it waits until the developer approves it', async () => {
@@ -493,6 +575,132 @@ describe('when the fetch cannot be trusted or fails', () => {
 })
 
 describe('what does not wait', () => {
+  it('a universe no .rsct.json leads to any more: it is read while it can be, and the failure is said', async () => {
+    const read = () => gatherContractFacts({ projectRoot: lab.project, config: null, readPaths: () => [], executor: defaultGitExecutor })!.baseline
+    const next = join(lab.base, 'next')
+    const nextRemote = join(lab.base, 'next.git')
+    git(lab.base, 'clone', '-q', '--bare', lab.remote, nextRemote)
+    git(lab.base, 'clone', '-q', nextRemote, next)
+    await sync(lab, true)
+    appendAuditEntry(lab.project, read())
+    projectConfig(lab, { universe: { local: next } })
+    rmSync(lab.remote, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    expect((await sync(lab, true)).status).toBe('not_synced')
+    expect(gate().refusal).toContain('NOT synced')
+    commitAll(lab.project, 'another universe')
+    appendAuditEntry(lab.project, read())
+    const out = gate()
+    expect(out.refusal).toBeNull()
+    expect(out.reports.map((r) => [r.status, r.required])).toEqual([['synced', true], ['not_synced', false]])
+    expect(out.lines[0]).not.toContain('deletes its folder')
+    expect(out.lines).toEqual([expect.stringMatching(/no \.rsct\.json leads to it now, and it is read for as long as its folder is there.*Push and merge do not wait for it\.$/)])
+    const tool = await sync(lab)
+    expect({ status: tool.status, reason: tool.reason }).toEqual({ status: 'synced', reason: null })
+    expect(tool.hints.join('\n')).toContain('Push and merge do not wait for it.')
+    rmSync(lab.universe, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    expect(gate().reports.map((r) => [r.failure, r.required])).toEqual([[null, true], ['remote_missing', true]])
+    expect((await sync(lab, true)).status).toBe('synced')
+    expect(gate()).toMatchObject({ refusal: null, lines: [] })
+  })
+
+  it('a universe the project left with none fetched in its place is still waited for', async () => {
+    const read = () => gatherContractFacts({ projectRoot: lab.project, config: null, readPaths: () => [], executor: defaultGitExecutor })!.baseline
+    await sync(lab, true)
+    appendAuditEntry(lab.project, read())
+    const planted = join(lab.base, 'planted')
+    projectConfig(lab, { universe: { local: planted } })
+    commitAll(lab.project, 'leads nowhere')
+    const offline = answers({ stderr: 'fatal: Could not resolve host: x' }).fetcher
+    for (const _ of ['no folder', 'a folder with no remote']) {
+      const out = gate(offline)
+      expect(out.reports.at(-1)).toMatchObject({ failure: 'offline', required: true })
+      expect(out.refusal).toContain('no .rsct.json leads to it now')
+      expect(out.refusal).toContain('deletes its folder or removes its remote, and confirms that in rsct_universe_sync')
+      expect(out.refusal).not.toContain('do not wait for it')
+      const tool = await sync(lab, false, { fetcher: offline })
+      expect(tool.status).toBe('not_synced')
+      expect(tool.hints.join('\n')).toContain('Could not resolve host')
+      put(planted, '.universe.json', '{"name":"acme"}')
+    }
+    expect(gate().refusal).toBeNull()
+    git(lab.universe, 'remote', 'remove', 'origin')
+    expect((await sync(lab, true)).status).toBe('not_needed')
+    expect(gate(offline).refusal).toBeNull()
+  })
+
+  it('a universe left before the first approval: waited for only with none in its place', () => {
+    appendAuditEntry(lab.project, gatherContractFacts({ projectRoot: lab.project, config: null, readPaths: () => [], executor: defaultGitExecutor })!.baseline)
+    const next = join(lab.base, 'next')
+    projectConfig(lab, { universe: { local: next } })
+    commitAll(lab.project, 'another universe')
+    const reports = () => gate().reports.map((r) => [r.failure, r.required])
+    expect(reports()).toEqual([['programs_new', true]])
+    git(lab.base, 'clone', '-q', lab.remote, next)
+    expect(reports()).toEqual([['programs_new', true], ['programs_new', false]])
+  })
+
+  it('in the folder of a universe the project left, no program runs before it is approved', async () => {
+    const read = () => gatherContractFacts({ projectRoot: lab.project, config: null, readPaths: () => [], executor: defaultGitExecutor })!.baseline
+    const next = join(lab.base, 'next')
+    git(lab.base, 'clone', '-q', lab.remote, next)
+    await sync(lab, true)
+    appendAuditEntry(lab.project, read())
+    projectConfig(lab, { universe: { local: next } })
+    commitAll(lab.project, 'another universe')
+    expect((await sync(lab, true)).status).toBe('synced')
+    for (const use of ['clean', 'smudge']) git(lab.universe, 'config', `filter.f.${use}`, marker(lab, use, 'exec cat'))
+    put(lab.universe, '.git/info/attributes', '* filter=f\n')
+    put(lab.mate, 'new.md', 'sent\n')
+    mateSends(lab, [ORDERS])
+    const out = await sync(lab)
+    expect(out.status).toBe('synced')
+    expect(out.universes[1]).toMatchObject({ status: 'synced', required: false, update: null, local_changes: null })
+    expect(out.hints.join('\n')).toContain('a program git would run there is new or changed since the last approval')
+    put(lab.universe, 'applications/api/README.md', 'changed\n')
+    git(lab.universe, 'remote', 'set-url', 'origin', join(lab.base, 'other-address.git'))
+    const moved = await sync(lab)
+    expect(moved.universes[1]).toMatchObject({ failure: 'programs_new', update: null, local_changes: null })
+    expect(moved.hints.join('\n')).not.toContain('a program git would run there is new')
+    expect(ran(lab)).toEqual([])
+    lab.shown.length = 0
+    await sync(lab, true)
+    expect(lab.shown[0]).toContain('filter.f.clean')
+    expect(ran(lab)).toContain('clean')
+  })
+
+  it('an application that left a universe does not wait for it because another one still reads it', async () => {
+    const app = (name: string, local: string): string => {
+      put(lab.project, `apps/${name}/.rsct.json`, JSON.stringify({ rsct_version: '1.0.0', app: { name, org: 'zeta' }, topology: { mode: 'multi-repo' }, universe: { local } }))
+      return join(lab.project, 'apps', name)
+    }
+    rmSync(join(lab.project, '.rsct.json'))
+    const a = app('a', lab.universe)
+    const c = app('c', lab.universe)
+    commitAll(lab.project, 'two applications')
+    appendAuditEntry(a, gatherContractFacts({ projectRoot: a, config: null, readPaths: () => [], executor: defaultGitExecutor })!.baseline)
+    await universeSyncHandler({ project_root: c, dev_approval: approval('universe_sync') }, { now: NOW, promptFn: answering(lab) })
+    const next = join(lab.base, 'next')
+    git(lab.base, 'clone', '-q', lab.remote, next)
+    app('a', next)
+    commitAll(lab.project, 'the first one moved')
+    expect(gate(undefined, a).reports.map((r) => r.required)).toEqual([true, false])
+  })
+
+  it('a project that left a universe is not registered as reading it again', async () => {
+    const read = () => gatherContractFacts({ projectRoot: lab.project, config: null, readPaths: () => [], executor: defaultGitExecutor })!.baseline
+    await sync(lab, true)
+    appendAuditEntry(lab.project, read())
+    put(lab.project, 'uni/.universe.json', '{"name":"acme"}')
+    projectConfig(lab, { universe: { local: 'uni' } })
+    put(lab.project, 'apps/a/.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'zeta' }, topology: { mode: 'multi-repo' }, universe: { local: '../../uni' } }))
+    commitAll(lab.project, 'the universe moved into the project')
+    const a = join(lab.project, 'apps', 'a')
+    expect(gate(undefined, a).reports.map((r) => r.failure)).toEqual([null, 'remote_missing'])
+    await universeSyncHandler({ project_root: a, dev_approval: approval('universe_sync') }, { now: NOW, promptFn: answering(lab) })
+    expect(gate().refusal).toBeNull()
+    expect(gate(undefined, a).refusal).toBeNull()
+  })
+
   it('a universe that never had a remote, a folder with no git and a universe inside the project repository', () => {
     git(lab.universe, 'remote', 'remove', 'origin')
     expect(gate()).toMatchObject({ refusal: null, reports: [{ status: 'not_needed' }] })
@@ -521,7 +729,11 @@ describe('several remotes', () => {
     git(lab.universe, 'config', '--unset', 'branch.main.remote')
     expect(name()).toBe('origin')
     git(lab.universe, 'remote', 'rename', 'origin', 'main-one')
-    expect(viewUniverse(lab.project, lab.universe, defaultGitExecutor).blocked?.failure).toBe('remote_unclear')
+    const blocked = () => viewUniverse(lab.project, lab.universe, defaultGitExecutor).blocked
+    expect(blocked()).toEqual({ failure: 'remote_unclear', reason: expect.stringContaining('it has several remotes') })
+    git(lab.universe, 'remote', 'remove', 'fork')
+    git(lab.universe, 'remote', 'rename', 'main-one', 'acme/main')
+    expect(blocked()).toEqual({ failure: 'remote_unclear', reason: expect.stringContaining('the developer renames it') })
   })
 })
 

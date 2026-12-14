@@ -4289,7 +4289,7 @@ read no contract at all. MEASURED (2026-12-14, git 2.34.1 and 2.56.1 on Linux, t
 
 - `git fetch` runs the `reference-transaction` and `pre-auto-gc` hooks, the file monitor, `uploadpack`,
   `core.sshCommand`, a remote helper (`ext::`, `remote.<name>.vcs`), `core.gitProxy`, a credential helper
-  and the askpass program. 2.56.1 also runs `hook.<name>.command`, which `core.hooksPath` does not switch
+  and the askpass program; with a remote in a local folder, also `uploadpack.packObjectsHook`. 2.56.1 also runs `hook.<name>.command`, which `core.hooksPath` does not switch
   off and `hook.<name>.enabled=false` does.
 - `git merge --ff-only` also runs `filter.<name>.clean` and `.smudge`, `post-merge` and
   `post-index-change`; `git status` runs the clean filter.
@@ -4302,13 +4302,14 @@ read no contract at all. MEASURED (2026-12-14, git 2.34.1 and 2.56.1 on Linux, t
 - A refspec given on the command line does not switch off `remote.<name>.fetch`: with
   `+refs/heads/x:refs/heads/x` there, the fetch moved a local branch that held an unsent commit.
   `--refmap=` switches it off.
+- In `https://a?x@b/c` the host is `a`: what comes after the `?` is not part of it.
 - `GIT_TERMINAL_PROMPT=0` binds git only; ssh opens `/dev/tty`. A child with a session of its own has none.
 - `git status` and `git diff` enter a checked out submodule and run the filters of *its* configuration,
   unless they are told `--ignore-submodules=dirty`.
 
 **Decision**:
 1. `rsct_universe_sync` fetches each linked universe that has a remote. One forced OS dialog lists the
-   address (credentials masked) and every configured program git runs to fetch and update it; the approved
+   address (credentials masked, the host as git reads it) and every configured program git runs to fetch and update it; the approved
    list is kept in the audit log (`universe.sync`). While it stays the same there is no dialog. A new or
    changed entry stops the fetch (`programs_new`), and the list is read again after the dialog
    (`programs_moved`). `universe.remote` in `.rsct.json` is only compared in the dialog: an agent can edit
@@ -4317,24 +4318,32 @@ read no contract at all. MEASURED (2026-12-14, git 2.34.1 and 2.56.1 on Linux, t
    only one) and its default branch into `refs/rsct/default`, and writes no other ref. The hooks folder
    points at a file (the node program), where no hook can be; each configured hook is disabled by name; no
    cleanup or tags; submodules are not entered; git runs with no terminal; 20 s. `--prune` only on a
-   second try, after a ref that could not be written.
+   second try, after a ref that could not be written. A remote whose HEAD names no branch is fetched without
+   its default branch, and the dialogs say so.
 3. In a multi-repo project commit, push and merge fetch every time, with no time window. A commit goes on
    after a failure, and the dialog, the hints and the audit log say why and when the last good sync was.
    Push and merge refuse before the dialog (`universe_not_synced`), with no override: the way out is the
-   developer's own terminal.
+   developer's own terminal. A universe no `.rsct.json` leads to any more, which the gate reads because an
+   earlier commit recorded it, is fetched too. When the folder whose `.rsct.json` led to it
+   now leads to another universe that has a remote, the project moved, and the failure of the old one is only
+   said: its remote may never answer again. With none in its place it is waited for as before, so pointing
+   the file at nothing does not end the wait; the message says how the developer ends it. For a universe
+   that was not approved or synced while this folder led to it, the log does not name this folder, and any
+   other universe with a remote counts as its place.
 4. The gate reads `refs/rsct/default` as a fourth source. Push and merge list in their dialog the contract
    surfaces their commits touch, and say when the gate is inactive, as the commit does; they add no refusal
    for it, because the commit already asked.
 5. The local copy moves only in the tool, by fast-forward, with no local change, no commit of its own, no
-   file hidden from `git status`, outside the project's folder, with `.universe.json` still there, every
+   file hidden from `git status`, outside the project's folder (and the main worktree's, for a linked one), with `.universe.json` still there, every
    contract kept as it is and no submodule moved. Otherwise it stays and the answer says why.
 6. What was never sent (files, commits, diff) is shown, with the recommendation that the developer sends
    it. `rsct_request_push` refuses the universe (`universe_push`): by its marker in the folder, at HEAD or in
    the commit sent, and by its address.
-7. A universe that was fetched before and now has no remote, or is gone, is `remote_missing`, not "nothing to
-   fetch": the developer confirms it in the same dialog. The log is one per repository, so the record says
-   which projects read each universe: the approval serves all of them, and a linked worktree or another
-   application that never read it does not wait for it.
+7. A universe that was fetched before and now has no remote, or whose folder is gone, is `remote_missing`, not
+   "nothing to fetch": the developer confirms it in the same dialog. So is one whose folder is there and that the
+   project no longer reads; push and merge wait for that answer unless the project moved, as in 3. The log is one per repository, so the record says which
+   folders hold a `.rsct.json` that leads to each universe: the approval serves all of them, and a linked
+   worktree or another application that never read it does not wait for it.
 8. Governance documents are read from the local copy, as before.
 
 **Direction**: stricter. No refusal becomes a pass. Newly refused: a push or a merge in a multi-repo
@@ -4357,7 +4366,13 @@ an askpass program (the sign-in of an editor) is `denied`: it needs a credential
 clone, reading a contract fetches the missing object, with no list, as it did before. Local changes inside
 a submodule of the universe are not shown. A universe kept on another branch of the project's own repository
 is not fetched on its own. A linked worktree that finds no universe does not wait for one: its dialogs say
-the contract gate is inactive. A remote removed before the first approval counts as none.
+the contract gate is inactive. A remote removed before the first approval counts as none. The `.rsct.json`
+files read are those from the folder the tool is called on up to the top of its repository, as the contract
+gate does: in a repository with no `.rsct.json` at its top, a push asked from the top waits for no
+application's universe. A project folder copied elsewhere, whose `.rsct.json` finds no universe there, counts
+as one that never read it. What is approved is the address and the programs of the configuration, not the way
+there: a proxy, the certificate check, the configuration of ssh itself and the environment RSCT was started
+with (`GIT_SSH_COMMAND`) are not listed.
 
 **Consequences**: `src/lib/universe-sync.ts`, `universe-copy.ts`, `src/tools/universe-sync.ts`;
 `tests/unit/universe-*.test.ts` run real fetches between throwaway repositories. Each multi-repo project

@@ -745,7 +745,7 @@ and moves the local copy forward when that is safe (since 2.30.0, ADR-055). Call
 after `rsct_load_context`, which reminds you while the universe has a remote.
 
 - Input: `project_root?`, `dev_approval?` (only when `status` is `approval_needed`; `action_scope` starts with `universe_sync:`)
-- Output: `status: 'synced' | 'not_synced' | 'not_needed' | 'no_universe' | 'approval_needed' | 'rejected'`, `reject_kind?` (incl. `'programs_moved' | 'programs_unreadable'`), `reason`, `universes[]` (`{ path, status, failure, reason, address, last_good, update, local_changes }`), `fabrication_signals`, `audit_path`, `audit_error`, `hints`
+- Output: `status: 'synced' | 'not_synced' | 'not_needed' | 'no_universe' | 'approval_needed' | 'rejected'`, `reject_kind?` (incl. `'programs_moved' | 'programs_unreadable'`), `reason`, `universes[]` (`{ path, required, status, failure, reason, address, last_good, update, local_changes }`), `fabrication_signals`, `audit_path`, `audit_error`, `hints`
 
 **One dialog, then none while nothing changes.** The address of the universe and every configured
 program git runs to fetch and update it (ssh command, proxy, credential helper, remote helper,
@@ -759,8 +759,11 @@ else `origin`, else the only one — and the remote's default branch into `refs/
 universe's own hooks and git's automatic cleanup are off, submodules are not entered, and no local
 branch is written; git runs with no terminal, so a password or a passphrase has to come from a
 credential helper or the ssh agent; the limit is 20 s. `failure` says what went wrong: `programs_new`, `remote_missing` (a
-universe that was fetched before and now has no remote), `remote_unclear`, `unreadable`, `offline`,
-`denied`, `timeout` or `failed`.
+universe that was fetched before and now has no remote, or is gone), `remote_unclear`, `unreadable`, `offline`,
+`denied`, `timeout` or `failed`. `required: false` marks a universe the project moved away from: no
+`.rsct.json` leads to it, and the one that did leads to another universe that has a remote. Its failure is
+said, and push and merge do not wait for it. It is still read while its folder is there when an approved
+commit recorded it; after the folder is deleted, the tool asks the developer to confirm it once.
 
 **When the local copy moves.** Only by fast-forward, and only when the copy has no local changes and
 no commits of its own, is not inside the project's folder, and the new version keeps every contract
