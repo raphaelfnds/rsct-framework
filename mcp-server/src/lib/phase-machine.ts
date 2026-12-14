@@ -1,5 +1,6 @@
 import { type RsctConfig } from './project-root.js'
 import { type FindingsGateRejectKind } from './findings.js'
+import { type RoadmapAnchorRejectKind } from './roadmap-anchor.js'
 import {
   readPhaseState,
   refuseUnreadableState,
@@ -309,6 +310,7 @@ export type CompletePhaseRejectKind =
   | 'run_alone_rejected'
   | 'run_alone_state_write_failed'
   | 'run_alone_pending'
+  | RoadmapAnchorRejectKind
   | FindingsGateRejectKind
 
 export interface CompletePhaseResult {

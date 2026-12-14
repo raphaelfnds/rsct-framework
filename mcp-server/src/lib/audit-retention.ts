@@ -57,6 +57,7 @@ export const PINNED_EVENTS: ReadonlySet<string> = new Set([
   'approval.consumed',
   'plan_authorize.authorized',
   'plan_revoke.revoked',
+  'roadmap.outside',
   'tutor.step',
   'free_commit.committed',
   'free_commit.locked',

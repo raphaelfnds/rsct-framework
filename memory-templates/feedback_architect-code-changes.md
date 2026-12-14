@@ -5,9 +5,10 @@ type: feedback
 
 When `rsct-mcp` is installed: §0 of CLAUDE.md mandates calling
 `mcp__rsct__rsct_classify_task` and `mcp__rsct__rsct_phase_spec_start`
-BEFORE presenting the §B plan described here, and
-`mcp__rsct__rsct_phase_spec_complete({ dev_approval })` when the dev
-gives the OK on a chosen option. The §B prose below is what the
+BEFORE presenting the §B plan described here. When the dev gives the OK on a
+chosen option, write the approved plan to `plan_<slug>.md`, with its one
+`## Roadmap item` line, and then call
+`mcp__rsct__rsct_phase_spec_complete({ spec_ref, dev_approval })`. The §B prose below is what the
 spec phase wraps. See feedback_session-bootstrap.md for the full
 bootstrap chain.
 
@@ -22,8 +23,11 @@ Plan must include integrated checks: reversibility (§F — persistent state and
 permissions) and testing (§G — tests in or out of this plan?).
 **Always read `documentation/decisions.md` before formulating options** —
 firm premises (#N) constrain what is allowed; existing ADRs (ADR-NNN) record
-discarded alternatives that should not be silently re-proposed; the "Out of
-scope" section flags areas where proposals must be questioned.
+discarded alternatives that should not be silently re-proposed.
+**Also read `documentation/roadmap.md` and `documentation/requirements.md`**:
+the vision, the open items (RM), the requirements (RF, RNF) and the "Out of
+scope" list, which flags areas where proposals must be questioned (decisions.md
+may still hold an older one).
 Exceptions: trivial isolated edits in documentation or typo fixes; active bug
 inspection (§A) where mutations still require plan + OK. When in doubt: require
 a plan.

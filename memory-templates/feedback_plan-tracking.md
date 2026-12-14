@@ -1,19 +1,23 @@
 <!-- RSCT-GENERATED v=1.0.0 created=[CREATED_AT] sha256-body=[SHA_PLACEHOLDER] -->
 name: Plan tracking — branch-local files
-description: After every approved plan, write plan_<slug>.md + progress_<slug>.md at project root; gitignored; never on main/test
+description: After the dev's OK and before rsct_phase_spec_complete, write plan_<slug>.md (every tier above trivial, with its one roadmap line) and, for standard/complex, progress_<slug>.md at project root; gitignored; never on main/test
 type: feedback
 
-After §B plan approval for any non-trivial task:
+After the dev's OK on a §B plan for any non-trivial task, and BEFORE
+`rsct_phase_spec_complete` (it reads the plan and refuses without it):
 
 1. Derive slug from current branch name (e.g., feat/foo-bar → foo-bar).
 2. Create `plan_<slug>.md` at project root using ~/.rsct/doc-templates/plan_slug.md.template,
-   filling all sections with the approved plan content.
-3. Create `progress_<slug>.md` at project root using ~/.rsct/doc-templates/progress_slug.md.template,
+   filling all sections with the approved plan content. `## Roadmap item` holds
+   exactly one line: `RM-NNN — advances`, `RM-NNN — completes` (an open item of
+   documentation/roadmap.md) or `outside the roadmap: <reason>`.
+   `## Original request` holds the dev's own words. A small task keeps the rest short.
+3. For standard and complex, create `progress_<slug>.md` at project root using ~/.rsct/doc-templates/progress_slug.md.template,
    starting with the initial entry "Plan approved, execution starting".
    Templates live at the RSCT install root, never inside the project; from a
    source clone, read them from <framework-source>/doc-templates/ instead.
 4. Remind the developer explicitly:
-   "These two files are gitignored and are never committed — they are working
+   "These files are gitignored and are never committed — they are working
    state for this branch. Do not force-add them. For a durable, versioned
    design doc use spec_<slug>.md with plan_file_retention: documented
    in .rsct.json. Never on main or test branches."
@@ -21,6 +25,10 @@ After §B plan approval for any non-trivial task:
 During execution:
 - Update progress_<slug>.md after every meaningful step (commit, blocker,
   discovery, status change). Do not let it stale.
+- Keep documentation/roadmap.md true in the same change (list it in scope_globs):
+  the item goes to `in progress` when work starts and to `done` in the last
+  commit before the integration, when the plan completes it. Statuses only move
+  forward.
 - If a discovery emerges that affects the plan, register it in the
   "Discoveries" section AND list 2+ options (resolve here vs defer to
   separate issue) for the dev to decide.
@@ -59,8 +67,8 @@ Why: workflow audit trail at project root + auditable in feature branch +
 clean main/test history. Files serve dev's working memory across sessions;
 not part of public project knowledge.
 
-How to apply: Activate immediately after §B plan approval. Maintain the
-two files until task is completed. On task completion, the files can be
+How to apply: Activate immediately after the dev's OK on the plan. Maintain the
+files until task is completed. On task completion, the files can be
 kept (history) or deleted (cleanup) per dev choice. Always recall the
 gitignored-and-never-committed reminder when creating the files; do not
 skip the dev warning.
