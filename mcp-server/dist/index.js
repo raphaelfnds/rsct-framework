@@ -30239,26 +30239,31 @@ function universeRoots(sources, recorded, home) {
   const roots = /* @__PURE__ */ new Map();
   const fromReal = /* @__PURE__ */ new Map();
   const fromWritten = /* @__PURE__ */ new Map();
+  const namedBy = /* @__PURE__ */ new Map();
   for (const s of sources) {
     const mini = { app: { name: s.app ?? "", org: s.org ?? "" }, universe: { name: s.universeName ?? void 0, local: s.universeLocal ?? void 0 } };
     for (const [dir, into] of [[s.dir, fromReal], [s.written, fromWritten]]) {
       const found = resolveUniverseRoot(mini, dir, home !== void 0 ? { home } : {});
       if (found.kind !== "found") continue;
-      roots.set(rootKey(found.path), found.path);
-      into.set(rootKey(found.path), found.path);
+      const key = rootKey(found.path);
+      roots.set(key, found.path);
+      into.set(key, found.path);
+      namedBy.set(key, [.../* @__PURE__ */ new Set([...namedBy.get(key) ?? [], s.dir])]);
     }
   }
   for (const r of recorded?.roots ?? []) {
     if (!roots.has(rootKey(r.path)) && isUniverseDir(r.path)) roots.set(rootKey(r.path), r.path);
   }
-  return { roots, fromReal, fromWritten };
+  return { roots, fromReal, fromWritten, namedBy };
 }
 function contractUniverses(args2) {
   const sources = readConfigSources(args2.projectRoot, args2.config, args2.executor);
   const recorded = readBaseline(args2.projectRoot, args2.config?.audit).scopes[rootKey(args2.projectRoot)];
+  const { roots, namedBy } = universeRoots(sources, recorded, args2.home);
   return {
     multiRepo: sources.some((s) => s.mode === "multi-repo"),
-    roots: [...universeRoots(sources, recorded, args2.home).roots.values()],
+    roots: [...roots.values()],
+    namedBy,
     remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r) => r !== null))]
   };
 }
@@ -30436,6 +30441,78 @@ function holdsGitRepository(dir) {
   return exists(join(dir, "HEAD"), "file") && exists(join(dir, "objects"), "dir") && exists(join(dir, "refs"), "dir");
 }
 
+// src/lib/push-target.ts
+init_esm_shims();
+var SCHEME_URL = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i;
+var SCP_LIKE = /^(?:([^@/:]+)@)?([^/:]+):(.*)$/;
+var WINDOWS_DRIVE = /^[A-Za-z]$/;
+var HELPER_PREFIX = /^(?:(?!ext::)[a-z0-9][a-z0-9+.-]*::)+(?=[a-z][a-z0-9+.-]*:\/\/)/i;
+function maskUrl(url) {
+  const helper = HELPER_PREFIX.exec(url)?.[0];
+  if (helper !== void 0) return helper + maskUrl(url.slice(helper.length));
+  const scheme = SCHEME_URL.exec(url);
+  if (scheme) {
+    const authority = scheme[2];
+    const at = authority.lastIndexOf("@");
+    return at === -1 ? url : `${scheme[1]}://***@${authority.slice(at + 1)}${scheme[3]}`;
+  }
+  const scp = SCP_LIKE.exec(url);
+  if (scp && scp[1] !== void 0 && !WINDOWS_DRIVE.test(scp[2])) return `***@${scp[2]}:${scp[3]}`;
+  return url;
+}
+function trimRepoPath(path2) {
+  return path2.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
+}
+function repoIdentity(url) {
+  const scheme = SCHEME_URL.exec(url);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return `local:${scheme[2]}${scheme[3]}`;
+    const authority = scheme[2];
+    const host = authority.slice(authority.lastIndexOf("@") + 1);
+    return `${host}/${trimRepoPath(scheme[3].replace(/^\/+/, ""))}`;
+  }
+  const scp = SCP_LIKE.exec(url);
+  if (scp && !WINDOWS_DRIVE.test(scp[2])) return `${scp[2]}/${trimRepoPath(scp[3])}`;
+  return `local:${url}`;
+}
+function sameRepository(fetchUrl, pushUrls) {
+  const fetched = repoIdentity(fetchUrl);
+  return pushUrls.length > 0 && pushUrls.every((u) => repoIdentity(u) === fetched);
+}
+function lines(text2) {
+  return text2.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
+}
+function readPushUrls(projectRoot, remote, executor) {
+  const r = executor(projectRoot, ["remote", "get-url", "--push", "--all", remote]);
+  const urls = r.ok ? lines(r.stdout) : [];
+  return urls.length > 0 ? { ok: true, value: urls } : { ok: false, reason: `git could not say where '${remote}' pushes (git remote get-url --push --all needs git 2.7 or newer)` };
+}
+function readFetchUrl(projectRoot, remote, executor) {
+  const r = executor(projectRoot, ["remote", "get-url", remote]);
+  const url = r.ok ? r.stdout.replace(/\n$/, "") : "";
+  return url.trim().length > 0 ? url : null;
+}
+function readPushOptions(projectRoot, executor) {
+  const r = executor(projectRoot, ["config", "-z", "--get-all", "push.pushOption"]);
+  if (!r.ok) return r.exitCode === 1 ? { ok: true, value: [] } : { ok: false, reason: "git could not read push.pushOption" };
+  const values = r.stdout.split("\0");
+  if (values.at(-1) === "") values.pop();
+  const reset = values.lastIndexOf("");
+  return { ok: true, value: values.slice(reset + 1) };
+}
+var SKIPS_SUBMODULES = /* @__PURE__ */ new Set(["no", "false"]);
+function readSubmoduleMode(projectRoot, executor) {
+  const push = executor(projectRoot, ["config", "--get", "push.recurseSubmodules"]);
+  if (push.ok) {
+    const value = push.stdout.trim().toLowerCase();
+    return SKIPS_SUBMODULES.has(value) ? "no" : "check";
+  }
+  if (push.exitCode !== 1) return "check";
+  const recurse = executor(projectRoot, ["config", "--bool", "--get", "submodule.recurse"]);
+  if (recurse.ok) return recurse.stdout.trim() === "false" ? "no" : "check";
+  return recurse.exitCode === 1 ? "no" : "check";
+}
+
 // src/lib/git-programs.ts
 var GIT_PROGRAMS_BASELINE_EVENT = "git_programs.baseline";
 var VALUE_SHOWN = 200;
@@ -30532,13 +30609,14 @@ function configuredPrograms(cwd2, executor, scopeKey, runs) {
   const hookNames = all.map((e) => splitKey(e.key)).filter((k) => k.section === "hook" && k.subsection !== null).map((k) => k.subsection);
   const entries = all.filter((e) => {
     const { section, name: name2 } = splitKey(e.key);
-    return runs(section, name2) && isProgramKey(e.key, e.value, "repository");
+    return runs(section, name2) && (isProgramKey(e.key, e.value, "repository") || section === "uploadpack" && name2 === "packobjectshook");
   }).map((e) => configEntry(e, "repository", scopeKey));
   return { ok: true, entries, hookNames: [...new Set(hookNames)] };
 }
 function addressEntry(remote, url, scopeKey) {
   const via = helperUrl(url) ? ", run by a transport helper" : "";
-  return { scopeKey, identity: digest("universe-address", maskCredentials(url)), label: `address ${specLabel(`"${shown(url)}"`)} (remote ${specLabel(`"${remote}"`)}${via})` };
+  const address = maskUrl(url);
+  return { scopeKey, identity: digest("universe-address", address), label: `address ${specLabel(`"${address}"`)} (remote ${specLabel(`"${remote}"`)}${via})` };
 }
 function hookEntries2(hooksDir, scope, scopeKey) {
   let names;
@@ -31018,74 +31096,6 @@ var defaultPushProbe = (projectRoot, remote, refspec) => {
   return parsePushPorcelain(r.stdout);
 };
 
-// src/lib/push-target.ts
-init_esm_shims();
-var SCHEME_URL = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i;
-var SCP_LIKE = /^(?:([^@/:]+)@)?([^/:]+):(.*)$/;
-var WINDOWS_DRIVE = /^[A-Za-z]$/;
-function maskUrl(url) {
-  const scheme = SCHEME_URL.exec(url);
-  if (scheme) {
-    const authority = scheme[2];
-    const at = authority.lastIndexOf("@");
-    return at === -1 ? url : `${scheme[1]}://***@${authority.slice(at + 1)}${scheme[3]}`;
-  }
-  const scp = SCP_LIKE.exec(url);
-  if (scp && scp[1] !== void 0 && !WINDOWS_DRIVE.test(scp[2])) return `***@${scp[2]}:${scp[3]}`;
-  return url;
-}
-function trimRepoPath(path2) {
-  return path2.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
-}
-function repoIdentity(url) {
-  const scheme = SCHEME_URL.exec(url);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return `local:${scheme[2]}${scheme[3]}`;
-    const authority = scheme[2];
-    const host = authority.slice(authority.lastIndexOf("@") + 1);
-    return `${host}/${trimRepoPath(scheme[3].replace(/^\/+/, ""))}`;
-  }
-  const scp = SCP_LIKE.exec(url);
-  if (scp && !WINDOWS_DRIVE.test(scp[2])) return `${scp[2]}/${trimRepoPath(scp[3])}`;
-  return `local:${url}`;
-}
-function sameRepository(fetchUrl, pushUrls) {
-  const fetched = repoIdentity(fetchUrl);
-  return pushUrls.length > 0 && pushUrls.every((u) => repoIdentity(u) === fetched);
-}
-function lines(text2) {
-  return text2.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
-}
-function readPushUrls(projectRoot, remote, executor) {
-  const r = executor(projectRoot, ["remote", "get-url", "--push", "--all", remote]);
-  const urls = r.ok ? lines(r.stdout) : [];
-  return urls.length > 0 ? { ok: true, value: urls } : { ok: false, reason: `git could not say where '${remote}' pushes (git remote get-url --push --all needs git 2.7 or newer)` };
-}
-function readFetchUrl(projectRoot, remote, executor) {
-  const r = executor(projectRoot, ["remote", "get-url", remote]);
-  return r.ok ? lines(r.stdout)[0] ?? null : null;
-}
-function readPushOptions(projectRoot, executor) {
-  const r = executor(projectRoot, ["config", "-z", "--get-all", "push.pushOption"]);
-  if (!r.ok) return r.exitCode === 1 ? { ok: true, value: [] } : { ok: false, reason: "git could not read push.pushOption" };
-  const values = r.stdout.split("\0");
-  if (values.at(-1) === "") values.pop();
-  const reset = values.lastIndexOf("");
-  return { ok: true, value: values.slice(reset + 1) };
-}
-var SKIPS_SUBMODULES = /* @__PURE__ */ new Set(["no", "false"]);
-function readSubmoduleMode(projectRoot, executor) {
-  const push = executor(projectRoot, ["config", "--get", "push.recurseSubmodules"]);
-  if (push.ok) {
-    const value = push.stdout.trim().toLowerCase();
-    return SKIPS_SUBMODULES.has(value) ? "no" : "check";
-  }
-  if (push.exitCode !== 1) return "check";
-  const recurse = executor(projectRoot, ["config", "--bool", "--get", "submodule.recurse"]);
-  if (recurse.ok) return recurse.stdout.trim() === "false" ? "no" : "check";
-  return recurse.exitCode === 1 ? "no" : "check";
-}
-
 // src/lib/universe-sync.ts
 var UNIVERSE_SYNC_EVENT = "universe.sync";
 var UNIVERSE_SYNC_TIMEOUT_MS = 2e4;
@@ -31185,10 +31195,9 @@ function projectFolders(projectRoot) {
     if (dirname(dir) === dir) return [start2];
   }
 }
-function withProject(record2, projectRoot) {
-  const folders = projectFolders(projectRoot);
-  const mine = folders.find((dir) => existsSync(join(dir, ".rsct.json"))) ?? folders[0];
-  return [...(record2?.projects ?? []).filter((p) => existsSync(p) && rootKey(p) !== rootKey(mine)), mine];
+function withProjects(record2, namedBy) {
+  const named = namedBy.map(rootKey);
+  return [...(record2?.projects ?? []).filter((p) => existsSync(p) && !named.includes(rootKey(p))), ...namedBy];
 }
 function withoutProject(record2, projectRoot) {
   const mine = projectFolders(projectRoot).map(rootKey);
@@ -31212,7 +31221,7 @@ function repositoryKey(executor, top) {
   return r.ok ? rootKey(resolve(top, r.stdout.trim())) : null;
 }
 function viewUniverse(projectRoot, path2, executor) {
-  const view = { path: path2, key: rootKey(path2), top: path2, nested: false, absent: false, branch: null, remote: null, blocked: null };
+  const view = { path: path2, key: rootKey(path2), top: path2, namedBy: [], required: true, nested: false, absent: false, branch: null, remote: null, blocked: null };
   const top = executor(path2, ["rev-parse", "--show-toplevel"]);
   if (!top.ok) {
     if (hasGitFolder(path2)) view.blocked = { failure: "unreadable", reason: `git could not read it (${said(top.stderr || top.error || "")})` };
@@ -31220,11 +31229,9 @@ function viewUniverse(projectRoot, path2, executor) {
   }
   view.top = top.stdout.trim();
   const projectTop = executor(projectRoot, ["rev-parse", "--show-toplevel"]);
-  if (projectTop.ok) {
-    const own2 = repositoryKey(executor, projectTop.stdout.trim());
-    if (own2 !== null && own2 === repositoryKey(executor, view.top)) return view;
-    view.nested = isInside2(projectTop.stdout.trim(), view.top);
-  }
+  const own2 = projectTop.ok ? repositoryKey(executor, projectTop.stdout.trim()) : null;
+  if (own2 !== null && own2 === repositoryKey(executor, view.top)) return view;
+  view.nested = isInside2(projectTop.ok ? projectTop.stdout.trim() : projectRoot, view.top) || own2 !== null && own2 === repositoryKey(executor, dirname(view.top));
   const listed2 = executor(path2, ["remote"]);
   if (!listed2.ok) {
     view.blocked = { failure: "unreadable", reason: `git could not list its remotes (${said(listed2.stderr || listed2.error || "")})` };
@@ -31236,7 +31243,11 @@ function viewUniverse(projectRoot, path2, executor) {
   view.branch = head.startsWith("refs/heads/") ? head.slice("refs/heads/".length) : null;
   const tracked = view.branch === null ? "" : executor(path2, ["config", "--get", `branch.${view.branch}.remote`]).stdout.trim();
   const name2 = [tracked, "origin", ...names.length === 1 ? names : []].find((n) => names.includes(n));
-  if (name2 === void 0 || !REMOTE_NAME2.test(name2)) {
+  if (name2 !== void 0 && !REMOTE_NAME2.test(name2)) {
+    view.blocked = { failure: "remote_unclear", reason: `the name of its remote, ${specLabel(`"${name2}"`)}, has characters RSCT does not hand to git; the developer renames it (git remote rename)` };
+    return view;
+  }
+  if (name2 === void 0) {
     view.blocked = { failure: "remote_unclear", reason: "it has several remotes, none named origin, and its current branch tracks none of them; the developer sets the upstream of that branch" };
     return view;
   }
@@ -31244,6 +31255,11 @@ function viewUniverse(projectRoot, path2, executor) {
   if (url === null) view.blocked = { failure: "unreadable", reason: `git could not say where its remote "${name2}" points` };
   else view.remote = { name: name2, url };
   return view;
+}
+function movedOn(record2, views, projectRoot) {
+  const mine = projectFolders(projectRoot).map(rootKey);
+  const from = (record2?.projects ?? []).map(rootKey).filter((p) => mine.includes(p));
+  return views.some((v) => v.remote !== null && v.namedBy.length > 0 && (from.length === 0 || v.namedBy.some((dir) => from.includes(rootKey(dir)))));
 }
 function viewUniverses(context, records) {
   const executor = context.executor ?? defaultGitExecutor;
@@ -31253,26 +31269,33 @@ function viewUniverses(context, records) {
     executor,
     ...context.home !== void 0 && { home: context.home }
   });
-  const views = found.roots.map((path2) => viewUniverse(context.projectRoot, path2, executor));
+  const views = found.roots.map((path2) => {
+    const view = viewUniverse(context.projectRoot, path2, executor);
+    return { ...view, namedBy: found.namedBy.get(view.key) ?? [] };
+  });
   const gone = (record2, now) => ({ failure: "remote_missing", reason: `it was approved for sync from ${record2.address}, and ${now}` });
   for (const view of views) {
     const record2 = records.get(view.key);
     if (view.remote === null && view.blocked === null && record2 !== void 0 && record2.address !== null) view.blocked = gone(record2, "it has no remote now");
   }
-  if (views.every((v) => v.remote === null && v.blocked === null)) {
-    for (const [key, record2] of records) {
-      if (record2.address === null || withoutProject(record2, context.projectRoot).length === record2.projects.length) continue;
-      if (views.some((v) => v.key === key)) continue;
-      views.push({ path: record2.path, key, top: record2.path, nested: false, absent: true, branch: null, remote: null, blocked: gone(record2, "this project now reads no universe that has a remote") });
-    }
+  for (const view of views) view.required = view.namedBy.length > 0 || !movedOn(records.get(view.key), views, context.projectRoot);
+  const absent = [];
+  for (const [key, record2] of records) {
+    if (record2.address === null || withoutProject(record2, context.projectRoot).length === record2.projects.length) continue;
+    if (views.some((v) => v.key === key)) continue;
+    const there = isUniverseDir(record2.path);
+    const now = there ? "no .rsct.json leads to it now" : "its folder is gone or has no .universe.json now";
+    absent.push({ path: record2.path, key, top: record2.path, namedBy: [], required: !there || !movedOn(record2, views, context.projectRoot), nested: false, absent: true, branch: null, remote: null, blocked: gone(record2, now) });
   }
-  return { multiRepo: found.multiRepo, views, declared: found.remotes };
+  return { multiRepo: found.multiRepo, views: [...views, ...absent], declared: found.remotes };
 }
 function listPrograms(view, executor, use) {
   if (view.remote === null) return { ok: true, entries: [], hookNames: [] };
+  const local = localPathRemote(view.remote.url, view.top) !== null;
   const read = configuredPrograms(view.top, executor, view.key, (section, name2) => {
     if (section === "core") return FETCH_CORE_KEYS.has(name2);
     if (section === "credential") return true;
+    if (section === "uploadpack") return local;
     if (section === "remote") return name2 !== "receivepack";
     return use === "update" && (section === "filter" || section === "gpg");
   });
@@ -31301,7 +31324,7 @@ function fetchUniverse(view, hookNames, executor, fetcher = defaultUniverseFetch
       "--refmap=",
       "--no-tags",
       "--no-recurse-submodules",
-      ...prune ? ["--prune"] : [],
+      prune ? "--prune" : "--no-prune",
       "--",
       remote.name,
       heads,
@@ -31309,7 +31332,7 @@ function fetchUniverse(view, hookNames, executor, fetcher = defaultUniverseFetch
     ];
     const outcome = fetcher(view.top, args2, hookNames);
     if (outcome.ok) {
-      if (!withHead) return { failure: null, reason: "its remote has no default branch yet, so only the other branches were fetched" };
+      if (!withHead) return { failure: null, reason: "its remote has no default branch (its HEAD names a branch that is not there), so only the other branches were fetched" };
       if (executor(view.top, ["rev-parse", "--verify", "-q", `${UNIVERSE_DEFAULT_REF}^{commit}`]).ok) return { failure: null, reason: null };
       return { failure: "failed", reason: "the fetch left no copy of the default branch" };
     }
@@ -31321,10 +31344,12 @@ function fetchUniverse(view, hookNames, executor, fetcher = defaultUniverseFetch
 function syncUniverse(view, record2, context) {
   const executor = context.executor ?? defaultGitExecutor;
   const address = view.remote === null ? record2?.address ?? null : maskUrl(view.remote.url);
-  const base = { path: view.path, address, last_good: record2?.last_good ?? null };
+  const base = { path: view.path, required: view.required, address, last_good: record2?.last_good ?? null };
+  const out2 = view.required ? " \u2014 if the project left it for good, the developer deletes its folder or removes its remote, and confirms that in rsct_universe_sync" : "";
+  const left = view.namedBy.length === 0 && !view.absent ? `; no .rsct.json leads to it now, and it is read for as long as its folder is there${out2}` : "";
   const missed = (failure2, reason) => ({
-    report: { ...base, status: "not_synced", failure: failure2, reason },
-    change: (now) => now === void 0 ? null : { ...now, ...view.remote !== null && { projects: withProject(now, context.projectRoot) }, last_result: failure2 }
+    report: { ...base, status: "not_synced", failure: failure2, reason: reason + left },
+    change: (now) => now === void 0 ? null : { ...now, ...view.remote !== null && { projects: withProjects(now, view.namedBy) }, last_result: failure2 }
   });
   if (view.blocked !== null) return missed(view.blocked.failure, view.blocked.reason);
   if (view.remote === null) return { report: { ...base, status: "not_needed", failure: null, reason: null }, change: null };
@@ -31339,7 +31364,7 @@ function syncUniverse(view, record2, context) {
   const at = (context.now ?? /* @__PURE__ */ new Date()).toISOString();
   return {
     report: { ...base, last_good: at, status: "synced", failure: null, reason: end.reason },
-    change: (now) => now === void 0 ? null : { ...now, projects: withProject(now, context.projectRoot), last_good: at, last_result: "synced" }
+    change: (now) => now === void 0 ? null : { ...now, projects: withProjects(now, view.namedBy), last_good: at, last_result: "synced" }
   };
 }
 function pushedUniverse(projectRoot, config2, pushUrls, sent, executor) {
@@ -31350,7 +31375,7 @@ function pushedUniverse(projectRoot, config2, pushUrls, sent, executor) {
   }
   for (const path2 of contractUniverses({ projectRoot, config: config2, executor }).roots) {
     const { remote } = viewUniverse(projectRoot, path2, executor);
-    if (remote !== null && pushUrls.some((u) => repoIdentity(u) === repoIdentity(remote.url))) return path2;
+    if (remote !== null && pushUrls.some((u) => repoIdentity(u) === repoIdentity(remote.url.trim()))) return path2;
   }
   return null;
 }
@@ -31363,11 +31388,14 @@ function syncReminder(projectRoot, config2, path2, executor = defaultGitExecutor
 }
 function syncLine(report) {
   const where = report.last_good === null ? "it was never synced from this project" : `last good sync ${report.last_good}`;
-  return `\u26A0 Universe ${shortPath(report.path)} was NOT synced: ${report.reason}; ${where}. The contracts read are the ones already on this machine.`;
+  return `\u26A0 Universe ${shortPath(report.path)} was NOT synced: ${report.reason}; ${where}. The contract gate reads only what is already on this machine.${report.required ? "" : " Push and merge do not wait for it."}`;
+}
+function syncNote(report) {
+  return report.status === "synced" && report.reason !== null ? `\u26A0 Universe ${shortPath(report.path)}: ${report.reason}.` : null;
 }
 var WAY_OUT = {
-  programs_new: "Call rsct_universe_sync: it shows the developer what is new or changed and asks for approval.",
-  remote_missing: "Call rsct_universe_sync: it asks the developer to confirm that.",
+  programs_new: "Call rsct_universe_sync with dev_approval: it shows the developer what is new or changed and asks for approval.",
+  remote_missing: "Call rsct_universe_sync with dev_approval: it asks the developer to confirm that.",
   remote_unclear: "The developer fixes that in the universe folder.",
   unreadable: "The developer runs git fetch in the universe folder to see what is wrong.",
   offline: "Try again when its remote answers.",
@@ -31390,12 +31418,11 @@ function syncForGate(context, doing) {
     if (change !== null) changes.set(view.key, change);
   }
   saveSync(context, changes);
-  const missed = reports.filter((r) => r.status === "not_synced");
-  const failed2 = missed.map(syncLine);
+  const missed = reports.filter((r) => r.status === "not_synced" && r.required);
   return {
     reports,
-    lines: failed2,
-    refusal: missed.length === 0 ? null : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${failed2.join(" ")} ${syncWayOut(missed)} Without that, the developer does this by hand in their own terminal.`
+    lines: reports.flatMap((r) => r.status === "not_synced" ? [syncLine(r)] : syncNote(r) ?? []),
+    refusal: missed.length === 0 ? null : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${missed.map(syncLine).join(" ")} ${syncWayOut(missed)} Without that, the developer does this by hand in their own terminal.`
   };
 }
 
@@ -34214,7 +34241,7 @@ var universeSyncInputSchema = external_exports.object({
 }).strict();
 var universeSyncTool = {
   name: "rsct_universe_sync",
-  description: "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them. The fetch runs none of the universe's hooks, has no terminal to ask in (a password needs a credential helper, a passphrase the ssh agent) and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes, no contract is dropped or changed and no submodule moves; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that its remote does not, with the diff: show it to the developer and suggest sending it \u2014 the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
+  description: "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them (for a universe the project moved away from, what was not approved does not run and a hint says so). The fetch runs none of the universe's hooks, has no terminal to ask in (a password needs a credential helper, a passphrase the ssh agent) and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes, no contract is dropped or changed and no submodule moves; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that its remote does not, with the diff: show it to the developer and suggest sending it \u2014 the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
   inputSchema: {
     type: "object",
     properties: {
@@ -34261,7 +34288,8 @@ function dialogLines(projectRoot, { view, entries, fresh }, record2, declared) {
 function entryHints(entry) {
   const hints = [];
   if (entry.status === "not_synced") hints.push(`${syncLine(entry)} ${syncWayOut([entry])}`);
-  if (entry.status === "synced" && entry.reason !== null) hints.push(`Universe ${entry.path}: ${entry.reason}.`);
+  const note = syncNote(entry);
+  if (note !== null) hints.push(note);
   if (entry.update?.advanced) hints.push(`Universe ${entry.path}: the local copy moved forward ${entry.update.commits_behind} commit(s) \u2014 re-read its governance with rsct_get_universe.`);
   if (entry.update !== null && entry.update.reason !== null) {
     const behind = entry.update.commits_behind !== null ? `${entry.update.commits_behind} commit(s) behind and ` : "";
@@ -34293,7 +34321,7 @@ async function universeSyncHandler(rawInput, internal = {}) {
     home: internal.home
   };
   let records = readSyncRecords(projectRoot, config2?.audit);
-  const notKept = [];
+  const notes = [];
   const { views, declared } = viewUniverses(context, records);
   const done = (status2, more = {}) => ({
     rsct_installed: resolution.rsct_installed,
@@ -34314,7 +34342,7 @@ async function universeSyncHandler(rawInput, internal = {}) {
   if (views.length === 0) return done("no_universe", { hints: ["No universe is linked to this project, so there is nothing to sync."] });
   const read = readPending(views, records, executor);
   if (!read.ok) return reject2("programs_unreadable", read.reason);
-  if (read.pending.length > 0) {
+  if (read.pending.length > 0 && (input.dev_approval !== void 0 || read.pending.some((p) => p.view.required))) {
     const shown3 = read.pending.flatMap((p) => dialogLines(projectRoot, p, records.get(p.view.key), declared));
     if (input.dev_approval === void 0) {
       return done("approval_needed", {
@@ -34357,7 +34385,7 @@ async function universeSyncHandler(rawInput, internal = {}) {
           path: view.path,
           address,
           approved: entries.map((e) => e.identity),
-          projects: withProject(now2, projectRoot),
+          projects: withProjects(now2, view.namedBy),
           last_good: now2 !== void 0 && now2.address === address ? now2.last_good : null,
           last_result: "approved"
         };
@@ -34367,7 +34395,7 @@ async function universeSyncHandler(rawInput, internal = {}) {
     (internal.approvalRecorder ?? recordConsumedApproval)(gate.approval, { projectRoot, now, auditConfig: config2?.audit });
     const saved = saveSync(context, approved);
     records = saved.records;
-    if (saved.error !== null) notKept.push(`\u26A0 The approval could not be written to the audit log (${saved.error}), so the next commit, push or merge asks for it again.`);
+    if (saved.error !== null) notes.push(`\u26A0 The approval could not be written to the audit log (${saved.error}), so the next commit, push or merge asks for it again.`);
   }
   const universes = [];
   const changes = /* @__PURE__ */ new Map();
@@ -34376,15 +34404,20 @@ async function universeSyncHandler(rawInput, internal = {}) {
     if (change !== null) changes.set(view.key, change);
     const usable = view.remote !== null && view.blocked === null;
     const programs = usable ? listPrograms(view, executor, "update") : null;
+    const approved = new Set(records.get(view.key)?.approved ?? []);
+    const cleared = programs?.ok === true && programs.entries.every((e) => approved.has(e.identity));
     const hookNames = programs?.ok ? programs.hookNames : [];
+    if (report.status === "synced" && !cleared) {
+      notes.push(`\u26A0 Universe ${view.path}: a program git would run there is new or changed since the last approval, so its local copy was not read or moved. Call rsct_universe_sync with dev_approval: it shows the developer which one.`);
+    }
     universes.push({
       ...report,
-      update: report.status === "synced" ? advanceUniverse(view, hookNames, executor) : null,
-      local_changes: usable ? localChanges(view, hookNames, executor) : null
+      update: report.status === "synced" && cleared ? advanceUniverse(view, hookNames, executor) : null,
+      local_changes: cleared ? localChanges(view, hookNames, executor) : null
     });
   }
   saveSync(context, changes);
-  const status = universes.some((u) => u.status === "not_synced") ? "not_synced" : universes.some((u) => u.status === "synced") ? "synced" : "not_needed";
+  const status = universes.some((u) => u.status === "not_synced" && u.required) ? "not_synced" : universes.some((u) => u.status === "synced") ? "synced" : "not_needed";
   const audit = appendAudit(
     projectRoot,
     {
@@ -34397,9 +34430,9 @@ async function universeSyncHandler(rawInput, internal = {}) {
   );
   return done(status, {
     universes,
-    reason: universes.find((u) => u.status === "not_synced")?.reason ?? null,
+    reason: universes.find((u) => u.status === "not_synced" && u.required)?.reason ?? null,
     ...auditFields(audit),
-    hints: [...notKept, ...status === "not_needed" ? ["The linked universe has no remote of its own, so there is nothing to fetch."] : universes.flatMap(entryHints)]
+    hints: [...notes, ...status === "not_needed" ? ["The linked universe has no remote of its own, so there is nothing to fetch."] : universes.flatMap(entryHints)]
   });
 }
 
@@ -54401,6 +54434,7 @@ async function requestPushHandler(rawInput, internal = {}) {
     ...ack.facts,
     ...roadmap.facts,
     ...shownList("Push option sent", options.value),
+    ...sync.lines,
     ...contracts,
     ...programsDialogLines(projectRoot, "push", "push", programs.read, programs.fresh),
     ...submodules === "check" ? ["Submodules: checked, never pushed."] : [],
@@ -54842,6 +54876,7 @@ async function requestMergeHandler(rawInput, internal = {}) {
     ...allow_unrelated_histories ? ["\u26A0 --allow-unrelated-histories joins two histories with no common commit; it needs your exception."] : [],
     ...findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : [],
     ...secretFindingLines(projectRoot, "merge", findings),
+    ...sync.lines,
     ...contracts,
     ...programsDialogLines(projectRoot, "merge", "merge", programs.read, programs.fresh),
     ...ack.facts,
