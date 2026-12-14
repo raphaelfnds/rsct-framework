@@ -604,7 +604,7 @@ describe('rsct_request_merge — CAP-55 post-merge cleanup hint', () => {
 
   it('surfaces the artifact-cleanup advisory (suggest delete) after a merge when progress is all-closed', async () => {
     writeConfig(tmpRoot, BASE_CONFIG)
-    writeFileSync(join(tmpRoot, 'plan_foo.md'), '# Plan\n\n| Branch | feat/foo |\n| Status | completed |\n')
+    writeFileSync(join(tmpRoot, 'plan_foo.md'), '# Plan\n\n| Branch | feat/foo |\n| Status | completed |\n\n## Roadmap item\n\noutside the roadmap: a fixture plan\n')
     writeFileSync(join(tmpRoot, 'progress_foo.md'), '- [x] done\n')
     const out = (await requestMergeHandler(
       { project_root: tmpRoot, source_branch: 'feat/foo', dev_approval: approval(), pre_merge_ack: ack() },

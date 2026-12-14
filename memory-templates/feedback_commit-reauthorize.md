@@ -62,7 +62,11 @@ dialog so a bad ack costs nothing. `hygiene_swept` is the cleanup obligation:
 sweep the files the integration carries for dead code, and list those paths
 (comments are already enforced mechanically at commit time by the REVIEW sweep). RSCT reads the carried paths from
 git itself and rejects when one is missing, regardless of the booleans. It
-applies at every tier. See feedback_branch-protection.md for the full checklist.
+applies at every tier. The same calls check `documentation/roadmap.md` at the commit
+being integrated against the plan's `## Roadmap item` line: an item the plan
+completes must be committed as `done`, one it advances as `in progress`
+(`roadmap_not_updated` / `roadmap_line_invalid`, before any dialog). See
+feedback_branch-protection.md for the full checklist.
 
 `rsct_request_push` sends only to **configured remote names** — a URL or a
 filesystem path is refused, and branch protection compares the resolved push

@@ -69,7 +69,8 @@ plan-lifecycle-v2) enforce this mechanically via `pre_merge_ack` (§C) — the a
 is a self-attestation except for two items, which RSCT cross-checks against the
 repository: `plan_complete` (against open `- [ ]` items in the plan's progress)
 and `hygiene_swept` (against `files_swept[]`, see below). Answer it honestly;
-marking any item false is honored as a stop.
+marking any item false is honored as a stop. The same three calls also check
+`documentation/roadmap.md` against the plan's `## Roadmap item` line (§C).
 
 Item 4 additionally carries **`files_swept[]`**, and that one is not a
 self-attestation: RSCT reads the paths the integration really carries out of git
@@ -82,7 +83,9 @@ squash → `HEAD...<ref>` · push → `<remote>/<dest_branch>...<source_ref>`. I
 happened or found anything. **A local rebase/squash now has a §C-gated tool**
 (`rsct_request_rebase`, which requires its own `pre_merge_ack`); **only PR merges,
 which the developer does on GitHub, have no MCP tool** — there the checklist is
-**yours to run as prose** before you hand the PR over. A push to a non-protected
+**yours to run as prose** before you hand the PR over, the roadmap included: the
+item the plan completes is `done` in the branch, the one it advances is
+`in progress`. A push to a non-protected
 feature/WIP branch is not an integration and does not need the checklist.
 
 Even if the user authorized a push on a protected branch in the same session,
