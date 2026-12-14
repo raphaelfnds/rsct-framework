@@ -214,10 +214,8 @@ never deferred.
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**40 tools · 5 resources · tsc strict · ESM ~1.90 MB
-(server) + ~17 KB (sanitize-permissions hook) + ~151 KB (edit-scope guard) +
-~31 KB (terminal guard) + ~5.3 MB (tree-sitter grammars, `grammars/`) ·
-cross-platform (Windows / macOS / Linux)**
+**40 tools · 5 resources · tsc strict · ESM (server and three hook scripts) ·
+tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
 
@@ -337,10 +335,11 @@ resources should be browsable from the resource picker.
 This is the dev-owned checklist required to clear M1 and proceed to M2.
 Each row is one prompt / one verification.
 
-> Use the rsct-framework repo itself as the test project — it already has
-> `.rsct.json`, `documentation/decisions.md`, `documentation/knowledge/*`,
-> active plan/progress files, sample modules, and impact analyses. No
-> sandbox needed.
+> Use a copy of [`tests/fixtures/sample-rsct/`](./tests/fixtures/sample-rsct/) outside
+> this repository as the test project, with `git init -b main` run in it. It has
+> `.rsct.json`, `documentation/decisions.md`, `documentation/knowledge/*`, a
+> plan and its progress file, sample modules and an impact analysis. The
+> rsct-framework repo itself is not an rsct project.
 
 ### Pre-flight
 
@@ -389,9 +388,16 @@ response) in the progress file before opening a fix.
 
 ## Tools reference
 
-All tools degrade gracefully outside rsct projects (return
-`rsct_installed: false` + hints, never throw) and validate input with
-`zod` in strict mode (unknown keys are rejected).
+This section and the next cover part of the catalog. A tool with no entry here
+still has options: read its `inputSchema`, which the server publishes for every
+tool.
+
+Every tool validates its input with `zod` in strict mode (unknown keys are
+rejected). Outside an rsct project the query tools (`rsct_status`,
+`rsct_load_context`, `rsct_get_*`, `rsct_check_*`, `rsct_detect_onboarding`)
+return `rsct_installed: false` instead of an error; the `rsct_request_*` and
+`rsct_plan_*` tools have no such field. An output field marked `?` may be absent
+or `null`.
 
 ### `rsct_status`
 
@@ -710,8 +716,10 @@ local guesses). The universe layout is **not** the project layout: a universe ha
 - Output: `universe_available`, `universe_path`, `governance` index, `docs[]` (each `{ slug, exists, path, sections[] }`) + hints
 
 Fail-graceful: no universe linked, or governance unscaffolded → `universe_available: false`
-/ empty `docs` with a hint (never an error). A `doc` slug containing a path separator,
-`..`, or an absolute path is rejected (returns `exists: false`).
+/ empty `docs` with a hint (never an error). A `doc` slug that names no governance doc — one
+with a path separator, `..` or an absolute path included — is left out of `docs`, and a hint
+lists the slugs there are (no hint with `scope: 'index'`, where `doc` is ignored). An entry
+with `exists: false` is a doc that could not be read, or a missing `docs/INDEX.md`.
 
 ### `rsct_get_topology`
 
@@ -788,8 +796,8 @@ resolved, and `universe.available` / `universe.local_path` keep meaning strictly
 resolver returned.
 
 - Input: `project_root?`
-- Output: `rsct_installed`, `situation`, `route`, `discovered_universe_path`, the resolved
-  universe/sibling signals + hints
+- Output: `rsct_installed`, `situation`, `recommended_route`, `discovered_universe_path`, the
+  resolved universe/sibling signals + hints
 
 ### `rsct_check_premise`
 
@@ -865,7 +873,7 @@ regexes. Invalid regexes are skipped (returned in
 Compares a file path against the active spec phase's scope globs in
 `.rsct/phase-state.json`.
 
-- Input: `project_root?`, `file_path`
+- Input: `project_root?`, `file_path`, `phase_state_override?` (programmatic test input: read instead of `.rsct/phase-state.json`)
 - Output: `status: 'in_scope' | 'out_of_scope' | 'unknown' | 'stale_context'`,
   `matched_glob` (`null` when none), `phase`, `spec_slug`, `scope_globs`,
   `rsct_installed`, `phase_state_exists`, `hints`
@@ -924,6 +932,11 @@ apply to them, and where no dialog channel exists they are refused
 `dialog_failed`) — the developer commits, pushes, merges or rebases by hand. The one exception is a commit under a batch token the developer approved
 (`rsct_plan_authorize`, below). Fabrication signals (INV-2.2) force the dialog as
 before.
+
+The approval itself can be refused with one of seven `reject_kind` values, the same on
+these four tools and on `rsct_plan_authorize`: `schema`, `reused`, `expired`,
+`dialog_no`, `dialog_failed`, `force_dialog_no_channel` and `no_channel`. The lists
+below name the other ones.
 
 **Three of them require a `dev_approval` payload on every call** (INV-2
 anti-reuse): push, merge and rebase. `rsct_request_commit` is the exception — its
@@ -1016,13 +1029,14 @@ Since 2.23.0 (ADR-039, ADR-040):
   limit is refused).
 
 - Input: `project_root?`, `message`, `dev_approval?` (OPTIONAL — omit to use a plan token). The MCP surface has NO diff override — the secrets scan ALWAYS reads the real staged diff (the test-only diff seam is a function arg, not an MCP input).
-- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
+- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
 - `hints[]` also carries **advisories** — reports that never gate, prepended ahead of the routine tail and present on rejected returns too. Two of them today:
   1. **Security-tier install drift** — an enforcement script under `.rsct/scripts/` is absent, is present with no hook entry pointing at it or with a guard entry in another form than `/rsct-setup` writes, or is an edit guard from a build that cannot block (2.2.0 to 2.12.3); or `"disableAllHooks": true` in the local, project or user settings switches every hook off. In each case what it enforces is not running. A script that merely *differs* from the shipped copy stays at the normal tier and is NOT an advisory. Carried by `rsct_request_commit`, `rsct_request_push`, `rsct_request_merge`, `rsct_request_rebase` and `rsct_plan_authorize`, and each of them also adds one line to its OS dialog — the one channel the agent cannot summarize away. A commit authorized by an active batch token lands with no dialog; the line was in the dialog that minted the token.
   2. **`.claude/settings.json` drift** (`rsct_request_commit` only) — the versioned settings file diverged from the baseline the SessionStart hook recorded and is not staged. Lists the new `permissions.allow[]` entries verbatim and offers three resolutions (stage / relocate to `settings.local.json` / discard). Report-only: it never stages, edits or discards, and it says nothing about a file you already staged.
 
 Approval consumption rule: never burn the approval on pre-mutation
-rejects. Only `recordConsumedApproval` AFTER a successful commit.
+rejects. `recordConsumedApproval` runs after a successful commit, or after
+a failed one that left HEAD moved or on another branch.
 
 **Post-mutation write failure surface** (closes M2-gate HIGH-2 / HIGH-3):
 on a successful commit, if `.rsct/audit.log` can't be appended OR
@@ -1031,9 +1045,13 @@ landed but the corresponding `_error` field is set to the underlying
 reason and a `⚠` warning is appended to `hints`. The caller MUST
 react: missing audit means forensic trail is incomplete; missing
 anti-replay persistence means the same dev_approval is replayable
-within the skew window. On rejected / mutation_failed outcomes,
-`anti_replay_persisted` is `null` (never attempted — approval not
-consumed by design).
+within the skew window. On a rejected call, and on a `mutation_failed`
+that left HEAD where it was, `anti_replay_persisted` is `null` (never
+attempted — approval not consumed by design). On a `mutation_failed`
+where HEAD moved or changed branch, this tool counts a `dev_approval` as
+used: `anti_replay_persisted` says whether that was recorded, and the next
+attempt needs a fresh one. `rsct_request_push`, `rsct_request_merge` and
+`rsct_request_rebase` return `null` on every `mutation_failed`.
 
 #### `rsct_request_push`
 
@@ -1041,7 +1059,7 @@ Pushes the current branch if `dev_approval` is valid + branch is not
 protected (or `override_protected_branch` is set with reason).
 
 - Input: `project_root?`, `remote?` (default `origin` — must be a **configured remote name**; see below), `branch?` (default HEAD), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack?` (PH-5 — required only when the target branch is protected; rejects in chat if absent/incomplete, no OS dialog)
-- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
 
 **What needs an exception is checked before the dialog, and the dialog shows every
 exception (since 2.24.0, ADR-042).** A push with no branch, an armed `review_drift` lock, a protected
@@ -1100,7 +1118,7 @@ Merges `source_branch` into the current branch (extra-strict — refuses
 force-pushy patterns by default).
 
 - Input: `project_root?`, `source_branch`, `no_ff?` (default true), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (PH-5 — REQUIRED; the pre-integration hygiene checklist; rejects in chat if absent/incomplete, no OS dialog), `allow_unrelated_histories?` (default false). There is no `target_branch` input: the target is the branch HEAD is on.
-- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'detached_head' | 'same_branch' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
 
 `override_protected_branch` is dual-purpose here: it ALSO acks the
 force-like risk of `allow_unrelated_histories=true`. Documented so devs
@@ -1129,7 +1147,7 @@ it always requires a `pre_merge_ack`. Runs INV-5 on the CURRENT branch, since
 rewriting a protected branch's history needs `override_protected_branch`.
 
 - Input: `project_root?`, `mode?` (`'rebase' | 'squash'`, default `'rebase'`), `ref`, `dev_approval` (`action_scope` starting with `rebase:` or `squash:`; `override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (REQUIRED)
-- Output: `status: 'rebased' | 'squashed' | 'rejected' | 'mutation_failed'`, `mode`, `ref`, `ref_sha`, `current_branch`, `sha_before`, `sha_after`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_rebase`), `reject_kind?` (incl. `'detached_head' | 'same_ref' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`
+- Output: `status: 'rebased' | 'squashed' | 'rejected' | 'mutation_failed'`, `mode`, `ref`, `ref_sha`, `current_branch`, `sha_before`, `sha_after`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_rebase`), `reject_kind?` (incl. `'protected_branch' | 'detached_head' | 'same_ref' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`
 
 Conflicts surface as `mutation_failed` carrying git's stderr; the working tree is
 left as git leaves it and nothing is force-pushed. `ref` is refused before git
@@ -1774,6 +1792,8 @@ seam. Do not remove or bypass it.
 
 ### Architecture
 
+The main files; `src/` holds more.
+
 ```
 src/
 ├── index.ts                 # MCP server entry (stdio); tools + resources wiring
@@ -1872,8 +1892,9 @@ Dev-owned checklist required to clear M2 and start M3. Runs after the
 companion install (`bash scripts/install.sh`) and after
 `/rsct-setup` re-runs to install the SessionStart hook in the project.
 
-> Use the rsct-framework repo itself OR a copy of the M1 validation test
-> project. Either works — sample-rsct fixture is also a fast canary.
+> Use the test project of the M1 validation guide, with a first commit, a
+> remote (a local bare repository is enough) that `main` was pushed to once by
+> hand (`git push -u origin main`), and a second branch to merge.
 
 ### Pre-flight
 
@@ -1898,7 +1919,7 @@ expected tool and the response matches the docs above.
 | 1 | "Is the current branch protected?" | `rsct_check_branch` | Returns `is_protected: boolean`, `source: 'default'/'config'/'config+extras'`. |
 | 2 | "Scan the staged diff for secret leaks." | `rsct_check_secrets` | Returns `findings[]` with line-level classification; honors `secrets_extra_patterns[]`. |
 | 3 | "Is `mcp-server/src/lib/foo.ts` in scope for the active phase?" | `rsct_check_edit_scope` | Returns `status: 'in_scope'/'out_of_scope'/'unknown'/'stale_context'` based on `.rsct/phase-state.json`. |
-| 4 | "Commit the staged changes with message 'feat: x'." | `rsct_request_commit` | Rejects without `dev_approval`; pops OS dialog when given a valid approval; commits + writes `commit.committed` audit entry. |
+| 4 | "Commit the staged changes with message 'feat: x'." | `rsct_request_commit` | Rejects without `dev_approval`; pops OS dialog when given a valid approval; commits + writes `request_commit.committed` audit entry. |
 | 5 | "Push the current branch." | `rsct_request_push` | Same flow as 4; rejects on protected branch unless `override_protected_branch.reason` is set. |
 | 6 | "Merge `feat/something` into the current branch." | `rsct_request_merge` | Same flow; extra-strict — refuses force-pushy patterns by default. |
 
@@ -1929,10 +1950,10 @@ target platform" in the M2 sign-off — does NOT block the gate.
 ### Audit log shape
 
 - [ ] After 1 successful `rsct_request_commit`, `.rsct/audit.log` has a
-      `{"event":"commit.committed", "head_sha":"...", ...}` line.
+      `{"event":"request_commit.committed", "sha_before":"...", "sha_after":"...", ...}` line.
 - [ ] After 1 rejected `rsct_request_push` (protected branch without
-      override), audit shows `{"event":"push.rejected","reject_kind":"protected_branch", ...}`.
-- [ ] After 1 override invocation, audit shows `{"event":"<tool>.override_invoked", "override":"...", "reason":"..."}`.
+      `pre_merge_ack`), audit shows `{"event":"request_push.rejected", ..., "reject_kind":"pre_merge_ack_missing", ...}`.
+- [ ] After 1 override invocation on a commit, audit shows `{"event":"request_commit.override_invoked", "override_kind":"...", "override_reason":"...", ...}`.
 
 ### Sign-off (5-bullet M2 gate)
 

@@ -639,7 +639,7 @@ rsct-framework/                    # dev/source — version controlled in git
 │   ├── applications/ (README + _app.md.template)
 │   └── hosts/ (README + _host.md.template)
 └── examples/
-    ├── java-spring/               # filled example for Java/Spring stack
+    ├── java-spring/               # partly filled example for Java/Spring stack
     └── react-ts/                  # planned example, not filled yet
 ```
 
@@ -904,8 +904,10 @@ walk the surface end-to-end:
   9 more — `rsct_get_universe`, `rsct_get_topology`, `rsct_detect_onboarding`,
   `rsct_plan_authorize`/`_revoke`, `rsct_phase_review_start`/`_complete`,
   `rsct_plan_dispose` (keep|delete disposition for a plan's artifacts), and
-  `rsct_audit` (read-only report: install drift, mechanical-layer health,
-  open-phase age, and every plan at the project root).
+  `rsct_audit` (a report that never gates: install drift, mechanical-layer health,
+  open-phase age, and every plan at the project root; it writes only what the shared
+  loaders do — the log line of a rejected `.rsct.json`, and the one-time copy
+  of an old audit log to the repository).
 
 That's **7 + 7 + 17 + 9 = 40 tools**. Smoke: ask Claude to call
 `rsct_classify_task` with any task description and confirm the returned tier +
