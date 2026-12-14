@@ -4295,7 +4295,8 @@ read no contract at all. MEASURED (2026-12-14, git 2.34.1 and 2.56.1 on Linux, t
   `post-index-change`; `git status` runs the clean filter.
 - After a fast-forward to a version without a contract, no source holds it: before, the working tree and
   HEAD did. Moving the copy can make the gate read less.
-- With branch `feat` deleted on the remote and `feat/x` created, a fetch without `--prune` fails.
+- With branch `feat` deleted on the remote and `feat/x` created, a fetch without `--prune` fails. 2.34.1
+  says `cannot lock ref`, 2.56.1 only `some local refs could not be updated`.
 - An upstream that is a local branch (`branch.<name>.remote = .`) fetches nothing and returns 0.
 - `refs/remotes/origin/HEAD` does not exist after `git init` and `git remote add`; fetching
   `+HEAD:refs/rsct/default` gives the default branch in both cases.
@@ -4358,7 +4359,7 @@ a network call in those gates, and a fast-forward of the universe's copy.
 - Rebase and squash — they rewrite local commits, and what leaves the machine passes through the push.
 
 **What is given up, by name**: a merge done on GitHub is not seen. Someone with no access to the
-universe's remote pushes and merges by hand. An ssh process git started can outlive the 20 s. A contract sent
+universe's remote pushes and merges by hand. A process git started (ssh, for example) can outlive the 20 s. A contract sent
 between the fetch and the push is missed until the next one. The audit log that keeps the approval is a
 file on this machine (ADR-028). A repository that is itself a universe is never pushed by RSCT, even when it
 also holds an application. The address is compared without its credentials. An https remote that depends on

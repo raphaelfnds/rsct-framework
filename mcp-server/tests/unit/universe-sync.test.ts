@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appendAuditEntry } from '../../src/lib/audit-log.js'
 import { UNIVERSE_DEFAULT_REF, gatherContractFacts } from '../../src/lib/contract-facts.js'
 import { defaultGitExecutor } from '../../src/lib/git.js'
@@ -407,12 +407,13 @@ describe('what the fetch runs', () => {
     expect(git(lab.universe, 'rev-parse', 'release')).toBe(mine)
   })
 
-  it('is stopped at its time limit', () => {
+  it('is stopped at its time limit', async () => {
     git(lab.universe, 'config', 'remote.origin.uploadpack', marker(lab, 'slow', 'exec sleep 3'))
     const started = Date.now()
     const out = runQuietGit(lab.universe, ['fetch', 'origin'], [], 1000)
     expect({ ok: out.ok, timedOut: out.timedOut }).toEqual({ ok: false, timedOut: true })
     expect(Date.now() - started).toBeLessThan(2800)
+    await vi.waitFor(() => rmSync(lab.universe, { recursive: true, force: true }), { timeout: 20_000, interval: 250 })
   })
 
   it.skipIf(process.platform === 'win32')('has no terminal, so ssh cannot ask for a passphrase there', async () => {
@@ -516,6 +517,15 @@ describe('when the fetch cannot be trusted or fails', () => {
     const later = new Date(NOW.getTime() + 60_000)
     expect(syncForGate({ projectRoot: lab.project, config: null, now: later }, 'a push').reports[0]!.last_good).toBe(later.toISOString())
     expect(roots()).toEqual([expect.objectContaining({ last_good: later.toISOString(), last_result: 'synced' })])
+  })
+
+  it.each([
+    "error: cannot lock ref 'refs/remotes/origin/feat/x': 'refs/remotes/origin/feat' exists; cannot create 'refs/remotes/origin/feat/x'",
+    "error: some local refs could not be updated; try running\n 'git remote prune origin' to remove any old, conflicting branches",
+  ])('removes stale refs on a second try, in the words of an older and of a newer git: %s', (stderr) => {
+    const { fetcher, calls } = answers({ stderr }, { ok: true })
+    expect(gate(fetcher).refusal).toBeNull()
+    expect(calls.map((c) => c.includes('--prune'))).toEqual([false, true])
   })
 
   it('a deleted branch whose name became a folder: tries again and removes the stale ref only then', () => {

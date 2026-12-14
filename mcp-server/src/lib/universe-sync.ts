@@ -24,7 +24,7 @@ const QUIET_GIT_OPTIONS: readonly string[] = [
   '-c', 'maintenance.auto=false',
   '-c', 'submodule.recurse=false',
 ]
-const REF_LOCKED = /cannot lock ref|unable to update local ref|\.lock'/i
+const REF_LOCKED = /cannot lock ref|unable to update local ref|some local refs could not be updated|\.lock'/i
 const NO_REMOTE_HEAD = /couldn't find remote ref HEAD/i
 const DENIED = /authentication failed|permission denied|access denied|could not read (username|password)|repository not found|not authorized|requested url returned error: 40[13]/i
 const OFFLINE = /could not resolve|couldn't connect|failed to connect|connection (timed out|refused|reset)|network is unreachable|no route to host|operation timed out|temporary failure in name resolution/i
