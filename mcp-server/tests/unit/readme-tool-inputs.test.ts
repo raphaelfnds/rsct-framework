@@ -10,6 +10,28 @@ const entries = README.split(/\n(?=#{2,4} )/).flatMap((section) => {
   return heading ? [{ name: heading[1]!, section }] : []
 })
 
+const WITH_ENTRY = [
+  'rsct_status',
+  'rsct_load_context',
+  'rsct_get_decisions',
+  'rsct_get_knowledge',
+  'rsct_get_environments',
+  'rsct_get_architecture',
+  'rsct_get_universe',
+  'rsct_get_topology',
+  'rsct_detect_onboarding',
+  'rsct_check_premise',
+  'rsct_check_branch',
+  'rsct_check_secrets',
+  'rsct_check_edit_scope',
+  'rsct_request_commit',
+  'rsct_request_push',
+  'rsct_request_merge',
+  'rsct_request_rebase',
+  'rsct_plan_authorize',
+  'rsct_plan_revoke',
+]
+
 const withoutNested = (text: string): string => {
   let previous = ''
   let current = text
@@ -28,13 +50,12 @@ function documentedInputs(section: string): string[] {
 }
 
 describe('mcp-server/README.md tool entries — documented inputs (#83)', () => {
-  it('finds every entry (reddens if the heading of one is written in another form and its check would disappear)', () => {
-    const headings = README.match(/^#{2,6} .*\brsct_[a-z_]+/gm) ?? []
-    expect(headings.length).toBeGreaterThan(0)
-    expect(entries).toHaveLength(headings.length)
+  it('finds exactly the entries listed in this file (reddens if one is removed, added or its heading changes form)', () => {
+    expect(entries.map((e) => e.name)).toEqual(WITH_ENTRY)
+    expect(README.match(/^#{2,6} .*\brsct_[a-z_]+/gm)).toHaveLength(WITH_ENTRY.length)
   })
 
-  it.each(entries)('$name — the "- Input:" line names exactly the inputs the tool publishes (reddens if a schema gains, loses or renames one)', ({ name, section }) => {
+  it.each(entries)('$name — the list that opens the "- Input:" line names exactly the inputs the tool publishes (reddens if a schema gains, loses or renames one)', ({ name, section }) => {
     const tool = TOOLS.find((t) => t.name === name)
     expect(tool, `${name} is in the catalog`).toBeDefined()
     expect(documentedInputs(section).sort()).toEqual(Object.keys(tool!.inputSchema.properties ?? {}).sort())

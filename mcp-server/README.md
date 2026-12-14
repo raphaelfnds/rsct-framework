@@ -214,8 +214,8 @@ never deferred.
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**40 tools · 5 resources · tsc strict · ESM (server, three hook scripts,
-tree-sitter grammars in `grammars/`) · cross-platform (Windows / macOS / Linux)**
+**40 tools · 5 resources · tsc strict · ESM (server and three hook scripts) ·
+tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
 
@@ -335,8 +335,8 @@ resources should be browsable from the resource picker.
 This is the dev-owned checklist required to clear M1 and proceed to M2.
 Each row is one prompt / one verification.
 
-> Use a copy of [`tests/fixtures/sample-rsct/`](./tests/fixtures/) outside
-> this repository as the test project, with `git init` run in it. It has
+> Use a copy of [`tests/fixtures/sample-rsct/`](./tests/fixtures/sample-rsct/) outside
+> this repository as the test project, with `git init -b main` run in it. It has
 > `.rsct.json`, `documentation/decisions.md`, `documentation/knowledge/*`, a
 > plan and its progress file, sample modules and an impact analysis. The
 > rsct-framework repo itself is not an rsct project.
@@ -718,7 +718,8 @@ local guesses). The universe layout is **not** the project layout: a universe ha
 Fail-graceful: no universe linked, or governance unscaffolded → `universe_available: false`
 / empty `docs` with a hint (never an error). A `doc` slug that names no governance doc — one
 with a path separator, `..` or an absolute path included — is left out of `docs`, and a hint
-lists the slugs there are. `exists: false` means `docs/INDEX.md` is missing.
+lists the slugs there are (no hint with `scope: 'index'`, where `doc` is ignored). An entry
+with `exists: false` is a doc that could not be read, or a missing `docs/INDEX.md`.
 
 ### `rsct_get_topology`
 
@@ -1034,7 +1035,8 @@ Since 2.23.0 (ADR-039, ADR-040):
   2. **`.claude/settings.json` drift** (`rsct_request_commit` only) — the versioned settings file diverged from the baseline the SessionStart hook recorded and is not staged. Lists the new `permissions.allow[]` entries verbatim and offers three resolutions (stage / relocate to `settings.local.json` / discard). Report-only: it never stages, edits or discards, and it says nothing about a file you already staged.
 
 Approval consumption rule: never burn the approval on pre-mutation
-rejects. Only `recordConsumedApproval` AFTER a successful commit.
+rejects. `recordConsumedApproval` runs after a successful commit, or after
+a failed one that left HEAD moved or on another branch.
 
 **Post-mutation write failure surface** (closes M2-gate HIGH-2 / HIGH-3):
 on a successful commit, if `.rsct/audit.log` can't be appended OR
@@ -1046,9 +1048,10 @@ anti-replay persistence means the same dev_approval is replayable
 within the skew window. On a rejected call, and on a `mutation_failed`
 that left HEAD where it was, `anti_replay_persisted` is `null` (never
 attempted — approval not consumed by design). On a `mutation_failed`
-where HEAD moved or changed branch, a `dev_approval` counts as used:
-`anti_replay_persisted` says whether that was recorded, and the next
-attempt needs a fresh one.
+where HEAD moved or changed branch, this tool counts a `dev_approval` as
+used: `anti_replay_persisted` says whether that was recorded, and the next
+attempt needs a fresh one. `rsct_request_push`, `rsct_request_merge` and
+`rsct_request_rebase` return `null` on every `mutation_failed`.
 
 #### `rsct_request_push`
 
@@ -1889,7 +1892,9 @@ Dev-owned checklist required to clear M2 and start M3. Runs after the
 companion install (`bash scripts/install.sh`) and after
 `/rsct-setup` re-runs to install the SessionStart hook in the project.
 
-> Use the test project of the M1 validation guide.
+> Use the test project of the M1 validation guide, with a first commit, a
+> remote (a local bare repository is enough) that `main` was pushed to once by
+> hand (`git push -u origin main`), and a second branch to merge.
 
 ### Pre-flight
 
@@ -1947,8 +1952,8 @@ target platform" in the M2 sign-off — does NOT block the gate.
 - [ ] After 1 successful `rsct_request_commit`, `.rsct/audit.log` has a
       `{"event":"request_commit.committed", "sha_before":"...", "sha_after":"...", ...}` line.
 - [ ] After 1 rejected `rsct_request_push` (protected branch without
-      override), audit shows `{"event":"request_push.rejected","reject_kind":"protected_branch", ...}`.
-- [ ] After 1 override invocation, audit shows `{"event":"request_commit.override_invoked", "override_kind":"...", "override_reason":"...", ...}`.
+      `pre_merge_ack`), audit shows `{"event":"request_push.rejected", ..., "reject_kind":"pre_merge_ack_missing", ...}`.
+- [ ] After 1 override invocation on a commit, audit shows `{"event":"request_commit.override_invoked", "override_kind":"...", "override_reason":"...", ...}`.
 
 ### Sign-off (5-bullet M2 gate)
 
