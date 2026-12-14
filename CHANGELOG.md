@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.29.0] - 2026-12-14
+
 ### Added
 
 - **A roadmap and a requirements document in every project** (#163, ADR-054). `/rsct-setup` creates
