@@ -4,8 +4,10 @@
 > mandates calling `mcp__rsct__rsct_classify_task` and then
 > `mcp__rsct__rsct_phase_spec_start({ spec_ref })` **before**
 > presenting the plan described here. When you receive the dev's
-> explicit OK on a chosen option (or merged variant), call
+> explicit OK on a chosen option (or merged variant), write the approved
+> plan to `plan_<slug>.md` (item 6) and then call
 > `mcp__rsct__rsct_phase_spec_complete({ spec_ref, dev_approval })`
+> (plus `plan_slug` when it differs from `spec_ref`)
 > — this is the §C gate that promotes "ok opção A" in chat into an
 > auditable approval with an OS dialog. If `rsct-mcp` is not
 > installed, the prose contract below remains the full §B.
@@ -43,8 +45,13 @@ NEVER edit code without first presenting the user a plan containing:
    - **Existing ADRs (ADR-NNN)** — record alternatives already evaluated.
      Do not re-propose an alternative that an ADR already discarded without
      citing the ADR and stating why it should be re-opened.
-   - **Out of scope section** — explicit list of what this project does NOT
-     do. Proposals that touch out-of-scope areas must be flagged.
+   - **Out of scope** — what this project does NOT do: the section of that
+     name in `documentation/roadmap.md`, and the one in `decisions.md` while
+     it still lists anything. Proposals that touch it must be flagged.
+   - **`documentation/roadmap.md` and `documentation/requirements.md`** — the
+     vision, the open items (`RM-NNN`) and the requirements (`RF`, `RNF`) the
+     plan serves. While either is missing or still the empty template, offer to
+     fill it with the dev; never invent items or requirements.
    - **`CONVENTIONS.md` (project root), if present** — the project's
      *prescriptive* coding conventions (naming, schema/migration patterns,
      identifier language, the mold for a new module). **New code MUST conform**;
@@ -54,16 +61,35 @@ NEVER edit code without first presenting the user a plan containing:
      silently. `CONVENTIONS.md` is the standing *how*; `decisions.md` is the
      *why/when*.
 6. **Plan tracking files (after developer approval):**
-   **Immediately** after the dev approves the plan — *before writing any
-   code* — write two files at the project root. Do not defer this: the MCP
-   gate `rsct_phase_code_start` mechanically **rejects** the Code phase for
-   `standard`/`complex` tasks when `plan_<slug>.md` + `progress_<slug>.md`
-   are absent (pass `plan_slug`; override only with `override_plan_tracking`,
-   which needs a `dev_approval` and forces an OS dialog).
-   - `plan_<slug>.md` — the approved plan, using the framework template
-     `~/.rsct/doc-templates/plan_slug.md.template`.
-   - `progress_<slug>.md` — execution log, using the framework template
-     `~/.rsct/doc-templates/progress_slug.md.template`.
+   **Immediately** after the dev's OK in the chat — *before*
+   `rsct_phase_spec_complete` and before writing any code — write these files
+   at the project root:
+   - `plan_<slug>.md`, **at every tier above `trivial`** — the approved plan,
+     using the framework template `~/.rsct/doc-templates/plan_slug.md.template`
+     (a `small` task keeps it short). `rsct_phase_spec_complete` reads it and
+     **refuses** to close the phase without it.
+   - `progress_<slug>.md`, for `standard`/`complex` — execution log, using the
+     framework template `~/.rsct/doc-templates/progress_slug.md.template`.
+     `rsct_phase_code_start` mechanically **rejects** the Code phase for those
+     tiers when either file is absent (pass `plan_slug`; override only with
+     `override_plan_tracking`, which needs a `dev_approval` and forces an OS
+     dialog).
+
+   **Roadmap item (one line, checked).** The plan's `## Roadmap item` section
+   holds exactly one line: `RM-NNN — advances`, `RM-NNN — completes`, or
+   `outside the roadmap: <reason>`. The id must be an open item of
+   `documentation/roadmap.md`. No plan is blocked by a missing item: the dev
+   agrees to add it, or the plan declares itself outside, and that reason is
+   shown in the dialog and kept in the audit log. Never pick an unrelated item
+   just to pass. Fill `## Original request` with the dev's own words and
+   `## Acceptance criteria` with how one sees it is done.
+
+   **Keep the roadmap true, in the same change.** When the plan moves an item,
+   list `documentation/roadmap.md` in `scope_globs`, set the item to
+   `in progress` when work starts, and to `done` (for `completes`) in the last
+   commit before the integration — a phase reopened after that is refused,
+   because the item is already closed. Statuses only move forward; moving one
+   back, or removing an item, is the dev's call in the integration dialog.
 
    Templates live at the RSCT install root (`~/.rsct/`) — `/rsct-setup` never
    copies `doc-templates/` into the project, so a project-relative path does

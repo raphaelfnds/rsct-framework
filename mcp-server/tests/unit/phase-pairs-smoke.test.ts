@@ -76,6 +76,7 @@ describe('phase-spec start + complete', () => {
 
   it('complete advances to verification (next phase per RSCT)', async () => {
     setActivePhase('spec', 'feat-spec-smoke')
+    writeFileSync(join(tmpRoot, 'plan_feat-spec-smoke.md'), '## Roadmap item\n\noutside the roadmap: a fixture plan\n', 'utf8')
     const r = (await phaseSpecCompleteHandler(
       {
         project_root: tmpRoot,

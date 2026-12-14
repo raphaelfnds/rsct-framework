@@ -149,6 +149,16 @@ it is:
   being integrated) is **rejected before the OS dialog**. So it is no longer a
   pure self-attestation — you cannot stamp "done" while the plan's progress
   still shows open items.
+- **The roadmap is checked too (every merge, rebase/squash and push to a
+  protected branch).** RSCT reads the plan's `## Roadmap item` line and
+  `documentation/roadmap.md` at the commit being integrated, and refuses
+  before the OS dialog (`roadmap_not_updated`, `roadmap_line_invalid`) when a
+  plan that *completes* an item has not committed it as `done`, when one that
+  *advances* an item does not leave it `in progress`, or when an item is
+  `dropped` with no reason. An item that goes back or disappears is shown in
+  the dialog: the dev's Yes is the approval. With no plan file on this machine
+  the dialog says the line was not checked. It checks the FORM; whether the
+  roadmap tells the truth is yours to confirm with the dev.
 - The other two items — `adr_confirmed`, `issues_resolved` — remain **agent
   self-attestations** you confirm with the dev, not machine-checked facts. Set
   each true only after actually confirming it. When either is true, `note` must
@@ -162,7 +172,8 @@ it is:
 
 A push to a **non-protected** feature/WIP branch (e.g. to trigger CI on an
 open PR) does **not** require the ack — forcing an attestation there would
-only train dishonest "all true" stamps.
+only train dishonest "all true" stamps. When this branch has a plan, its dialog
+still shows whether the roadmap matches the plan's line; it never refuses for it.
 
 **Plan execution modes — one-at-a-time · batch (T3):**
 

@@ -71,7 +71,7 @@ For durable ADRs (append-only, chronological order):
 ```
 
 For out-of-scope items:
-Add to the "Out of scope" section with 1 descriptive line.
+Add 1 descriptive line to the "Out of scope" section of `documentation/roadmap.md`.
 
 **Binding an entry to the code it governs (optional):** any entry in either
 file may carry `**Applies to**: <glob>, <glob>` (paths relative to the project

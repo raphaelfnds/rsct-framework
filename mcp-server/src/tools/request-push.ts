@@ -70,6 +70,7 @@ import { agentReasonLine, protectedBranchLine, secretFindingLines } from '../lib
 import { baselineEntry, checkGitPrograms, programsDialogLines, programsStillSame } from '../lib/git-programs.js'
 import { ackDialogLines, driftRefusal, readDriftLock, resolvePinned } from '../lib/integration-gate.js'
 import { maskUrl, readFetchUrl, readPushOptions, readPushUrls, readSubmoduleMode, sameRepository } from '../lib/push-target.js'
+import { checkRoadmap, roadmapPushNotice, type RoadmapCheckRejectKind } from '../lib/roadmap-check.js'
 import { scanCommits } from '../lib/staged-scan.js'
 import { compileExtraPatterns, type SecretFinding } from '../lib/secrets.js'
 
@@ -135,6 +136,7 @@ export type RequestPushRejectKind =
   | 'programs_unreadable'
   | 'programs_changed'
   | 'programs_moved'
+  | RoadmapCheckRejectKind
 
 export interface RequestPushOutput {
   status: RequestPushStatus
@@ -222,7 +224,7 @@ function shownList(label: string, items: readonly string[]): string[] {
 export const requestPushTool: Tool = {
   name: 'rsct_request_push',
   description:
-    "§C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch; the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/…', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). On rejection the approval is NOT consumed.",
+    "§C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/…', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). On rejection the approval is NOT consumed.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -518,6 +520,7 @@ export async function requestPushHandler(
   if (!options.ok) return reject('push_options_unreadable', `${options.reason}, so the dialog cannot show what this push sends — nothing was pushed.`, { protected: branchProtected })
   const submodules = readSubmoduleMode(projectRoot, gitExecutor)
 
+  let roadmap: { facts: string[]; note: string[] } = { facts: [], note: [] }
   let pushedCommit: string | null = null
   if (!deleting) {
     const sent = sourceSha ?? (refspec.ok ? refspec.source : branch)
@@ -529,6 +532,27 @@ export async function requestPushHandler(
         `what this push sends ('${specLabel(sent, DIALOG_PATH_LIMIT)}') is not a commit — a tree, a blob, or a tag on one — so it cannot be scanned for secrets; the developer pushes it by hand in their own terminal. No dialog was shown.`,
         { protected: branchProtected },
       )
+    }
+    const source = refspec.ok ? refspec.source : branch
+    const planBranch = /^(?:head|@)$/i.test(source) ? gitState.branch : source
+    if (planBranch !== null && destinationRef?.startsWith('refs/heads/')) {
+      const roadmapArgs = { projectRoot, branch: planBranch, tip, executor: gitExecutor }
+      if (branchProtected) {
+        const checked = checkRoadmap({ ...roadmapArgs, since: rangeBase, replaces: refspec.ok && refspec.forced })
+        if (checked.refusal) {
+          return reject(checked.refusal.kind, `${checked.refusal.reason} Nothing was pushed and no dialog was shown.`, { protected: true })
+        }
+        if (checked.degraded !== null) {
+          appendAudit(
+            projectRoot,
+            { event: 'roadmap.check_degraded', tool: 'rsct_request_push', branch, remote, reason: checked.degraded },
+            config?.audit,
+          )
+        }
+        roadmap = checked
+      } else {
+        roadmap = roadmapPushNotice(roadmapArgs)
+      }
     }
     const range = scanRange({ remote, tip, fetchUrl: readFetchUrl(projectRoot, remote, gitExecutor), pushUrls, remotes: remoteNames })
     const extras = compileExtraPatterns(config?.secrets_extra_patterns ?? []).compiled
@@ -566,6 +590,7 @@ export async function requestPushHandler(
     ...(commitsScanned !== null && findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : []),
     ...secretFindingLines(projectRoot, 'push', findings),
     ...ack.facts,
+    ...roadmap.facts,
     ...shownList('Push option sent', options.value),
     ...programsDialogLines(projectRoot, 'push', 'push', programs.read, programs.fresh),
     ...(submodules === 'check' ? ['Submodules: checked, never pushed.'] : []),
@@ -583,6 +608,7 @@ export async function requestPushHandler(
     ...agentReasonLine('the protected branch', branchProtected ? rawOverrides.branch : undefined),
     ...agentReasonLine('the secret findings', findings.length > 0 ? rawOverrides.secrets : undefined),
     ...ack.note,
+    ...roadmap.note,
   ]
 
   const gate = await gateRequest({

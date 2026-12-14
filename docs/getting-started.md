@@ -70,7 +70,7 @@ updates what changed.
 | Artifact | What it is |
 |---|---|
 | `CLAUDE.md` | The governance rules the AI reads at session start, plus five conduct rules (§I–§M: critical review, short answers, questions in the chat, verify before claiming, an RSCT reference in commits, ADRs and issues). All five are on; setup asks once which to switch off, and later you can ask in the chat to switch any of them off or on. |
-| `documentation/` | Architecture, decisions, knowledge, and impact templates you fill over time. |
+| `documentation/` | Roadmap, requirements, architecture, decisions, knowledge, and impact templates you fill over time. Start with the roadmap: plans name its items. |
 | `.rsct.json` | Project config — protected branches, topology, the `install` block (the uninstall marker). |
 | Memory entries | Under `.claude/projects/.../memory/` — durable facts for the agent. |
 | `.claude/settings.json` | The SessionStart sanitizer hook and the two PreToolUse guards — edit scope and terminal (only if you opted into `rsct-mcp`). |
@@ -160,8 +160,13 @@ memorize the phases; the tools prompt you through them.
 The cycle is bracketed by a **plan-tracking gate**: for `standard`/`complex`
 tasks the **Code** phase won't start until the plan is written to disk
 (`plan_<slug>.md` + `progress_<slug>.md`), so the work stays anchored to an
-approved plan. The tools create these at the planning step, so a well-behaved
+approved plan. The agent writes these at the planning step, so a well-behaved
 flow never trips the gate (`trivial`/`small` tasks skip it).
+
+Before that, the **Specification** phase closes only when `plan_<slug>.md` is on disk,
+at every tier above `trivial`, and says in one line which item of
+`documentation/roadmap.md` it advances or completes, or that it is outside the roadmap
+and why. You see that line in the approval dialog.
 
 ## Next steps
 

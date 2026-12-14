@@ -9280,7 +9280,7 @@ var require_thread_stream = __commonJS({
     var { version: version2 } = require_package();
     var { EventEmitter } = __require("events");
     var { Worker } = __require("worker_threads");
-    var { join: join42 } = __require("path");
+    var { join: join43 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait();
     var {
@@ -9323,7 +9323,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join42(__dirname$1, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join43(__dirname$1, "lib", "worker.js");
       const worker = new Worker(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -9726,7 +9726,7 @@ var require_transport = __commonJS({
     init_esm_shims();
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join42, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
+    var { join: join43, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -9789,7 +9789,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join42(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join43(__dirname$1, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -9807,7 +9807,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline) {
-        target = bundlerOverrides["pino-worker"] || join42(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join43(__dirname$1, "worker.js");
         options.pipelines = [pipeline.map((dest) => {
           return {
             ...dest,
@@ -9829,7 +9829,7 @@ var require_transport = __commonJS({
           return origin;
         }
         if (origin === "pino/file") {
-          return join42(__dirname$1, "..", "file.js");
+          return join43(__dirname$1, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -10819,7 +10819,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join42 = ",";
+            let join43 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -10833,7 +10833,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join42 = `,
+                join43 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -10841,13 +10841,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join42;
+                res += join43;
               }
               const tmp = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join42}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join43}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -10868,7 +10868,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join42 = `,
+              join43 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -10882,13 +10882,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join42;
+                separator = join43;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join42;
+              separator = join43;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -10929,7 +10929,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join42 = ",";
+            let join43 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -10942,7 +10942,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join42 = `,
+                join43 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -10950,13 +10950,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join42;
+                res += join43;
               }
               const tmp = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join42}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join43}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -10969,7 +10969,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join42 = `,
+              join43 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -10978,7 +10978,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join42;
+                separator = join43;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -11036,20 +11036,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join43 = `,
+              const join44 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i2 = 0;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join43;
+                res2 += join44;
               }
               const tmp = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join43}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join44}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -11065,16 +11065,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join42 = `,
+            const join43 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join42, maximumBreadth);
+              res += stringifyTypedArray(value, join43, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join42;
+              separator = join43;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -11085,13 +11085,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join42;
+                separator = join43;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join42;
+              separator = join43;
             }
             if (separator !== "") {
               res = `
@@ -26109,10 +26109,10 @@ function readHeadBirth(projectRoot, executor = defaultGitExecutor) {
   }
   const ref = symbolic.stdout.trim();
   if (!ref.startsWith("refs/heads/")) return { status: "unknown", detail: `HEAD names ${JSON.stringify(ref)}, not a branch` };
-  const shown2 = executor(projectRoot, ["show-ref", "--verify", "--quiet", ref]);
-  if (shown2.ok) return { status: "born" };
-  if (shown2.exitCode === 1) return { status: "unborn", branch: ref.slice("refs/heads/".length) };
-  return { status: "unknown", detail: `git show-ref exited ${shown2.exitCode}` };
+  const shown3 = executor(projectRoot, ["show-ref", "--verify", "--quiet", ref]);
+  if (shown3.ok) return { status: "born" };
+  if (shown3.exitCode === 1) return { status: "unborn", branch: ref.slice("refs/heads/".length) };
+  return { status: "unknown", detail: `git show-ref exited ${shown3.exitCode}` };
 }
 function countRepositoryCommits(projectRoot, executor = defaultGitExecutor) {
   const r = executor(projectRoot, ["rev-list", "--all", "--reflog", "--count"]);
@@ -26294,14 +26294,14 @@ function anchorFor(projectRoot, deps = {}) {
 }
 function repositoryDialogLine(projectRoot) {
   const a = anchorFor(projectRoot);
-  const shown2 = specLabel(a.root.replace(/\\/g, "/"), DIALOG_PATH_LIMIT);
+  const shown3 = specLabel(a.root.replace(/\\/g, "/"), DIALOG_PATH_LIMIT);
   if (a.status === "relocated") {
-    return `Repository: ${shown2}
+    return `Repository: ${shown3}
 \u26A0 RSCT state resolves there, NOT at the folder you passed (${specLabel(resolve(projectRoot).replace(/\\/g, "/"), DIALOG_PATH_LIMIT)}).`;
   }
-  if (a.status === "not-applicable") return `Folder: ${shown2} (not a git repository)`;
-  if (a.status === "unavailable") return `Folder: ${shown2} (git could not confirm the repository)`;
-  return `Repository: ${shown2}`;
+  if (a.status === "not-applicable") return `Folder: ${shown3} (not a git repository)`;
+  if (a.status === "unavailable") return `Folder: ${shown3} (git could not confirm the repository)`;
+  return `Repository: ${shown3}`;
 }
 function resolveRepositoryAnchor(projectRoot, deps = {}) {
   const gitRead = deps.gitRead ?? safeGitRead;
@@ -28099,196 +28099,253 @@ function readDatabaseSwitches(start2, reader = defaultPackageReader) {
   return { database: parsed.json.database_guard !== false, test: parsed.json.database_test_guard !== false };
 }
 
-// src/tools/status.ts
-var statusInputSchema = external_exports.object({
-  project_root: external_exports.string().optional().describe("Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."),
-  update_check: external_exports.coerce.string().optional(),
-  decline_update: external_exports.coerce.string().optional()
+// src/lib/roadmap.ts
+init_esm_shims();
+
+// src/lib/dev-approval.ts
+init_esm_shims();
+var APPROVAL_CONSUMED_EVENT = "approval.consumed";
+var DevApprovalSchema = external_exports.object({
+  timestamp: external_exports.string().min(1, "timestamp required"),
+  action_scope: external_exports.string().min(1, "action_scope required"),
+  reason: external_exports.string().min(1, "reason required"),
+  override_protected_branch: external_exports.object({ reason: external_exports.string().min(1, "override reason required") }).strict().optional(),
+  override_secrets_check: external_exports.object({ reason: external_exports.string().min(1, "override reason required") }).strict().optional(),
+  override_contract_surface: external_exports.object({ reason: external_exports.string().min(1, "override reason required") }).strict().optional()
 }).strict();
-var statusTool = {
-  name: "rsct_status",
-  description: "Bootstrap check: returns whether the current project is rsct-managed (has .rsct.json), the project identity, protected branches, current git branch, and one-line hints for Claude. Always succeeds \u2014 degrades gracefully when not in an rsct project. Call this near the start of any session in an unfamiliar project. Some hints are addressed to the DEV, not to you (a newer release is available, the update check is off, install drift): surface those to them and let them answer \u2014 do not consume them silently, since they are emitted a bounded number of times and are then gone for good.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      project_root: {
-        type: "string",
-        description: "Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."
-      },
-      update_check: {
-        type: "string",
-        enum: ["on", "off"],
-        description: 'Turn the GitHub update check on or off for this machine. It is ON by default (an unauthenticated GET of the latest release tag, once a day, cached, suggestion-only \u2014 no project data is sent). Pass "off" only when the dev asks for it; "on" re-enables it.'
-      },
-      decline_update: {
-        type: "string",
-        description: 'Record that the dev declined a specific release, e.g. "v2.6.0" \u2014 that release is never raised again, a newer one asks once more. Only the release currently being offered is accepted; any other tag is rejected. Pass this ONLY when the dev has actually declined.'
-      }
-    },
-    additionalProperties: false
-  }
+var EXPECTED_SCOPE_TOKENS = {
+  rsct_request_commit: ["commit"],
+  rsct_request_push: ["push"],
+  rsct_request_merge: ["merge"],
+  rsct_request_rebase: ["rebase", "squash"],
+  rsct_phase_code_start: ["code_start"],
+  rsct_phase_verification_complete: ["verification_complete"],
+  rsct_phase_research_complete: ["research_complete"],
+  rsct_phase_spec_complete: ["spec_complete"],
+  rsct_phase_code_complete: ["code_complete"],
+  rsct_phase_review_complete: ["review_complete"],
+  rsct_phase_test_complete: ["test_complete"],
+  rsct_phase_abandon: ["phase_abandon"],
+  rsct_capture_issue: ["capture_issue"],
+  rsct_plan_authorize: ["plan_authorize"]
 };
-var MCP_VERSION = RSCT_MCP_VERSION;
-async function statusHandler(rawInput, deps = {}) {
-  const input = statusInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const git2 = readGitState(resolution.root);
-  const bootstrap = resolution.rsct_installed ? readThenStampBootstrap(resolution.root) : null;
-  const hints = buildStatusHints(resolution, git2);
-  if (bootstrap) hints.push(...bootstrapHints(bootstrap));
-  const worktree = readWorktreeInfo(resolution.root);
-  if (worktree.is_worktree) {
-    hints.push(
-      `Running in a linked git worktree${worktree.name ? ` ('${worktree.name}')` : ""} \u2014 RSCT phase-state and any plan-authorization token are this worktree's own; the audit log and the anti-reuse store are shared with the main worktree and its other linked worktrees (they resolve at the repository).`
-    );
+function expectedScopeTokens(toolName) {
+  return EXPECTED_SCOPE_TOKENS[toolName] ?? [];
+}
+function fabricationThresholdMs(modes) {
+  return modes?.fabrication_signal_threshold_ms ?? DEFAULT_FABRICATION_THRESHOLD_MS;
+}
+var BURST_WINDOW_MS = 1e4;
+var BURST_THRESHOLD_PRIOR = 3;
+var DEFAULT_SKEW_SECONDS = 180;
+var DEFAULT_FABRICATION_THRESHOLD_MS = 500;
+var MIN_REASON_LENGTH = 10;
+var APPROVALS_STORE_RELATIVE = ".rsct/approvals-seen.json";
+function resolveStorePath(projectRoot) {
+  return join(anchorFor(projectRoot).root, APPROVALS_STORE_RELATIVE);
+}
+function consumedInAudit(projectRoot, auditConfig, approval) {
+  let anyEverRecorded = false;
+  try {
+    const path2 = decideAuditPath(projectRoot, auditConfig).path;
+    if (!existsSync(path2)) return { thisApproval: false, anyEverRecorded };
+    for (const line2 of readFileSync(path2, "utf8").split("\n")) {
+      const trimmed = line2.trim();
+      if (trimmed.length === 0) continue;
+      if (!trimmed.includes(APPROVAL_CONSUMED_EVENT)) continue;
+      try {
+        const entry = JSON.parse(trimmed);
+        if (entry["event"] !== APPROVAL_CONSUMED_EVENT) continue;
+        anyEverRecorded = true;
+        if (entry["action_scope"] === approval.action_scope && entry["approval_timestamp"] === approval.timestamp) {
+          return { thisApproval: true, anyEverRecorded: true };
+        }
+      } catch {
+        continue;
+      }
+    }
+  } catch {
   }
-  const universe = getUniverse(resolution.config, resolution.root);
-  if (universe.hint) hints.push(universe.hint);
-  const topology = detectTopology(resolution.config, resolution.root, {}, universe);
-  if (topology.hint) hints.push(topology.hint);
-  applyUpdateMutations(input, deps.update, hints);
-  hints.push(...getUpdateNotice(deps.update).hints);
-  if (resolution.rsct_installed) {
-    const drift = getInstallDriftNotice({
-      projectRoot: resolution.root,
-      projectVersion: resolution.config?.rsct_version ?? null,
-      mcpVersion: MCP_VERSION
-    });
-    if (drift.hint) hints.push(drift.hint);
+  return { thisApproval: false, anyEverRecorded };
+}
+function loadStore(projectRoot) {
+  const path2 = resolveStorePath(projectRoot);
+  if (!existsSync(path2)) {
+    return { store: { version: 1, entries: [] }, corrupt: false, absent: true };
   }
-  const switches = readDatabaseSwitches(resolution.root);
-  const off = [!switches.database ? "database_guard" : null, !switches.test ? "database_test_guard" : null].filter((k) => k !== null);
-  if (off.length > 0) {
-    hints.push(
-      `For the DEV: the database guard is switched off in .rsct.json (${off.map((k) => `${k}: false`).join(", ")}) \u2014 ` + (!switches.database ? "commands that change a database are NOT refused in this project." : "the Laravel test check is off; other database-changing commands are still refused.") + " Switching it back on is the developer's own edit of .rsct.json."
-    );
+  try {
+    const raw = readFileSync(path2, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.entries)) {
+      return { store: { version: 1, entries: [] }, corrupt: true, absent: false };
+    }
+    return { store: parsed, corrupt: false, absent: false };
+  } catch {
+    return { store: { version: 1, entries: [] }, corrupt: true, absent: false };
+  }
+}
+function lastConsumedAt(store) {
+  let latest = null;
+  for (const entry of store.entries) {
+    const d = new Date(entry.consumed_at);
+    if (Number.isNaN(d.getTime())) continue;
+    if (!latest || d > latest) latest = d;
+  }
+  return latest;
+}
+function validateDevApproval(raw, options) {
+  const parsed = DevApprovalSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue2 = parsed.error.issues[0];
+    const reason = issue2 ? `dev_approval schema invalid at '${issue2.path.join(".") || "(root)"}': ${issue2.message}` : "dev_approval schema invalid";
+    return { status: "rejected", reason, fabrication_signals: [] };
+  }
+  const approval = parsed.data;
+  const now = options.now ?? /* @__PURE__ */ new Date();
+  const skewSeconds = options.approvalModes?.timestamp_skew_seconds ?? DEFAULT_SKEW_SECONDS;
+  const thresholdMs = fabricationThresholdMs(options.approvalModes);
+  const tsDate = new Date(approval.timestamp);
+  if (Number.isNaN(tsDate.getTime())) {
+    return {
+      status: "rejected",
+      reason: `dev_approval.timestamp is not a parseable date: ${approval.timestamp}`,
+      fabrication_signals: []
+    };
+  }
+  const diffMs = now.getTime() - tsDate.getTime();
+  const skewMs = skewSeconds * 1e3;
+  if (diffMs > skewMs) {
+    return {
+      status: "rejected",
+      reason: `dev_approval.timestamp is older than ${skewSeconds}s skew tolerance (diff=${Math.round(diffMs / 1e3)}s)`,
+      fabrication_signals: []
+    };
+  }
+  if (diffMs < -skewMs) {
+    return {
+      status: "rejected",
+      reason: `dev_approval.timestamp is more than ${skewSeconds}s in the future (diff=${Math.round(-diffMs / 1e3)}s)`,
+      fabrication_signals: []
+    };
+  }
+  const { store, corrupt, absent } = loadStore(options.projectRoot);
+  const signals = [];
+  if (corrupt) signals.push("approvals_store_corrupt");
+  const audit = consumedInAudit(options.projectRoot, options.auditConfig, approval);
+  if (absent && audit.anyEverRecorded) signals.push("approvals_store_absent");
+  const reused = store.entries.some(
+    (e) => e.action_scope === approval.action_scope && e.timestamp === approval.timestamp
+  ) || audit.thisApproval;
+  if (reused) {
+    return {
+      status: "rejected",
+      reason: `dev_approval reused (action_scope='${approval.action_scope}', timestamp='${approval.timestamp}')`,
+      fabrication_signals: signals
+    };
+  }
+  if (approval.reason.trim().length < MIN_REASON_LENGTH) {
+    signals.push("reason_too_short");
+  }
+  const lastConsumed = lastConsumedAt(store);
+  if (lastConsumed) {
+    const gapMs = now.getTime() - lastConsumed.getTime();
+    if (gapMs >= 0 && gapMs < thresholdMs) {
+      signals.push("implausibly_fast");
+    }
+  }
+  if (detectScopeMismatch(approval.action_scope, options.toolName)) {
+    signals.push("scope_mismatch");
+  }
+  if (detectBurstPattern(store, now)) {
+    signals.push("burst_pattern");
   }
   return {
-    mcp_server: { name: "rsct-mcp", version: MCP_VERSION },
-    rsct_installed: resolution.rsct_installed,
-    project: {
-      root: resolution.root,
-      app_name: resolution.config?.app?.name ?? null,
-      org_slug: resolution.config?.app?.org ?? null,
-      rsct_version: resolution.config?.rsct_version ?? null,
-      protected_branches: resolution.rsct_installed ? effectiveProtectedList(resolution.config ?? void 0).list : [],
-      test_framework: resolution.config?.test_framework ?? null
-    },
-    git: git2,
-    worktree,
-    universe: universe.block,
-    topology: topology.block,
-    hints
+    status: "valid",
+    approval,
+    fabrication_signals: signals,
+    must_force_dialog: signals.length > 0
   };
 }
-function applyUpdateMutations(input, opts, hints) {
-  if (input.update_check === void 0 && input.decline_update === void 0) return;
-  const killed = isUpdateCheckKilled(opts);
-  const CANNOT_READ = "The update-check cache (~/.rsct/update-check.json) exists but cannot be read or parsed \u2014 nothing was changed. Delete that file to reset it; the framework will recreate it.";
-  const show = (v) => v.length > 40 ? `${v.slice(0, 40)}\u2026` : v;
-  let turnedOff = false;
-  if (input.update_check !== void 0) {
-    const mode = input.update_check.trim().toLowerCase();
-    if (mode === "on" || mode === "off") {
-      const r = setUpdateCheckConsent(mode, opts);
-      if (!r.ok) {
-        hints.push(
-          r.reason === "unreadable" ? CANNOT_READ : "Could not persist the update_check setting (the cache file is not writable) \u2014 the check is unchanged."
-        );
-      } else if (mode === "off") {
-        turnedOff = true;
-        hints.push(
-          'Update check turned OFF for this machine \u2014 no release will be reported and no network call is made. Reversible with update_check:"on".'
-        );
-      } else {
-        hints.push(
-          killed ? "Update check turned ON in the config file, but RSCT_UPDATE_CHECK=off is set in this environment and takes precedence \u2014 no release will be reported until that variable is unset." : "Update check turned ON for this machine \u2014 new releases are reported once a day."
-        );
-      }
-    } else {
-      hints.push(`Ignored update_check:"${show(input.update_check)}" \u2014 expected "on" or "off".`);
+function detectScopeMismatch(actionScope, toolName) {
+  if (!toolName) return false;
+  const expected = expectedScopeTokens(toolName);
+  if (expected.length === 0) return false;
+  const firstToken = actionScope.split(":")[0] ?? "";
+  return !expected.includes(firstToken);
+}
+function detectBurstPattern(store, now) {
+  const cutoff = now.getTime() - BURST_WINDOW_MS;
+  let recent = 0;
+  for (const entry of store.entries) {
+    const t = new Date(entry.consumed_at).getTime();
+    if (Number.isNaN(t)) continue;
+    if (t >= cutoff) {
+      recent++;
+      if (recent >= BURST_THRESHOLD_PRIOR) return true;
     }
   }
-  if (input.decline_update !== void 0) {
-    const r = declineUpdateTag(input.decline_update, opts);
-    if (r.ok) {
-      hints.push(
-        turnedOff ? `Release v${r.tag} declined and recorded \u2014 though the update check was just turned off in this same call, so nothing will be reported until it is turned back on.` : `Release v${r.tag} declined \u2014 it will not be raised again on this machine; a newer release will ask once.`
-      );
-    } else if (r.reason === "mismatch") {
-      hints.push(
-        `Decline ignored: "${show(input.decline_update)}" is not the release being offered (v${r.tag}). Only the release named in the update hint can be declined \u2014 nothing was recorded.`
-      );
-    } else if (r.reason === "no_offer") {
-      hints.push("Decline ignored: no newer release is currently being offered \u2014 nothing was recorded.");
-    } else if (r.reason === "unreadable") {
-      hints.push(CANNOT_READ);
-    } else {
-      hints.push("Could not persist the decline (the cache file is not writable) \u2014 nothing was recorded.");
-    }
-  }
+  return false;
 }
-var BOOTSTRAP_STALE_MIN = Math.round(BOOTSTRAP_STALE_MS / 6e4);
-function bootstrapHints(refresh) {
-  const { marker, read, write } = refresh;
-  if (write === null) {
-    return [
-      `\u26A0 .rsct/phase-state.json exists but could not be parsed (${truncateForHint(read.parse_error ?? "unknown error")}) \u2014 the \xA70 bootstrap marker was deliberately NOT written. Stamping it would have replaced the file with a fresh marker and nothing else, discarding whatever plan authorization or classify verdict it still holds. ${UNREADABLE_STATE_ADVICE}`
-    ];
+function recordConsumedApproval(approval, options) {
+  const path2 = resolveStorePath(options.projectRoot);
+  const now = options.now ?? /* @__PURE__ */ new Date();
+  try {
+    const auditPath = decideAuditPath(options.projectRoot, options.auditConfig).path;
+    ensureParentDir(auditPath);
+    appendFileSync(
+      auditPath,
+      JSON.stringify({
+        ts: now.toISOString(),
+        event: APPROVAL_CONSUMED_EVENT,
+        action_scope: approval.action_scope,
+        approval_timestamp: approval.timestamp
+      }) + "\n",
+      "utf8"
+    );
+    protectRelocatedState(options.projectRoot);
+  } catch {
   }
-  const hints = [];
-  const recorded = write.ok;
-  if (marker.status === "missing" && marker.bootstrap_at !== null) {
-    hints.push(
-      `\u26A0 The recorded bootstrap_at value ('${truncateForHint(marker.bootstrap_at, 40)}') is not a parseable timestamp${recorded ? " \u2014 this rsct_status call replaced it" : ", and this call could not replace it (see below)"}.`
-    );
-  } else if (marker.status === "missing") {
-    hints.push(
-      recorded ? `\u2139 No \xA70 bootstrap marker was on record for this project \u2014 this rsct_status call recorded one, so the session baseline starts now. Next: rsct_load_context, which loads plan, decisions and knowledge.` : `\u2139 No \xA70 bootstrap marker is on record for this project, and this call could not record one (see below). Next: rsct_load_context, which loads plan, decisions and knowledge.`
-    );
-  } else if (marker.status === "stale") {
-    const min = Math.round((marker.age_ms ?? 0) / 6e4);
-    hints.push(
-      recorded ? `\u2139 \xA70 was last recorded ${min} min ago (stale window ${BOOTSTRAP_STALE_MIN} min) \u2014 this rsct_status call refreshed it. If this session has been running since then, re-run rsct_load_context so plan, decisions and knowledge are current too.` : `\u2139 \xA70 was last recorded ${min} min ago (stale window ${BOOTSTRAP_STALE_MIN} min) and this call could not refresh it (see below). Re-run rsct_load_context so plan, decisions and knowledge are current.`
-    );
+  try {
+    ensureParentDir(path2);
+    const { store } = loadStore(options.projectRoot);
+    store.entries.push({
+      action_scope: approval.action_scope,
+      timestamp: approval.timestamp,
+      consumed_at: now.toISOString()
+    });
+    const tmp = `${path2}.tmp`;
+    writeFileSync(tmp, JSON.stringify(store, null, 2), { encoding: "utf8" });
+    renameSync(tmp, path2);
+    protectRelocatedState(options.projectRoot);
+    return { ok: true, path: path2 };
+  } catch (err2) {
+    return {
+      ok: false,
+      path: path2,
+      error: err2 instanceof Error ? err2.message : String(err2)
+    };
   }
-  const writeHint = bootstrapWriteFailureHint(
-    write,
-    "rsct_status",
-    marker.status === "fresh"
-  );
-  if (writeHint) hints.push(writeHint);
-  return hints;
-}
-function buildStatusHints(resolution, git2) {
-  const hints = [];
-  if (!resolution.rsct_installed) {
-    hints.push(
-      "No .rsct.json found in this project \u2014 rsct-mcp tools are available but project-level governance is not configured. Suggest running /rsct-setup to initialize."
-    );
-    return hints;
-  }
-  const protected_branches = effectiveProtectedList(resolution.config ?? void 0).list;
-  if (git2.available && git2.branch && protected_branches.includes(git2.branch)) {
-    hints.push(
-      `Working on the protected branch '${git2.branch}' needs a derived branch (feat/, fix/, chore/, docs/) for any mutating work \u2014 confirm with the dev before proposing changes.`
-    );
-  }
-  if (git2.available && git2.is_clean === false) {
-    hints.push(
-      "Working tree has uncommitted changes \u2014 surface them in the next plan/spec phase so they are not lost."
-    );
-  }
-  if (!resolution.config?.test_framework) {
-    hints.push(
-      "No test_framework recorded in .rsct.json \u2014 the testing strategy needs explicit dev input until detected."
-    );
-  }
-  return hints;
 }
 
-// src/tools/load-context.ts
+// src/lib/generated-marker.ts
 init_esm_shims();
+var MARKER = /^<!-- RSCT-GENERATED\b[^\n]*\bsha256-body=([a-f0-9]{64})\b/;
+var MAX_BYTES = 4 * 1024 * 1024;
+function isUntouchedTemplate(path2) {
+  let bytes;
+  try {
+    if (statSync(path2).size > MAX_BYTES) return false;
+    bytes = readFileSync(path2);
+  } catch {
+    return false;
+  }
+  const lf = bytes.indexOf(10);
+  if (lf < 0) return false;
+  const sha = MARKER.exec(bytes.subarray(0, lf).toString("utf8"))?.[1];
+  if (sha === void 0) return false;
+  const body2 = Buffer.from(bytes.subarray(lf + 1).filter((byte) => byte !== 13));
+  return createHash("sha256").update(body2).digest("hex") === sha;
+}
 
 // src/lib/plan.ts
 init_esm_shims();
@@ -28376,6 +28433,15 @@ function findPlanByBranch(projectRoot, branch) {
   const claimed = enumeratePlanFiles(projectRoot).map((entry) => ({ slug: entry.slug, row: extractPlanMetadata(entry.path).branch })).filter((entry) => entry.row !== null);
   const winner = claimed.find((entry) => entry.row === branch) ?? claimed.find((entry) => branchKey(entry.row) === wanted);
   return winner ? findPlanBySlug(projectRoot, winner.slug) : null;
+}
+function planDocOfBranch(projectRoot, branch) {
+  const wanted = branchKey(branch);
+  for (const pattern of [/^plan_.+\.md$/, /^spec_.+\.md$/]) {
+    const claimed = enumeratePlanFiles(projectRoot, pattern).map((entry) => ({ path: entry.path, row: extractPlanMetadata(entry.path).branch }));
+    const winner = claimed.find((entry) => entry.row === branch) ?? claimed.find((entry) => entry.row !== null && branchKey(entry.row) === wanted);
+    if (winner) return winner.path;
+  }
+  return null;
 }
 function branchPlansHaveOpenItems(projectRoot, branches) {
   const plans = branches.filter((branch) => branch !== null && branch.length > 0).map((branch) => findPlanByBranch(projectRoot, branch)).filter((plan) => plan !== null);
@@ -28600,6 +28666,391 @@ function readPlanFilePhases(path2) {
     return [];
   }
 }
+
+// src/lib/roadmap.ts
+var ROADMAP_FILE = "documentation/roadmap.md";
+var REQUIREMENTS_FILE = "documentation/requirements.md";
+var ROADMAP_STATUSES = ["planned", "in progress", "done", "dropped"];
+var ROADMAP_HORIZONS = ["now", "next", "later"];
+var FENCE2 = /^\s*(```|~~~)/;
+var RULE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
+var BULLET = /^\s*[-*+]\s+/;
+var TODO = /^<TODO\b[^>]*>$/i;
+var ITEM_HEADING = new RegExp(String.raw`^#{2,3}\s+(RM-\d{1,12})` + ENTRY_HEADING_SEPARATOR + String.raw`(.+?)\s*$`);
+var ITEM_ID = /\bRM-\d+\b/;
+var FIELD = /^\s*(?:[-*+]\s+)?\*\*(Status|Horizon)(?:\*\*\s*:|:\*\*)\s*(.*?)\s*$/i;
+var STATUS = /^(planned|in[ -]progress|done|dropped)(?:\s*[—–:-]\s*(.*)|\s*\((.*)\)\s*)?$/i;
+var STARTS_A_LINE = /^(?:[-*+]\s+|RM-\d|outside the roadmap\b)/i;
+var ITEM_LINE = /^(RM-\d{1,12})\s*[—–:-]\s*([A-Za-z]+)\.?$/;
+var OUTSIDE_LINE = /^outside the roadmap\b\s*(?:[—–:-]\s*)?(.*)$/i;
+var VISION_CHARS = 600;
+function visibleLines(text2) {
+  const out2 = [];
+  let inFence = false;
+  let inComment = false;
+  for (const raw of text2.split(/\r\n?|\n/)) {
+    let line2 = raw;
+    if (!inFence) {
+      let kept = "";
+      while (line2.length > 0) {
+        if (inComment) {
+          const end = line2.indexOf("-->");
+          if (end < 0) break;
+          inComment = false;
+          line2 = line2.slice(end + 3);
+          continue;
+        }
+        const start2 = line2.indexOf("<!--");
+        if (start2 < 0) {
+          kept += line2;
+          break;
+        }
+        kept += line2.slice(0, start2);
+        inComment = true;
+        line2 = line2.slice(start2 + 4);
+      }
+      line2 = kept;
+    }
+    if (FENCE2.test(line2)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) out2.push(line2);
+  }
+  return out2;
+}
+function sectionLines(lines2, heading, end) {
+  const at = lines2.findIndex((line2) => heading.test(line2));
+  if (at < 0) return null;
+  const rest = lines2.slice(at + 1);
+  const stop2 = rest.findIndex((line2) => end.test(line2));
+  return stop2 < 0 ? rest : rest.slice(0, stop2);
+}
+function paragraphs(lines2, startsNew) {
+  const out2 = [];
+  let open2 = false;
+  for (const raw of lines2) {
+    const line2 = raw.trim();
+    if (line2 === "" || RULE.test(line2)) {
+      open2 = false;
+      continue;
+    }
+    if (open2 && !startsNew.test(line2)) out2[out2.length - 1] += ` ${line2}`;
+    else out2.push(line2);
+    open2 = true;
+  }
+  return out2.map((entry) => entry.replace(BULLET, "").trim()).filter((entry) => entry !== "" && !TODO.test(entry));
+}
+function parseStatus(value) {
+  const match = STATUS.exec(value.replace(/`/g, "").trim());
+  if (!match?.[1]) return { status: null, note: "" };
+  return {
+    status: match[1].toLowerCase().replace("-", " "),
+    note: (match[2] ?? match[3] ?? "").trim()
+  };
+}
+function parseHorizon(value) {
+  const word = value.replace(/`/g, "").trim().toLowerCase();
+  return ROADMAP_HORIZONS.find((horizon) => horizon === word) ?? null;
+}
+function reasonHolds(reason) {
+  const text2 = reason.replace(/`/g, "").trim();
+  return text2.length >= MIN_REASON_LENGTH && !PLACEHOLDER.test(text2);
+}
+function parseRoadmap(text2) {
+  const lines2 = visibleLines(text2);
+  const vision = paragraphs(sectionLines(lines2, /^##\s+Vision\b/i, /^#{1,2}\s/) ?? [], BULLET);
+  const outOfScope = paragraphs(sectionLines(lines2, /^##\s+Out of scope\b/i, /^#{1,2}\s/) ?? [], BULLET);
+  const items = [];
+  let current = null;
+  for (const line2 of lines2) {
+    const heading = ITEM_HEADING.exec(line2);
+    if (heading?.[1] && heading[2]) {
+      current = { id: heading[1], title: heading[2], status: null, status_note: "", horizon: null };
+      items.push(current);
+      continue;
+    }
+    if (/^#{1,3}\s/.test(line2) || RULE.test(line2)) {
+      current = null;
+      continue;
+    }
+    const field = current === null ? null : FIELD.exec(line2);
+    if (current === null || !field?.[1]) continue;
+    if (field[1].toLowerCase() === "horizon") {
+      current.horizon ??= parseHorizon(field[2] ?? "");
+    } else if (current.status === null) {
+      const read = parseStatus(field[2] ?? "");
+      current.status = read.status;
+      current.status_note = read.note;
+    }
+  }
+  return {
+    vision: vision.length > 0 ? makeExcerpt(vision.join(" "), { maxChars: VISION_CHARS }) : null,
+    out_of_scope: outOfScope,
+    items,
+    ids_unparsed: items.length === 0 && lines2.some((line2) => ITEM_ID.test(line2))
+  };
+}
+function locate(projectRoot, file) {
+  const slash = file.lastIndexOf("/");
+  const folder2 = file.slice(0, slash);
+  const name2 = file.slice(slash + 1);
+  let entries;
+  try {
+    entries = readdirSync(join(projectRoot, folder2));
+  } catch {
+    return { state: "absent", found_as: null };
+  }
+  if (entries.includes(name2)) return { state: "exact", found_as: file };
+  const twin = entries.find((entry) => entry.toLowerCase() === name2);
+  return twin === void 0 ? { state: "absent", found_as: null } : { state: "wrong_case", found_as: `${folder2}/${twin}` };
+}
+function readText(path2) {
+  try {
+    return readFileSync(path2, "utf8");
+  } catch {
+    return null;
+  }
+}
+function readDoc(projectRoot, file) {
+  const at = locate(projectRoot, file);
+  if (at.state !== "exact") return { state: at.state, found_as: at.found_as, text: "" };
+  const path2 = join(projectRoot, file);
+  const text2 = readText(path2);
+  if (text2 === null) return { state: "unreadable", found_as: file, text: "" };
+  return { state: isUntouchedTemplate(path2) ? "skeleton" : "present", found_as: file, text: text2 };
+}
+function readRoadmap(projectRoot) {
+  const doc = readDoc(projectRoot, ROADMAP_FILE);
+  const parsed = parseRoadmap(doc.state === "present" ? doc.text : "");
+  if (doc.state !== "present") return { ...parsed, state: doc.state, found_as: doc.found_as };
+  const state = parsed.ids_unparsed ? "ids_unparsed" : parsed.items.length === 0 ? "no_items" : "ok";
+  return { ...parsed, state, found_as: doc.found_as };
+}
+function readPlanRoadmapLine(planText) {
+  const section = sectionLines(visibleLines(planText), /^#{2,3}\s+Roadmap item\b/i, /^#{1,6}\s/);
+  if (section === null) return { ok: false, problem: "section_missing" };
+  const found = paragraphs(section.filter((line2) => !/^\s*>/.test(line2)), STARTS_A_LINE);
+  if (found.length === 0) return { ok: false, problem: "line_missing" };
+  if (found.length > 1) return { ok: false, problem: "several_lines" };
+  const outside = OUTSIDE_LINE.exec(found[0].replace(/^[`*]+|[`*]+$/g, "").trim());
+  if (outside) {
+    const reason = (outside[1] ?? "").trim();
+    return reasonHolds(reason) ? { ok: true, line: { relation: "outside", reason } } : { ok: false, problem: "reason_too_short" };
+  }
+  const item = ITEM_LINE.exec(found[0].replace(/[`*]/g, "").trim());
+  const word = item?.[2]?.toLowerCase();
+  if (item?.[1] && (word === "advances" || word === "completes")) return { ok: true, line: { relation: word, item: item[1] } };
+  return { ok: false, problem: "malformed" };
+}
+function renameAdvice(foundAs, file) {
+  return `${foundAs ?? file} differs from ${file} only in letter case \u2014 rename it: git mv '${foundAs ?? file}' '${file}'`;
+}
+function docHint(file, state, foundAs) {
+  if (state === "absent") return `${file} is missing \u2014 run /rsct-setup in this project to create it, then fill it with the developer.`;
+  if (state === "wrong_case") return `${renameAdvice(foundAs, file)}.`;
+  if (state === "unreadable") return `${file} exists but could not be read \u2014 check its permissions.`;
+  if (state === "skeleton") return `${file} is still the empty template \u2014 offer to fill it with the developer.`;
+  return null;
+}
+function projectDocHints(projectRoot) {
+  return [ROADMAP_FILE, REQUIREMENTS_FILE].map((file) => {
+    const doc = readDoc(projectRoot, file);
+    return docHint(file, doc.state, doc.found_as);
+  }).filter((hint) => hint !== null);
+}
+
+// src/tools/status.ts
+var statusInputSchema = external_exports.object({
+  project_root: external_exports.string().optional().describe("Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."),
+  update_check: external_exports.coerce.string().optional(),
+  decline_update: external_exports.coerce.string().optional()
+}).strict();
+var statusTool = {
+  name: "rsct_status",
+  description: "Bootstrap check: returns whether the current project is rsct-managed (has .rsct.json), the project identity, protected branches, current git branch, and one-line hints for Claude (among them a roadmap or requirements document that is missing or still the empty template). Always succeeds \u2014 degrades gracefully when not in an rsct project. Call this near the start of any session in an unfamiliar project. Some hints are addressed to the DEV, not to you (a newer release is available, the update check is off, install drift): surface those to them and let them answer \u2014 do not consume them silently, since they are emitted a bounded number of times and are then gone for good.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      project_root: {
+        type: "string",
+        description: "Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."
+      },
+      update_check: {
+        type: "string",
+        enum: ["on", "off"],
+        description: 'Turn the GitHub update check on or off for this machine. It is ON by default (an unauthenticated GET of the latest release tag, once a day, cached, suggestion-only \u2014 no project data is sent). Pass "off" only when the dev asks for it; "on" re-enables it.'
+      },
+      decline_update: {
+        type: "string",
+        description: 'Record that the dev declined a specific release, e.g. "v2.6.0" \u2014 that release is never raised again, a newer one asks once more. Only the release currently being offered is accepted; any other tag is rejected. Pass this ONLY when the dev has actually declined.'
+      }
+    },
+    additionalProperties: false
+  }
+};
+var MCP_VERSION = RSCT_MCP_VERSION;
+async function statusHandler(rawInput, deps = {}) {
+  const input = statusInputSchema.parse(rawInput ?? {});
+  const resolution = resolveProjectRoot(input.project_root);
+  const git2 = readGitState(resolution.root);
+  const bootstrap = resolution.rsct_installed ? readThenStampBootstrap(resolution.root) : null;
+  const hints = buildStatusHints(resolution, git2);
+  if (bootstrap) hints.push(...bootstrapHints(bootstrap));
+  const worktree = readWorktreeInfo(resolution.root);
+  if (worktree.is_worktree) {
+    hints.push(
+      `Running in a linked git worktree${worktree.name ? ` ('${worktree.name}')` : ""} \u2014 RSCT phase-state and any plan-authorization token are this worktree's own; the audit log and the anti-reuse store are shared with the main worktree and its other linked worktrees (they resolve at the repository).`
+    );
+  }
+  const universe = getUniverse(resolution.config, resolution.root);
+  if (universe.hint) hints.push(universe.hint);
+  const topology = detectTopology(resolution.config, resolution.root, {}, universe);
+  if (topology.hint) hints.push(topology.hint);
+  applyUpdateMutations(input, deps.update, hints);
+  hints.push(...getUpdateNotice(deps.update).hints);
+  if (resolution.rsct_installed) {
+    const drift = getInstallDriftNotice({
+      projectRoot: resolution.root,
+      projectVersion: resolution.config?.rsct_version ?? null,
+      mcpVersion: MCP_VERSION
+    });
+    if (drift.hint) hints.push(drift.hint);
+    hints.push(...projectDocHints(resolution.root));
+  }
+  const switches = readDatabaseSwitches(resolution.root);
+  const off = [!switches.database ? "database_guard" : null, !switches.test ? "database_test_guard" : null].filter((k) => k !== null);
+  if (off.length > 0) {
+    hints.push(
+      `For the DEV: the database guard is switched off in .rsct.json (${off.map((k) => `${k}: false`).join(", ")}) \u2014 ` + (!switches.database ? "commands that change a database are NOT refused in this project." : "the Laravel test check is off; other database-changing commands are still refused.") + " Switching it back on is the developer's own edit of .rsct.json."
+    );
+  }
+  return {
+    mcp_server: { name: "rsct-mcp", version: MCP_VERSION },
+    rsct_installed: resolution.rsct_installed,
+    project: {
+      root: resolution.root,
+      app_name: resolution.config?.app?.name ?? null,
+      org_slug: resolution.config?.app?.org ?? null,
+      rsct_version: resolution.config?.rsct_version ?? null,
+      protected_branches: resolution.rsct_installed ? effectiveProtectedList(resolution.config ?? void 0).list : [],
+      test_framework: resolution.config?.test_framework ?? null
+    },
+    git: git2,
+    worktree,
+    universe: universe.block,
+    topology: topology.block,
+    hints
+  };
+}
+function applyUpdateMutations(input, opts, hints) {
+  if (input.update_check === void 0 && input.decline_update === void 0) return;
+  const killed = isUpdateCheckKilled(opts);
+  const CANNOT_READ = "The update-check cache (~/.rsct/update-check.json) exists but cannot be read or parsed \u2014 nothing was changed. Delete that file to reset it; the framework will recreate it.";
+  const show = (v) => v.length > 40 ? `${v.slice(0, 40)}\u2026` : v;
+  let turnedOff = false;
+  if (input.update_check !== void 0) {
+    const mode = input.update_check.trim().toLowerCase();
+    if (mode === "on" || mode === "off") {
+      const r = setUpdateCheckConsent(mode, opts);
+      if (!r.ok) {
+        hints.push(
+          r.reason === "unreadable" ? CANNOT_READ : "Could not persist the update_check setting (the cache file is not writable) \u2014 the check is unchanged."
+        );
+      } else if (mode === "off") {
+        turnedOff = true;
+        hints.push(
+          'Update check turned OFF for this machine \u2014 no release will be reported and no network call is made. Reversible with update_check:"on".'
+        );
+      } else {
+        hints.push(
+          killed ? "Update check turned ON in the config file, but RSCT_UPDATE_CHECK=off is set in this environment and takes precedence \u2014 no release will be reported until that variable is unset." : "Update check turned ON for this machine \u2014 new releases are reported once a day."
+        );
+      }
+    } else {
+      hints.push(`Ignored update_check:"${show(input.update_check)}" \u2014 expected "on" or "off".`);
+    }
+  }
+  if (input.decline_update !== void 0) {
+    const r = declineUpdateTag(input.decline_update, opts);
+    if (r.ok) {
+      hints.push(
+        turnedOff ? `Release v${r.tag} declined and recorded \u2014 though the update check was just turned off in this same call, so nothing will be reported until it is turned back on.` : `Release v${r.tag} declined \u2014 it will not be raised again on this machine; a newer release will ask once.`
+      );
+    } else if (r.reason === "mismatch") {
+      hints.push(
+        `Decline ignored: "${show(input.decline_update)}" is not the release being offered (v${r.tag}). Only the release named in the update hint can be declined \u2014 nothing was recorded.`
+      );
+    } else if (r.reason === "no_offer") {
+      hints.push("Decline ignored: no newer release is currently being offered \u2014 nothing was recorded.");
+    } else if (r.reason === "unreadable") {
+      hints.push(CANNOT_READ);
+    } else {
+      hints.push("Could not persist the decline (the cache file is not writable) \u2014 nothing was recorded.");
+    }
+  }
+}
+var BOOTSTRAP_STALE_MIN = Math.round(BOOTSTRAP_STALE_MS / 6e4);
+function bootstrapHints(refresh) {
+  const { marker, read, write } = refresh;
+  if (write === null) {
+    return [
+      `\u26A0 .rsct/phase-state.json exists but could not be parsed (${truncateForHint(read.parse_error ?? "unknown error")}) \u2014 the \xA70 bootstrap marker was deliberately NOT written. Stamping it would have replaced the file with a fresh marker and nothing else, discarding whatever plan authorization or classify verdict it still holds. ${UNREADABLE_STATE_ADVICE}`
+    ];
+  }
+  const hints = [];
+  const recorded = write.ok;
+  if (marker.status === "missing" && marker.bootstrap_at !== null) {
+    hints.push(
+      `\u26A0 The recorded bootstrap_at value ('${truncateForHint(marker.bootstrap_at, 40)}') is not a parseable timestamp${recorded ? " \u2014 this rsct_status call replaced it" : ", and this call could not replace it (see below)"}.`
+    );
+  } else if (marker.status === "missing") {
+    hints.push(
+      recorded ? `\u2139 No \xA70 bootstrap marker was on record for this project \u2014 this rsct_status call recorded one, so the session baseline starts now. Next: rsct_load_context, which loads plan, decisions and knowledge.` : `\u2139 No \xA70 bootstrap marker is on record for this project, and this call could not record one (see below). Next: rsct_load_context, which loads plan, decisions and knowledge.`
+    );
+  } else if (marker.status === "stale") {
+    const min = Math.round((marker.age_ms ?? 0) / 6e4);
+    hints.push(
+      recorded ? `\u2139 \xA70 was last recorded ${min} min ago (stale window ${BOOTSTRAP_STALE_MIN} min) \u2014 this rsct_status call refreshed it. If this session has been running since then, re-run rsct_load_context so plan, decisions and knowledge are current too.` : `\u2139 \xA70 was last recorded ${min} min ago (stale window ${BOOTSTRAP_STALE_MIN} min) and this call could not refresh it (see below). Re-run rsct_load_context so plan, decisions and knowledge are current.`
+    );
+  }
+  const writeHint = bootstrapWriteFailureHint(
+    write,
+    "rsct_status",
+    marker.status === "fresh"
+  );
+  if (writeHint) hints.push(writeHint);
+  return hints;
+}
+function buildStatusHints(resolution, git2) {
+  const hints = [];
+  if (!resolution.rsct_installed) {
+    hints.push(
+      "No .rsct.json found in this project \u2014 rsct-mcp tools are available but project-level governance is not configured. Suggest running /rsct-setup to initialize."
+    );
+    return hints;
+  }
+  const protected_branches = effectiveProtectedList(resolution.config ?? void 0).list;
+  if (git2.available && git2.branch && protected_branches.includes(git2.branch)) {
+    hints.push(
+      `Working on the protected branch '${git2.branch}' needs a derived branch (feat/, fix/, chore/, docs/) for any mutating work \u2014 confirm with the dev before proposing changes.`
+    );
+  }
+  if (git2.available && git2.is_clean === false) {
+    hints.push(
+      "Working tree has uncommitted changes \u2014 surface them in the next plan/spec phase so they are not lost."
+    );
+  }
+  if (!resolution.config?.test_framework) {
+    hints.push(
+      "No test_framework recorded in .rsct.json \u2014 the testing strategy needs explicit dev input until detected."
+    );
+  }
+  return hints;
+}
+
+// src/tools/load-context.ts
+init_esm_shims();
 
 // src/lib/decisions.ts
 init_esm_shims();
@@ -29149,7 +29600,7 @@ var loadContextInputSchema = external_exports.object({
 }).strict();
 var loadContextTool = {
   name: "rsct_load_context",
-  description: "Session-bootstrap call \u2014 returns a structured snapshot of the project's current rsct state: identity, git, active plan (slug/status/branch), decisions summary, available knowledge categories, and contextual hints. Call this at the start of any non-trivial conversation in an rsct project before formulating a plan. Always succeeds \u2014 degrades gracefully when not in an rsct project.",
+  description: "Session-bootstrap call \u2014 returns a structured snapshot of the project's current rsct state: identity, git, active plan (slug/status/branch), decisions summary, roadmap (vision, out-of-scope list, items in progress or due now), available knowledge categories, and contextual hints. Call this at the start of any non-trivial conversation in an rsct project before formulating a plan. Always succeeds \u2014 degrades gracefully when not in an rsct project.",
   inputSchema: {
     type: "object",
     properties: {
@@ -29169,6 +29620,43 @@ var loadContextTool = {
   }
 };
 var MCP_VERSION2 = RSCT_MCP_VERSION;
+var ROADMAP_LIST_LIMIT = 20;
+var ROADMAP_TEXT_LIMIT = 200;
+function oneLine(text2) {
+  return makeExcerpt(text2, { maxLines: 1, maxChars: ROADMAP_TEXT_LIMIT });
+}
+function isCurrent(item) {
+  return item.status === "in progress" || item.horizon === "now" && item.status !== "done" && item.status !== "dropped";
+}
+function summarizeRoadmap(roadmap) {
+  const current = roadmap.items.filter(isCurrent);
+  return {
+    state: roadmap.state,
+    path: ROADMAP_FILE,
+    vision: roadmap.vision,
+    out_of_scope: roadmap.out_of_scope.slice(0, ROADMAP_LIST_LIMIT).map(oneLine),
+    out_of_scope_omitted: Math.max(0, roadmap.out_of_scope.length - ROADMAP_LIST_LIMIT),
+    current_items: current.slice(0, ROADMAP_LIST_LIMIT).map(({ id, title, status, horizon }) => ({ id, title: oneLine(title), status, horizon })),
+    current_items_omitted: Math.max(0, current.length - ROADMAP_LIST_LIMIT),
+    items_total: roadmap.items.length
+  };
+}
+function roadmapHints(roadmap) {
+  if (roadmap.state === "unreadable") {
+    return [`${ROADMAP_FILE} exists but could not be read \u2014 treat the empty roadmap block as UNKNOWN, not as "none".`];
+  }
+  if (roadmap.state === "wrong_case") return [`${renameAdvice(roadmap.found_as, ROADMAP_FILE)}. Until then the roadmap block is empty.`];
+  if (roadmap.state === "ids_unparsed") {
+    return [
+      `${ROADMAP_FILE} mentions RM ids but no item could be parsed \u2014 treat items_total of 0 as UNKNOWN, not as "none". An item heading is '### RM-NNN' (one to twelve digits), a separator (one of \u2014 \u2013 - :) and a title.`
+    ];
+  }
+  const unread = roadmap.items.filter((item) => item.status === null).map((item) => item.id);
+  if (unread.length === 0) return [];
+  return [
+    `${ROADMAP_FILE}: no readable **Status** in ${unread.slice(0, ROADMAP_LIST_LIMIT).join(", ")}${unread.length > ROADMAP_LIST_LIMIT ? `, and ${unread.length - ROADMAP_LIST_LIMIT} more` : ""} \u2014 it is one of ${ROADMAP_STATUSES.join(", ")}.`
+  ];
+}
 function buildActivePhase(projectRoot) {
   const read = readPhaseState(projectRoot);
   if (!read.exists || !read.state) return null;
@@ -29201,6 +29689,7 @@ async function loadContextHandler(rawInput) {
   const active_plan = findActivePlan(resolution.root);
   const active_phase = buildActivePhase(resolution.root);
   const decisionsSnapshot = readDecisions(resolution.root);
+  const roadmap = readRoadmap(resolution.root);
   const knowledge = readKnowledgeIndex(resolution.root);
   const bootstrap = resolution.rsct_installed ? readThenStampBootstrap(resolution.root, { clearStale: true }) : null;
   const excerptCount = input.decisions_excerpt_count;
@@ -29217,6 +29706,7 @@ async function loadContextHandler(rawInput) {
     decisions: decisionsSnapshot
   });
   if (bootstrap) next_action_hints.push(...bootstrapHints2(bootstrap));
+  if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap));
   if (universe.hint) next_action_hints.push(universe.hint);
   if (topology.hint) next_action_hints.push(topology.hint);
   if (resolution.rsct_installed && active_plan?.branch && git2.branch !== active_plan.branch) {
@@ -29276,6 +29766,7 @@ async function loadContextHandler(rawInput) {
       recent_premises,
       recent_adrs
     },
+    roadmap: summarizeRoadmap(roadmap),
     knowledge,
     universe: universe.block,
     topology: topology.block,
@@ -30077,8 +30568,8 @@ function quoted(text2) {
   return `"${specLabel(text2)}"`;
 }
 function inlineList(items, limit) {
-  const shown2 = items.slice(0, limit).map(quoted).join(", ");
-  return items.length > limit ? `${shown2} \u2026 and ${items.length - limit} more` : shown2;
+  const shown3 = items.slice(0, limit).map(quoted).join(", ");
+  return items.length > limit ? `${shown3} \u2026 and ${items.length - limit} more` : shown3;
 }
 function shownLimit(report) {
   return report === null ? DIALOG_UNCUT : DIALOG_LIST_SHOWN;
@@ -30111,10 +30602,10 @@ function findingActionLines(projectRoot, tool, actions, titleOf) {
     return `#${i2 + 1} ${a.finding_id} [${a.action}]${title ? ` ${title}` : ""}${a.note ? ` \u2014 note: ${a.note}` : ""}`;
   };
   const report = actions.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "findings", `Findings and the agent's actions for one ${tool} approval`, actions.map(full)) : null;
-  const shown2 = report === null ? actions : actions.slice(0, DIALOG_LIST_SHOWN);
-  const facts = [`Findings and the action the agent proposes for each (${actions.length}):`, ...shown2.map((a, i2) => `#${i2 + 1} [${a.action}]`)];
-  if (shown2.length < actions.length) facts.push(`\u2026 and ${actions.length - shown2.length} more \u2014 full list: ${report}`);
-  const agent = shown2.map((a, i2) => {
+  const shown3 = report === null ? actions : actions.slice(0, DIALOG_LIST_SHOWN);
+  const facts = [`Findings and the action the agent proposes for each (${actions.length}):`, ...shown3.map((a, i2) => `#${i2 + 1} [${a.action}]`)];
+  if (shown3.length < actions.length) facts.push(`\u2026 and ${actions.length - shown3.length} more \u2014 full list: ${report}`);
+  const agent = shown3.map((a, i2) => {
     const title = titleOf(a.finding_id);
     return `#${i2 + 1} ${specLabel(a.finding_id, 60)}${title ? ` \u2014 ${specLabel(title, 80)}` : ""}${a.note ? ` \u2014 note: ${specLabel(a.note, 80)}` : ""}`;
   });
@@ -30826,10 +31317,10 @@ function appliesToHints(corpus, files) {
   const hints = [];
   const lines2 = [...files === null ? [] : unmatchedGlobs(corpus, files), ...corpus.line_issues];
   if (lines2.length > 0) {
-    const shown2 = lines2.slice(0, ISSUES_SHOWN).join("; ");
+    const shown3 = lines2.slice(0, ISSUES_SHOWN).join("; ");
     const more = lines2.length > ISSUES_SHOWN ? ` \u2026 and ${lines2.length - ISSUES_SHOWN} more` : "";
     hints.push(
-      `"Applies to" problems (${lines2.length}): ${shown2}${more}. A refused glob, or one that matches no file, is not used; an entry left with no usable glob is listed for no change by path, and still applies everywhere, like a decision without the line.`
+      `"Applies to" problems (${lines2.length}): ${shown3}${more}. A refused glob, or one that matches no file, is not used; an entry left with no usable glob is listed for no change by path, and still applies everywhere, like a decision without the line.`
     );
   }
   if (files === null && corpus.entries.length > 0) {
@@ -30848,8 +31339,8 @@ function markedLabel(hit) {
   return `${shortLabel(hit)}${mark}`;
 }
 function hitLabels(hits2) {
-  const shown2 = hits2.slice(0, DIALOG_LIST_SHOWN).map(shortLabel).join(", ");
-  return hits2.length > DIALOG_LIST_SHOWN ? `${shown2} \u2026 and ${hits2.length - DIALOG_LIST_SHOWN} more` : shown2;
+  const shown3 = hits2.slice(0, DIALOG_LIST_SHOWN).map(shortLabel).join(", ");
+  return hits2.length > DIALOG_LIST_SHOWN ? `${shown3} \u2026 and ${hits2.length - DIALOG_LIST_SHOWN} more` : shown3;
 }
 function hitDetailLines(hits2) {
   const lines2 = hits2.slice(0, DETAIL_LINES_SHOWN).map((hit) => `- ${markedLabel(hit)} \u2014 ${specLabel(hit.entry.title, 120)}: ${specLabel(hit.path, 200)} matches ${specLabel(hit.glob, 120)}`);
@@ -30904,11 +31395,11 @@ function reviewDecisionCoverage(projectRoot, repo) {
     'Decisions whose "Applies to" line covers the changed files',
     hits2.map((hit) => `${markedLabel(hit)} \u2014 ${hit.entry.title} \u2014 ${hit.path} matches ${hit.glob}`)
   ) : null;
-  const shown2 = hits2.slice(0, DIALOG_LIST_SHOWN);
-  facts.push(`Decisions whose "Applies to" line covers the changed files (${hits2.length}): ${shown2.map(markedLabel).join(", ")}`);
-  if (shown2.length < hits2.length) facts.push(`\u2026 and ${hits2.length - shown2.length} more \u2014 full list: ${report ?? "the report could not be written"}`);
+  const shown3 = hits2.slice(0, DIALOG_LIST_SHOWN);
+  facts.push(`Decisions whose "Applies to" line covers the changed files (${hits2.length}): ${shown3.map(markedLabel).join(", ")}`);
+  if (shown3.length < hits2.length) facts.push(`\u2026 and ${hits2.length - shown3.length} more \u2014 full list: ${report ?? "the report could not be written"}`);
   if (corpus.head === "no_commit") facts.push("No commit yet: nothing can be marked as added since HEAD.");
-  const agent = ["Titles of those decisions, from the decisions files:", ...shown2.map((hit) => `${shortLabel(hit)} \u2014 ${specLabel(hit.entry.title, 80)}`)];
+  const agent = ["Titles of those decisions, from the decisions files:", ...shown3.map((hit) => `${shortLabel(hit)} \u2014 ${specLabel(hit.entry.title, 80)}`)];
   return { ids, added_since_head: added, changed_since_head: changed, report, facts, agent };
 }
 
@@ -31232,12 +31723,12 @@ function parseEnvFileAt(projectRoot, relPath) {
   } catch {
     return null;
   }
-  const basename6 = relPath.split("/").pop() ?? relPath;
-  const isProperties = /\.properties$/i.test(basename6);
-  const isEnv = /^\.env/.test(basename6);
+  const basename8 = relPath.split("/").pop() ?? relPath;
+  const isProperties = /\.properties$/i.test(basename8);
+  const isEnv = /^\.env/.test(basename8);
   if (!isProperties && !isEnv) return null;
   const format = isProperties ? "properties" : "env";
-  const profile = isProperties ? getProfileFromBasename(basename6) : null;
+  const profile = isProperties ? getProfileFromBasename(basename8) : null;
   const entries = isProperties ? parseProperties(content) : parseDotEnv(content);
   return { path: relPath, format, profile, entries };
 }
@@ -31958,13 +32449,13 @@ function readConfigSources(projectRoot, config2, executor) {
 function readRoot(path2, executor) {
   const facts = { path: path2, branch: null, head: null, upstreamRef: null, upstream: null, notes: [], graphs: [] };
   facts.graphs.push({ source: "working tree", graph: readContracts(path2) });
-  const locate2 = executor(path2, ["rev-parse", "--show-toplevel", "--show-prefix"]);
-  if (!locate2.ok) {
-    const why = (locate2.stderr || locate2.error || "").trim().split(/\r?\n/)[0] ?? "";
+  const locate3 = executor(path2, ["rev-parse", "--show-toplevel", "--show-prefix"]);
+  if (!locate3.ok) {
+    const why = (locate3.stderr || locate3.error || "").trim().split(/\r?\n/)[0] ?? "";
     facts.notes.push(`not a git repository, or git refused to read it${why.length > 0 ? ` (${specLabel(why, PIECE)})` : ""}, so only its working tree is read`);
     return facts;
   }
-  const [top, prefix = ""] = locate2.stdout.split(/\r?\n/);
+  const [top, prefix = ""] = locate3.stdout.split(/\r?\n/);
   const gitTop = top && top.length > 0 ? top : path2;
   const file = `${prefix}contracts.json`;
   const symbolic = git(executor, path2, ["symbolic-ref", "-q", "HEAD"])?.trim() ?? "";
@@ -32357,10 +32848,10 @@ function impactHints(corpus, files) {
   const entries = corpus.docs.map((doc) => ({ label: doc.path, globs: doc.globs }));
   const lines2 = [...files === null ? [] : unmatchedGlobs({ entries }, files), ...corpus.line_issues];
   if (lines2.length > 0) {
-    const shown2 = lines2.slice(0, ISSUES_SHOWN2).join("; ");
+    const shown3 = lines2.slice(0, ISSUES_SHOWN2).join("; ");
     const more = lines2.length > ISSUES_SHOWN2 ? ` \u2026 and ${lines2.length - ISSUES_SHOWN2} more` : "";
     hints.push(
-      `"Applies to" problems in ${IMPACT_DIR} (${lines2.length}): ${shown2}${more}. A refused glob, or one that matches no file, is not used; the impact doc is still matched by its file name.`
+      `"Applies to" problems in ${IMPACT_DIR} (${lines2.length}): ${shown3}${more}. A refused glob, or one that matches no file, is not used; the impact doc is still matched by its file name.`
     );
   }
   if (files === null && corpus.docs.some((doc) => doc.globs.length > 0)) {
@@ -32548,14 +33039,14 @@ function impactOfPaths(root, paths) {
   let remaining = IMPORTERS_LISTED_MAX;
   let truncated = false;
   const importers = walk2.by_seed.map((entry) => {
-    const shown2 = Math.min(entry.listed.length, IMPORTERS_PER_PATH, remaining);
-    remaining -= shown2;
-    if (shown2 < entry.count) truncated = true;
+    const shown3 = Math.min(entry.listed.length, IMPORTERS_PER_PATH, remaining);
+    remaining -= shown3;
+    if (shown3 < entry.count) truncated = true;
     return {
       path: entry.seed,
       count: entry.count,
       direct: entry.direct,
-      listed: entry.listed.slice(0, shown2).map((i2) => ({ file: i2.file, depth: i2.depth }))
+      listed: entry.listed.slice(0, shown3).map((i2) => ({ file: i2.file, depth: i2.depth }))
     };
   });
   const coverage = impactCoverageLine(walk2.uncovered_seeds, walk2.declared.length, walk2.stats.files_scanned);
@@ -33468,7 +33959,7 @@ function topOf(path2, deps) {
     current = parent;
   }
 }
-function locate(root, file, deps) {
+function locate2(root, file, deps) {
   const fromRoot = deps.relative(root, file);
   if (deps.isAbsolute(fromRoot)) {
     return fromRoot.startsWith(NETWORK_ROOT) ? { where: "unverifiable" } : { where: "outside" };
@@ -33501,11 +33992,11 @@ function judgeEditScope(args2, deps = nativeScopePaths) {
   const root = deps.canonical(args2.projectRoot);
   const given = asTheClientReads(args2.filePath, deps);
   const typed = deps.isAbsolute(given) ? deps.resolve(given) : deps.resolve(args2.baseDir ?? args2.projectRoot, given);
-  if (locate(root, typed, deps).where === "unverifiable") {
+  if (locate2(root, typed, deps).where === "unverifiable") {
     return { status: "out_of_scope", why: "network_path" };
   }
   const file = deps.canonical(typed);
-  const located = locate(root, file, deps);
+  const located = locate2(root, file, deps);
   if (located.where === "unverifiable") {
     return { status: "out_of_scope", why: "network_path" };
   }
@@ -38114,7 +38605,7 @@ var EntryType;
   EntryType2[EntryType2["Marker"] = 0] = "Marker";
   EntryType2[EntryType2["Element"] = 1] = "Element";
 })(EntryType || (EntryType = {}));
-var MARKER = { type: EntryType.Marker };
+var MARKER2 = { type: EntryType.Marker };
 var FormattingElementList = class {
   constructor(treeAdapter) {
     this.treeAdapter = treeAdapter;
@@ -38165,7 +38656,7 @@ var FormattingElementList = class {
   }
   //Mutations
   insertMarker() {
-    this.entries.unshift(MARKER);
+    this.entries.unshift(MARKER2);
   }
   pushElement(element, token) {
     this._ensureNoahArkCondition(element);
@@ -38195,7 +38686,7 @@ var FormattingElementList = class {
    * @see https://html.spec.whatwg.org/multipage/parsing.html#clear-the-list-of-active-formatting-elements-up-to-the-last-marker
    */
   clearToLastMarker() {
-    const markerIdx = this.entries.indexOf(MARKER);
+    const markerIdx = this.entries.indexOf(MARKER2);
     if (markerIdx === -1) {
       this.entries.length = 0;
     } else {
@@ -48373,8 +48864,8 @@ async function findDeadSymbols(input) {
   };
 }
 function listed(items) {
-  const shown2 = items.slice(0, HINT_LIST_LIMIT).join(", ");
-  return items.length > HINT_LIST_LIMIT ? `${shown2} and ${items.length - HINT_LIST_LIMIT} more` : shown2;
+  const shown3 = items.slice(0, HINT_LIST_LIMIT).join(", ");
+  return items.length > HINT_LIST_LIMIT ? `${shown3} and ${items.length - HINT_LIST_LIMIT} more` : shown3;
 }
 function hintsFor(input, corpus, candidates, dead, unknown2, publicExempted) {
   const hints = [];
@@ -48877,231 +49368,6 @@ function ackDialogLines(ack) {
   };
 }
 
-// src/lib/dev-approval.ts
-init_esm_shims();
-var APPROVAL_CONSUMED_EVENT = "approval.consumed";
-var DevApprovalSchema = external_exports.object({
-  timestamp: external_exports.string().min(1, "timestamp required"),
-  action_scope: external_exports.string().min(1, "action_scope required"),
-  reason: external_exports.string().min(1, "reason required"),
-  override_protected_branch: external_exports.object({ reason: external_exports.string().min(1, "override reason required") }).strict().optional(),
-  override_secrets_check: external_exports.object({ reason: external_exports.string().min(1, "override reason required") }).strict().optional(),
-  override_contract_surface: external_exports.object({ reason: external_exports.string().min(1, "override reason required") }).strict().optional()
-}).strict();
-var EXPECTED_SCOPE_TOKENS = {
-  rsct_request_commit: ["commit"],
-  rsct_request_push: ["push"],
-  rsct_request_merge: ["merge"],
-  rsct_request_rebase: ["rebase", "squash"],
-  rsct_phase_code_start: ["code_start"],
-  rsct_phase_verification_complete: ["verification_complete"],
-  rsct_phase_research_complete: ["research_complete"],
-  rsct_phase_spec_complete: ["spec_complete"],
-  rsct_phase_code_complete: ["code_complete"],
-  rsct_phase_review_complete: ["review_complete"],
-  rsct_phase_test_complete: ["test_complete"],
-  rsct_phase_abandon: ["phase_abandon"],
-  rsct_capture_issue: ["capture_issue"],
-  rsct_plan_authorize: ["plan_authorize"]
-};
-function expectedScopeTokens(toolName) {
-  return EXPECTED_SCOPE_TOKENS[toolName] ?? [];
-}
-function fabricationThresholdMs(modes) {
-  return modes?.fabrication_signal_threshold_ms ?? DEFAULT_FABRICATION_THRESHOLD_MS;
-}
-var BURST_WINDOW_MS = 1e4;
-var BURST_THRESHOLD_PRIOR = 3;
-var DEFAULT_SKEW_SECONDS = 180;
-var DEFAULT_FABRICATION_THRESHOLD_MS = 500;
-var MIN_REASON_LENGTH = 10;
-var APPROVALS_STORE_RELATIVE = ".rsct/approvals-seen.json";
-function resolveStorePath(projectRoot) {
-  return join(anchorFor(projectRoot).root, APPROVALS_STORE_RELATIVE);
-}
-function consumedInAudit(projectRoot, auditConfig, approval) {
-  let anyEverRecorded = false;
-  try {
-    const path2 = decideAuditPath(projectRoot, auditConfig).path;
-    if (!existsSync(path2)) return { thisApproval: false, anyEverRecorded };
-    for (const line2 of readFileSync(path2, "utf8").split("\n")) {
-      const trimmed = line2.trim();
-      if (trimmed.length === 0) continue;
-      if (!trimmed.includes(APPROVAL_CONSUMED_EVENT)) continue;
-      try {
-        const entry = JSON.parse(trimmed);
-        if (entry["event"] !== APPROVAL_CONSUMED_EVENT) continue;
-        anyEverRecorded = true;
-        if (entry["action_scope"] === approval.action_scope && entry["approval_timestamp"] === approval.timestamp) {
-          return { thisApproval: true, anyEverRecorded: true };
-        }
-      } catch {
-        continue;
-      }
-    }
-  } catch {
-  }
-  return { thisApproval: false, anyEverRecorded };
-}
-function loadStore(projectRoot) {
-  const path2 = resolveStorePath(projectRoot);
-  if (!existsSync(path2)) {
-    return { store: { version: 1, entries: [] }, corrupt: false, absent: true };
-  }
-  try {
-    const raw = readFileSync(path2, "utf8");
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.entries)) {
-      return { store: { version: 1, entries: [] }, corrupt: true, absent: false };
-    }
-    return { store: parsed, corrupt: false, absent: false };
-  } catch {
-    return { store: { version: 1, entries: [] }, corrupt: true, absent: false };
-  }
-}
-function lastConsumedAt(store) {
-  let latest = null;
-  for (const entry of store.entries) {
-    const d = new Date(entry.consumed_at);
-    if (Number.isNaN(d.getTime())) continue;
-    if (!latest || d > latest) latest = d;
-  }
-  return latest;
-}
-function validateDevApproval(raw, options) {
-  const parsed = DevApprovalSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issue2 = parsed.error.issues[0];
-    const reason = issue2 ? `dev_approval schema invalid at '${issue2.path.join(".") || "(root)"}': ${issue2.message}` : "dev_approval schema invalid";
-    return { status: "rejected", reason, fabrication_signals: [] };
-  }
-  const approval = parsed.data;
-  const now = options.now ?? /* @__PURE__ */ new Date();
-  const skewSeconds = options.approvalModes?.timestamp_skew_seconds ?? DEFAULT_SKEW_SECONDS;
-  const thresholdMs = fabricationThresholdMs(options.approvalModes);
-  const tsDate = new Date(approval.timestamp);
-  if (Number.isNaN(tsDate.getTime())) {
-    return {
-      status: "rejected",
-      reason: `dev_approval.timestamp is not a parseable date: ${approval.timestamp}`,
-      fabrication_signals: []
-    };
-  }
-  const diffMs = now.getTime() - tsDate.getTime();
-  const skewMs = skewSeconds * 1e3;
-  if (diffMs > skewMs) {
-    return {
-      status: "rejected",
-      reason: `dev_approval.timestamp is older than ${skewSeconds}s skew tolerance (diff=${Math.round(diffMs / 1e3)}s)`,
-      fabrication_signals: []
-    };
-  }
-  if (diffMs < -skewMs) {
-    return {
-      status: "rejected",
-      reason: `dev_approval.timestamp is more than ${skewSeconds}s in the future (diff=${Math.round(-diffMs / 1e3)}s)`,
-      fabrication_signals: []
-    };
-  }
-  const { store, corrupt, absent } = loadStore(options.projectRoot);
-  const signals = [];
-  if (corrupt) signals.push("approvals_store_corrupt");
-  const audit = consumedInAudit(options.projectRoot, options.auditConfig, approval);
-  if (absent && audit.anyEverRecorded) signals.push("approvals_store_absent");
-  const reused = store.entries.some(
-    (e) => e.action_scope === approval.action_scope && e.timestamp === approval.timestamp
-  ) || audit.thisApproval;
-  if (reused) {
-    return {
-      status: "rejected",
-      reason: `dev_approval reused (action_scope='${approval.action_scope}', timestamp='${approval.timestamp}')`,
-      fabrication_signals: signals
-    };
-  }
-  if (approval.reason.trim().length < MIN_REASON_LENGTH) {
-    signals.push("reason_too_short");
-  }
-  const lastConsumed = lastConsumedAt(store);
-  if (lastConsumed) {
-    const gapMs = now.getTime() - lastConsumed.getTime();
-    if (gapMs >= 0 && gapMs < thresholdMs) {
-      signals.push("implausibly_fast");
-    }
-  }
-  if (detectScopeMismatch(approval.action_scope, options.toolName)) {
-    signals.push("scope_mismatch");
-  }
-  if (detectBurstPattern(store, now)) {
-    signals.push("burst_pattern");
-  }
-  return {
-    status: "valid",
-    approval,
-    fabrication_signals: signals,
-    must_force_dialog: signals.length > 0
-  };
-}
-function detectScopeMismatch(actionScope, toolName) {
-  if (!toolName) return false;
-  const expected = expectedScopeTokens(toolName);
-  if (expected.length === 0) return false;
-  const firstToken = actionScope.split(":")[0] ?? "";
-  return !expected.includes(firstToken);
-}
-function detectBurstPattern(store, now) {
-  const cutoff = now.getTime() - BURST_WINDOW_MS;
-  let recent = 0;
-  for (const entry of store.entries) {
-    const t = new Date(entry.consumed_at).getTime();
-    if (Number.isNaN(t)) continue;
-    if (t >= cutoff) {
-      recent++;
-      if (recent >= BURST_THRESHOLD_PRIOR) return true;
-    }
-  }
-  return false;
-}
-function recordConsumedApproval(approval, options) {
-  const path2 = resolveStorePath(options.projectRoot);
-  const now = options.now ?? /* @__PURE__ */ new Date();
-  try {
-    const auditPath = decideAuditPath(options.projectRoot, options.auditConfig).path;
-    ensureParentDir(auditPath);
-    appendFileSync(
-      auditPath,
-      JSON.stringify({
-        ts: now.toISOString(),
-        event: APPROVAL_CONSUMED_EVENT,
-        action_scope: approval.action_scope,
-        approval_timestamp: approval.timestamp
-      }) + "\n",
-      "utf8"
-    );
-    protectRelocatedState(options.projectRoot);
-  } catch {
-  }
-  try {
-    ensureParentDir(path2);
-    const { store } = loadStore(options.projectRoot);
-    store.entries.push({
-      action_scope: approval.action_scope,
-      timestamp: approval.timestamp,
-      consumed_at: now.toISOString()
-    });
-    const tmp = `${path2}.tmp`;
-    writeFileSync(tmp, JSON.stringify(store, null, 2), { encoding: "utf8" });
-    renameSync(tmp, path2);
-    protectRelocatedState(options.projectRoot);
-    return { ok: true, path: path2 };
-  } catch (err2) {
-    return {
-      ok: false,
-      path: path2,
-      error: err2 instanceof Error ? err2.message : String(err2)
-    };
-  }
-}
-
 // src/lib/install-advisory.ts
 init_esm_shims();
 var NONE2 = { hint: null, dialogLine: null, isSecurity: false };
@@ -49164,6 +49430,7 @@ var PINNED_EVENTS = /* @__PURE__ */ new Set([
   "approval.consumed",
   "plan_authorize.authorized",
   "plan_revoke.revoked",
+  "roadmap.outside",
   "tutor.step",
   "free_commit.committed",
   "free_commit.locked",
@@ -52704,10 +52971,10 @@ function evaluatePreMergeAck(ack, context = {}) {
     const missing = carriedPaths.map(normalizeSweptPath).filter((p) => p.length > 0 && !swept.has(p));
     if (missing.length > 0) {
       unswept = missing;
-      const shown2 = missing.slice(0, MAX_UNSWEPT_LISTED).join(", ");
+      const shown3 = missing.slice(0, MAX_UNSWEPT_LISTED).join(", ");
       const rest = missing.length - Math.min(missing.length, MAX_UNSWEPT_LISTED);
       failing.push(
-        `files_swept (${missing.length} path(s) this integration carries were not attested: ${shown2}${rest > 0 ? `, and ${rest} more` : ""})`
+        `files_swept (${missing.length} path(s) this integration carries were not attested: ${shown3}${rest > 0 ? `, and ${rest} more` : ""})`
       );
     }
   }
@@ -52805,6 +53072,267 @@ function readSubmoduleMode(projectRoot, executor) {
   return recurse.exitCode === 1 ? "no" : "check";
 }
 
+// src/lib/roadmap-check.ts
+init_esm_shims();
+
+// src/lib/roadmap-anchor.ts
+init_esm_shims();
+var TITLE_SHOWN = 80;
+var IDS_LISTED = 10;
+var OUTSIDE_FORM = "`outside the roadmap: <reason>`";
+var LINE_FORMS = `\`RM-NNN \u2014 advances\`, \`RM-NNN \u2014 completes\`, or ${OUTSIDE_FORM} with a reason of at least ${MIN_REASON_LENGTH} characters`;
+var WAYS_OUT = `Ways out, with the developer: add the item to ${ROADMAP_FILE} and name it, or write ${OUTSIDE_FORM} in the plan. To give this phase up, call rsct_phase_abandon.`;
+var PROBLEM = {
+  section_missing: 'has no "## Roadmap item" section',
+  line_missing: 'has an empty "## Roadmap item" section',
+  several_lines: 'names more than one thing under "## Roadmap item" \u2014 keep the main one',
+  malformed: 'has a line under "## Roadmap item" that could not be read (an item id is RM- and one to twelve digits)',
+  reason_too_short: `says it is outside the roadmap without a reason of at least ${MIN_REASON_LENGTH} characters`
+};
+function describeLineProblem(planFile, problem) {
+  return `${planFile} ${PROBLEM[problem]}. Under that heading write one line: ${LINE_FORMS}.`;
+}
+function unknownItemReason(id, roadmap) {
+  if (roadmap.state === "absent") return `the plan names ${id} and ${ROADMAP_FILE} does not exist \u2014 /rsct-setup creates it. ${WAYS_OUT}`;
+  if (roadmap.state === "wrong_case") return `the plan names ${id} and ${ROADMAP_FILE} is not there: ${renameAdvice(roadmap.found_as, ROADMAP_FILE)}. ${WAYS_OUT}`;
+  if (roadmap.state === "ids_unparsed") {
+    return `the plan names ${id} and no item of ${ROADMAP_FILE} could be read \u2014 an item heading is '### RM-NNN' (one to twelve digits), a separator (one of \u2014 \u2013 - :) and a title. ${WAYS_OUT}`;
+  }
+  const open2 = roadmap.items.filter((item) => item.status === "planned" || item.status === "in progress").map((item) => item.id);
+  const listed2 = open2.slice(0, IDS_LISTED).join(", ");
+  const rest = open2.length > IDS_LISTED ? `, and ${open2.length - IDS_LISTED} more` : "";
+  return `${id} is not an item of ${ROADMAP_FILE} (${open2.length === 0 ? "no open item there" : `open items: ${listed2}${rest}`}). ${WAYS_OUT}`;
+}
+function planSlugOf(specRef) {
+  const file = specRef.split(/[\\/]/).at(-1) ?? specRef;
+  return /^plan_(.+)\.md$/.exec(file)?.[1] ?? specRef;
+}
+function anchorPlan(projectRoot, planSlug) {
+  const label = specLabel(planSlug);
+  if (!isSafePlanSlug(planSlug)) {
+    return {
+      ok: false,
+      kind: "plan_not_found",
+      reason: `'${label}' cannot name a plan file \u2014 write the plan to plan_<slug>.md at the project root, with a slug of letters, digits, '.', '_' and '-', and pass it as plan_slug. To give this phase up, call rsct_phase_abandon.`
+    };
+  }
+  const plan = findPlanBySlug(projectRoot, planSlug);
+  let text2 = null;
+  try {
+    text2 = plan === null ? null : readFileSync(plan.plan_path, "utf8");
+  } catch {
+    text2 = null;
+  }
+  if (plan === null || text2 === null) {
+    return {
+      ok: false,
+      kind: "plan_not_found",
+      reason: `plan_${label}.md ${plan === null ? "is not at the project root" : "could not be read"}. After the developer's OK in the chat, write the approved plan there (template: ~/.rsct/doc-templates/plan_slug.md.template) and call this again; when the plan has another slug, pass plan_slug. To give this phase up, call rsct_phase_abandon.`
+    };
+  }
+  const planFile = basename(plan.plan_path);
+  const read = readPlanRoadmapLine(text2);
+  if (!read.ok) {
+    const phaseSpec = planFile.startsWith("spec_") ? " If this is the spec of one phase, pass plan_slug with the slug of the master plan." : "";
+    return { ok: false, kind: "roadmap_line_invalid", reason: `${describeLineProblem(planFile, read.problem)}${phaseSpec} ${WAYS_OUT}` };
+  }
+  const line2 = read.line;
+  if (line2.relation === "outside") return { ok: true, anchor: { plan_slug: planSlug, plan_file: planFile, line: line2, item: null } };
+  const roadmap = readRoadmap(projectRoot);
+  if (roadmap.state === "unreadable") {
+    return { ok: false, kind: "roadmap_unreadable", reason: `the plan names ${line2.item} and ${ROADMAP_FILE} could not be read, so the item cannot be checked. ${WAYS_OUT}` };
+  }
+  const matches = roadmap.items.filter((item2) => item2.id === line2.item);
+  const item = matches[0];
+  if (item === void 0) return { ok: false, kind: "roadmap_item_unknown", reason: unknownItemReason(line2.item, roadmap) };
+  if (matches.length > 1) {
+    return { ok: false, kind: "roadmap_item_unknown", reason: `${line2.item} appears ${matches.length} times in ${ROADMAP_FILE}, so it does not say which item this is \u2014 give each item its own number. ${WAYS_OUT}` };
+  }
+  if (item.status === null) {
+    return { ok: false, kind: "roadmap_item_unknown", reason: `${line2.item} has no readable **Status** in ${ROADMAP_FILE} \u2014 it is one of ${ROADMAP_STATUSES.join(", ")}. ${WAYS_OUT}` };
+  }
+  if (item.status === "done" || item.status === "dropped") {
+    return {
+      ok: false,
+      kind: "roadmap_item_closed",
+      reason: `${line2.item} is ${item.status} in ${ROADMAP_FILE}, and a plan names an open item. If this same plan is what closed it, set it back to \`in progress\`: it becomes done in the last commit before the integration. ${WAYS_OUT}`
+    };
+  }
+  return { ok: true, anchor: { plan_slug: planSlug, plan_file: planFile, line: line2, item } };
+}
+function anchorDialog(anchor2) {
+  const plan = `Plan: ${specLabel(anchor2.plan_file)}`;
+  if (anchor2.line.relation === "outside") {
+    return {
+      facts: `${plan}
+\u26A0 Roadmap: this plan is OUTSIDE the roadmap.`,
+      detail: agentReasonLine("staying outside the roadmap", { reason: anchor2.line.reason }).join("\n")
+    };
+  }
+  const title = anchor2.item === null ? "" : ` "${specLabel(anchor2.item.title, TITLE_SHOWN)}" (now ${anchor2.item.status})`;
+  return { facts: `${plan}
+Roadmap: ${anchor2.line.relation} ${anchor2.line.item}${title}.`, detail: null };
+}
+function anchorAudit(anchor2) {
+  return { plan_slug: anchor2.plan_slug, roadmap: anchor2.line };
+}
+
+// src/lib/roadmap-check.ts
+var TITLE_SHOWN2 = 80;
+var MOVES_SHOWN = 5;
+var COMMIT_ID2 = /^[0-9a-f]{40,64}$/;
+var RANK = { planned: 0, "in progress": 1, done: 2, dropped: 3 };
+function itemsAt(args2, commit) {
+  const blob = blobAt(args2.executor, args2.projectRoot, commit, ROADMAP_FILE);
+  return blob.state === "present" ? { state: "read", items: parseRoadmap(blob.text).items } : { state: blob.state };
+}
+function itemsBefore(args2) {
+  if (args2.since === null) return { state: "failed" };
+  const found = args2.executor(args2.projectRoot, ["merge-base", args2.since, args2.tip]);
+  const base = found.ok ? found.stdout.trim().split("\n")[0] ?? "" : "";
+  return COMMIT_ID2.test(base) ? itemsAt(args2, base) : { state: "failed" };
+}
+var listOf = (read) => read.state === "read" ? read.items : [];
+var shown2 = (item) => `${item.id} "${specLabel(item.title, TITLE_SHOWN2)}"`;
+function checkLine(line2, tip, before, at) {
+  const refuse = (what, how) => ({
+    refusal: { kind: "roadmap_not_updated", what, reason: `${what}. ${how}` },
+    facts: []
+  });
+  const says = `the plan ${line2.relation} ${line2.item}`;
+  if (tip.state === "missing") return refuse(`${says} and ${ROADMAP_FILE} is not in ${at}`, "Commit it, then ask again; if git keeps it under another letter case, rename it there with git mv.");
+  const matches = listOf(tip).filter((item2) => item2.id === line2.item);
+  const item = matches[0];
+  if (item === void 0 || matches.length > 1) {
+    return refuse(
+      `${says} and ${ROADMAP_FILE} at ${at} has ${matches.length === 0 ? "no such item" : `that id ${matches.length} times`}`,
+      "Correct the roadmap or the plan line, then ask again."
+    );
+  }
+  const status = item.status ?? "without a readable status";
+  if (line2.relation === "completes" && item.status !== "done") {
+    return refuse(
+      `${says}, still ${status} at ${at}`,
+      `Set its **Status** to done in ${ROADMAP_FILE} and commit it. If this is not the last integration of the plan, its line is \`${line2.item} \u2014 advances\`.`
+    );
+  }
+  const doneBefore = before.state === "failed" || listOf(before).some((old) => old.id === line2.item && old.status === "done");
+  if (line2.relation === "advances" && item.status !== "in progress" && !(item.status === "done" && doneBefore)) {
+    return refuse(
+      `${says}, which is ${status} at ${at}`,
+      `A plan that advances an item leaves it in progress in ${ROADMAP_FILE}; one that finishes it says \`${line2.item} \u2014 completes\`.`
+    );
+  }
+  if (line2.relation === "advances" && item.status === "done" && before.state === "failed") {
+    return {
+      refusal: null,
+      facts: [`\u26A0 Roadmap: advances ${shown2(item)}, already done at this commit. If this change finished it, the plan line is \`${line2.item} \u2014 completes\`.`]
+    };
+  }
+  return { refusal: null, facts: [`Roadmap: ${line2.relation} ${shown2(item)}, ${status} at this commit.`] };
+}
+function checkMoves(tip, before, common, at) {
+  if (tip.state === "missing") {
+    return { refusal: null, facts: before.state === "read" ? [`\u26A0 Roadmap: this change removes ${ROADMAP_FILE}.`] : [] };
+  }
+  const now = new Map(listOf(tip).map((item) => [item.id, item]));
+  const old = new Map(listOf(before).map((item) => [item.id, item]));
+  const droppedBefore = new Set(listOf(common.state === "failed" ? before : common).filter((item) => item.status === "dropped").map((item) => item.id));
+  for (const item of listOf(tip)) {
+    if (item.status !== "dropped" || droppedBefore.has(item.id) || reasonHolds(item.status_note)) continue;
+    const what = `${item.id} is dropped with no reason in ${ROADMAP_FILE} at ${at}`;
+    const how = `Write it on the same line \u2014 **Status**: dropped \u2014 <reason, at least ten characters> \u2014 and commit it there.`;
+    return { refusal: { kind: "roadmap_not_updated", what, reason: `${what}. ${how}` }, facts: [] };
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const repeated = /* @__PURE__ */ new Set();
+  for (const { id } of listOf(tip)) {
+    if (seen.has(id)) repeated.add(id);
+    seen.add(id);
+  }
+  const twice = [...repeated];
+  const more = twice.length > MOVES_SHOWN ? `, and ${twice.length - MOVES_SHOWN} more` : "";
+  const back = [];
+  for (const was of old.values()) {
+    const is = now.get(was.id);
+    if (is === void 0) back.push(`${shown2(was)}: removed`);
+    else if (was.status !== null && (is.status === null || RANK[is.status] < RANK[was.status])) {
+      back.push(`${shown2(is)}: ${was.status} \u2192 ${is.status ?? "no readable status"}`);
+    }
+  }
+  return {
+    refusal: null,
+    facts: [
+      ...twice.length === 0 ? [] : [`\u26A0 Roadmap ids written more than once at this commit, so a change of status may be missing here: ${twice.slice(0, MOVES_SHOWN).join(", ")}${more}.`],
+      ...back.length === 0 ? [] : ["\u26A0 Roadmap items that go BACK with this change:", dialogList(back, MOVES_SHOWN)]
+    ]
+  };
+}
+function readPlanLine(args2) {
+  const path2 = planDocOfBranch(args2.projectRoot, args2.branch);
+  if (path2 === null) return null;
+  try {
+    return { file: basename(path2), text: readFileSync(path2, "utf8") };
+  } catch {
+    return { file: basename(path2), text: null };
+  }
+}
+function checkRoadmap(args2) {
+  const at = args2.tip.slice(0, 12);
+  const plan = readPlanLine(args2);
+  const read = plan === null || plan.text === null ? null : readPlanRoadmapLine(plan.text);
+  const facts = [];
+  const note = [];
+  const unread = [];
+  if (plan === null) facts.push(`Roadmap line not checked: no plan file here has Branch = '${specLabel(args2.branch, DIALOG_PATH_LIMIT)}'.`);
+  else if (read === null) unread.push(`${specLabel(plan.file)} could not be read`);
+  else if (!read.ok) {
+    const what = describeLineProblem(specLabel(plan.file), read.problem);
+    return { refusal: { kind: "roadmap_line_invalid", what, reason: what }, facts, note, degraded: null };
+  } else if (read.line.relation === "outside") {
+    facts.push("\u26A0 Roadmap: this plan is OUTSIDE the roadmap.");
+    note.push(...agentReasonLine("staying outside the roadmap", { reason: read.line.reason }));
+  }
+  const tip = itemsAt(args2, args2.tip);
+  if (tip.state === "failed") unread.push(`git could not read ${ROADMAP_FILE} at ${at}`);
+  const common = itemsBefore(args2);
+  const replaced = args2.replaces && args2.since !== null ? itemsAt(args2, args2.since) : common;
+  const before = replaced.state === "failed" ? common : replaced;
+  if (common.state === "failed" || replaced.state === "failed") unread.push(`git could not read ${ROADMAP_FILE} from before this change`);
+  if (tip.state !== "failed") {
+    if (read?.ok && read.line.relation !== "outside") {
+      const line2 = checkLine(read.line, tip, common, at);
+      if (line2.refusal) return { refusal: line2.refusal, facts, note, degraded: null };
+      facts.push(...line2.facts);
+    }
+    if (before.state !== "failed") {
+      const moves = checkMoves(tip, before, common, at);
+      if (moves.refusal) return { refusal: moves.refusal, facts, note, degraded: null };
+      facts.push(...moves.facts);
+    }
+  }
+  const degraded = unread.length === 0 ? null : unread.join("; ");
+  if (degraded !== null) facts.push(`\u26A0 Roadmap only partly checked: ${degraded}.`);
+  return { refusal: null, facts, note, degraded };
+}
+function roadmapPushNotice(args2) {
+  const full = { ...args2};
+  const plan = readPlanLine(full);
+  if (plan === null || plan.text === null) return { facts: [], note: [] };
+  const read = readPlanRoadmapLine(plan.text);
+  if (!read.ok) return { facts: [`\u26A0 Roadmap: ${describeLineProblem(specLabel(plan.file), read.problem)}`], note: [] };
+  if (read.line.relation === "outside") {
+    return {
+      facts: ["\u26A0 Roadmap: this plan is OUTSIDE the roadmap."],
+      note: agentReasonLine("staying outside the roadmap", { reason: read.line.reason })
+    };
+  }
+  const tip = itemsAt(full, args2.tip);
+  if (tip.state === "failed") return { facts: [`\u26A0 Roadmap not checked: git could not read ${ROADMAP_FILE} at this commit.`], note: [] };
+  const line2 = checkLine(read.line, tip, { state: "failed" }, args2.tip.slice(0, 12));
+  return { facts: line2.refusal === null ? line2.facts : [`\u26A0 Roadmap: ${line2.refusal.what}. RSCT does not see a merge done on GitHub: settle it before the pull request is merged.`], note: [] };
+}
+
 // src/tools/request-push.ts
 var requestPushInputSchema = external_exports.object({
   project_root: external_exports.string().optional().describe("Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."),
@@ -52849,7 +53377,7 @@ function shownList(label, items) {
 }
 var requestPushTool = {
   name: "rsct_request_push",
-  description: "\xA7C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch; the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/\u2026', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). On rejection the approval is NOT consumed.",
+  description: "\xA7C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/\u2026', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). On rejection the approval is NOT consumed.",
   inputSchema: {
     type: "object",
     properties: {
@@ -53092,6 +53620,7 @@ async function requestPushHandler(rawInput, internal = {}) {
   const options = readPushOptions(projectRoot, gitExecutor);
   if (!options.ok) return reject2("push_options_unreadable", `${options.reason}, so the dialog cannot show what this push sends \u2014 nothing was pushed.`, { protected: branchProtected });
   const submodules = readSubmoduleMode(projectRoot, gitExecutor);
+  let roadmap = { facts: [], note: [] };
   let pushedCommit = null;
   if (!deleting) {
     const sent = sourceSha ?? (refspec.ok ? refspec.source : branch);
@@ -53103,6 +53632,27 @@ async function requestPushHandler(rawInput, internal = {}) {
         `what this push sends ('${specLabel(sent, DIALOG_PATH_LIMIT)}') is not a commit \u2014 a tree, a blob, or a tag on one \u2014 so it cannot be scanned for secrets; the developer pushes it by hand in their own terminal. No dialog was shown.`,
         { protected: branchProtected }
       );
+    }
+    const source = refspec.ok ? refspec.source : branch;
+    const planBranch = /^(?:head|@)$/i.test(source) ? gitState.branch : source;
+    if (planBranch !== null && destinationRef?.startsWith("refs/heads/")) {
+      const roadmapArgs = { projectRoot, branch: planBranch, tip, executor: gitExecutor };
+      if (branchProtected) {
+        const checked = checkRoadmap({ ...roadmapArgs, since: rangeBase, replaces: refspec.ok && refspec.forced });
+        if (checked.refusal) {
+          return reject2(checked.refusal.kind, `${checked.refusal.reason} Nothing was pushed and no dialog was shown.`, { protected: true });
+        }
+        if (checked.degraded !== null) {
+          appendAudit(
+            projectRoot,
+            { event: "roadmap.check_degraded", tool: "rsct_request_push", branch, remote, reason: checked.degraded },
+            config2?.audit
+          );
+        }
+        roadmap = checked;
+      } else {
+        roadmap = roadmapPushNotice(roadmapArgs);
+      }
     }
     const range = scanRange({ remote, tip, fetchUrl: readFetchUrl(projectRoot, remote, gitExecutor), pushUrls, remotes: remoteNames });
     const extras = compileExtraPatterns(config2?.secrets_extra_patterns ?? []).compiled;
@@ -53137,6 +53687,7 @@ async function requestPushHandler(rawInput, internal = {}) {
     ...commitsScanned !== null && findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : [],
     ...secretFindingLines(projectRoot, "push", findings),
     ...ack.facts,
+    ...roadmap.facts,
     ...shownList("Push option sent", options.value),
     ...programsDialogLines(projectRoot, "push", "push", programs.read, programs.fresh),
     ...submodules === "check" ? ["Submodules: checked, never pushed."] : [],
@@ -53148,7 +53699,8 @@ async function requestPushHandler(rawInput, internal = {}) {
   const reasons = [
     ...agentReasonLine("the protected branch", branchProtected ? rawOverrides.branch : void 0),
     ...agentReasonLine("the secret findings", findings.length > 0 ? rawOverrides.secrets : void 0),
-    ...ack.note
+    ...ack.note,
+    ...roadmap.note
   ];
   const gate = await gateRequest({
     toolName: "rsct_request_push",
@@ -53369,7 +53921,7 @@ var requestMergeInputSchema = external_exports.object({
 }).strict();
 var requestMergeTool = {
   name: "rsct_request_merge",
-  description: "\xA7C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
+  description: "\xA7C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
   inputSchema: {
     type: "object",
     properties: {
@@ -53528,6 +54080,17 @@ async function requestMergeHandler(rawInput, internal = {}) {
   if (pinned === null || head === null) {
     return reject2("source_unreadable", `git could not resolve '${specLabel(input.source_branch, DIALOG_PATH_LIMIT)}'${head === null ? " or HEAD" : ""} to a commit, so what the merge brings cannot be shown \u2014 nothing was merged.`, { protected: targetProtected });
   }
+  const roadmap = checkRoadmap({ projectRoot, branch: input.source_branch, tip: pinned, since: head, executor: gitExecutor });
+  if (roadmap.refusal) {
+    return reject2(roadmap.refusal.kind, `${roadmap.refusal.reason} Nothing was merged and no dialog was shown.`, { protected: targetProtected });
+  }
+  if (roadmap.degraded !== null) {
+    appendAudit(
+      projectRoot,
+      { event: "roadmap.check_degraded", tool: "rsct_request_merge", source_branch: input.source_branch, target_branch: targetBranch, reason: roadmap.degraded },
+      config2?.audit
+    );
+  }
   const extras = compileExtraPatterns(config2?.secrets_extra_patterns ?? []).compiled;
   const scanner = internal.commitScanner ?? scanCommits;
   const before = await scanner(projectRoot, { tips: [pinned], exclude: [head] }, extras, internal.secretsScanTimeoutMs, gitExecutor);
@@ -53556,12 +54119,14 @@ async function requestMergeHandler(rawInput, internal = {}) {
     ...findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : [],
     ...secretFindingLines(projectRoot, "merge", findings),
     ...programsDialogLines(projectRoot, "merge", "merge", programs.read, programs.fresh),
-    ...ack.facts
+    ...ack.facts,
+    ...roadmap.facts
   ];
   const reasons = [
     ...agentReasonLine(allow_unrelated_histories && !targetProtected ? "the unrelated histories" : "the protected branch", targetProtected || allow_unrelated_histories ? rawOverrides.branch : void 0),
     ...agentReasonLine("the secret findings", findings.length > 0 ? rawOverrides.secrets : void 0),
-    ...ack.note
+    ...ack.note,
+    ...roadmap.note
   ];
   const gate = await gateRequest({
     toolName: "rsct_request_merge",
@@ -54353,7 +54918,7 @@ var requestRebaseInputSchema = external_exports.object({
 }).strict();
 var requestRebaseTool = {
   name: "rsct_request_rebase",
-  description: "\xA7C-gated rebase / squash \u2014 the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing \u2014 rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
+  description: "\xA7C-gated rebase / squash \u2014 the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing \u2014 rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
   inputSchema: {
     type: "object",
     properties: {
@@ -54487,6 +55052,23 @@ async function requestRebaseHandler(rawInput, internal = {}) {
   if (pinned === null || head === null) {
     return reject2("source_unreadable", `git could not resolve '${specLabel(input.ref, DIALOG_PATH_LIMIT)}'${head === null ? " or HEAD" : ""} to a commit, so what the ${mode} brings cannot be shown \u2014 nothing was changed.`, { protected: currentProtected });
   }
+  const roadmap = checkRoadmap({
+    projectRoot,
+    branch: mode === "rebase" ? currentBranch : input.ref,
+    tip: mode === "rebase" ? head : pinned,
+    since: mode === "rebase" ? pinned : head,
+    executor: gitExecutor
+  });
+  if (roadmap.refusal) {
+    return reject2(roadmap.refusal.kind, `${roadmap.refusal.reason} Nothing was changed and no dialog was shown.`, { protected: currentProtected });
+  }
+  if (roadmap.degraded !== null) {
+    appendAudit(
+      projectRoot,
+      { event: "roadmap.check_degraded", tool: "rsct_request_rebase", mode, ref: input.ref, current_branch: currentBranch, reason: roadmap.degraded },
+      config2?.audit
+    );
+  }
   const extras = compileExtraPatterns(config2?.secrets_extra_patterns ?? []).compiled;
   const scanner = internal.commitScanner ?? scanCommits;
   if (mode === "rebase") {
@@ -54517,12 +55099,14 @@ async function requestRebaseHandler(rawInput, internal = {}) {
     ...mode === "squash" ? ["Secrets scan: the squashed change is scanned when rsct_request_commit commits it."] : [],
     ...secretFindingLines(projectRoot, "rebase", findings),
     ...programsDialogLines(projectRoot, "rebase", mode, programs.read, programs.fresh),
-    ...ack.facts
+    ...ack.facts,
+    ...roadmap.facts
   ];
   const reasons = [
     ...agentReasonLine("the protected branch", currentProtected ? rawOverrides.branch : void 0),
     ...agentReasonLine("the secret findings", findings.length > 0 ? rawOverrides.secrets : void 0),
-    ...ack.note
+    ...ack.note,
+    ...roadmap.note
   ];
   const gate = await gateRequest({
     toolName: "rsct_request_rebase",
@@ -54686,28 +55270,6 @@ init_esm_shims();
 
 // src/lib/verification-checklist.ts
 init_esm_shims();
-
-// src/lib/generated-marker.ts
-init_esm_shims();
-var MARKER2 = /^<!-- RSCT-GENERATED\b[^\n]*\bsha256-body=([a-f0-9]{64})\b/;
-var MAX_BYTES = 4 * 1024 * 1024;
-function isUntouchedTemplate(path2) {
-  let bytes;
-  try {
-    if (statSync(path2).size > MAX_BYTES) return false;
-    bytes = readFileSync(path2);
-  } catch {
-    return false;
-  }
-  const lf = bytes.indexOf(10);
-  if (lf < 0) return false;
-  const sha = MARKER2.exec(bytes.subarray(0, lf).toString("utf8"))?.[1];
-  if (sha === void 0) return false;
-  const body2 = Buffer.from(bytes.subarray(lf + 1).filter((byte) => byte !== 13));
-  return createHash("sha256").update(body2).digest("hex") === sha;
-}
-
-// src/lib/verification-checklist.ts
 function evidenceForSource(f) {
   if (f.source === "reverse-dep-walk") {
     return {
@@ -56622,17 +57184,22 @@ var PHASE_SPEC_COMPLETE_REMOVED_OPTIONS = ["include_review"];
 var phaseSpecCompleteInputSchema = external_exports.object({
   project_root: external_exports.string().optional(),
   spec_ref: external_exports.string().min(1),
+  plan_slug: external_exports.string().min(1).optional(),
   dev_approval: external_exports.unknown()
 }).strict();
 var phaseSpecCompleteTool = {
   name: "rsct_phase_spec_complete",
-  description: '\xA7C-gated S phase closure. Reads .rsct/phase-state.json (must hold phase="spec" + matching spec_slug), validates dev_approval, pops the OS dialog when required, and clears the active phase on success. Suggested action_scope: "spec_complete:spec_ref=<X>". Next recommended phase: verification (call rsct_phase_verification_start to run the audit-level sweep; required before code for standard+complex). The cycle is R\u2192S\u2192V\u2192C\u2192T\u2192REVIEW, and REVIEW is mandatory at every tier \u2014 there is no decision to record here. include_review was removed in 2.11.0 and is rejected with reject_kind="review_option_removed".',
+  description: '\xA7C-gated S phase closure. Reads .rsct/phase-state.json (must hold phase="spec" + matching spec_slug), reads the approved plan from plan_<plan_slug>.md at the project root (plan_slug defaults to spec_ref; write the file after the developer\'s OK in the chat, BEFORE this call), refuses with no dialog when its "## Roadmap item" section does not hold one line \u2014 `RM-NNN \u2014 advances`, `RM-NNN \u2014 completes` (an open item of documentation/roadmap.md) or `outside the roadmap: <reason>` \u2014, validates dev_approval, pops the OS dialog when required, and clears the active phase on success. Suggested action_scope: "spec_complete:spec_ref=<X>". Next recommended phase: verification (call rsct_phase_verification_start to run the audit-level sweep; required before code for standard+complex). The cycle is R\u2192S\u2192V\u2192C\u2192T\u2192REVIEW, and REVIEW is mandatory at every tier \u2014 there is no decision to record here. include_review was removed in 2.11.0 and is rejected with reject_kind="review_option_removed".',
   inputSchema: {
     type: "object",
     required: ["spec_ref", "dev_approval"],
     properties: {
       project_root: { type: "string" },
       spec_ref: { type: "string" },
+      plan_slug: {
+        type: "string",
+        description: "Slug of plan_<slug>.md at the project root. Defaults to spec_ref (or the <slug> in it, when spec_ref is the path of plan_<slug>.md); pass it when they differ, as in a plan of several phases."
+      },
       dev_approval: { type: "object" }
     },
     additionalProperties: false
@@ -56643,16 +57210,68 @@ async function phaseSpecCompleteHandler(rawInput, internal = {}) {
   if (removed) return removed;
   const input = phaseSpecCompleteInputSchema.parse(rawInput ?? {});
   const resolution = resolveProjectRoot(input.project_root);
-  return gatePhaseComplete(
-    {
-      projectRoot: resolution.root,
+  const args2 = {
+    projectRoot: resolution.root,
+    phase: "spec",
+    specRef: input.spec_ref,
+    devApproval: input.dev_approval
+  };
+  const precheck = precheckPhaseComplete(args2, resolution.config, internal);
+  if (precheck) return precheck;
+  const appendAudit = internal.auditWriter ?? appendAuditEntry;
+  const anchored = anchorPlan(resolution.root, input.plan_slug ?? planSlugOf(input.spec_ref));
+  if (!anchored.ok) {
+    const audit = appendAudit(
+      resolution.root,
+      {
+        event: "spec.complete.rejected",
+        tool: "rsct_phase_spec_complete",
+        spec_ref: input.spec_ref,
+        plan_slug: input.plan_slug ?? null,
+        reject_kind: anchored.kind,
+        reason: anchored.reason
+      },
+      resolution.config?.audit
+    );
+    return {
+      status: "rejected",
       phase: "spec",
-      specRef: input.spec_ref,
-      devApproval: input.dev_approval
-    },
-    resolution.config,
-    internal
-  );
+      channel: null,
+      reject_kind: anchored.kind,
+      reason: anchored.reason,
+      fabrication_signals: [],
+      spec_ref: input.spec_ref,
+      cleared: false,
+      next_recommended_phase: null,
+      ...auditFields(audit),
+      anti_replay_persisted: null,
+      anti_replay_error: null,
+      hints: [`${anchored.reason} No dialog was shown.`]
+    };
+  }
+  const { anchor: anchor2 } = anchored;
+  const dialog = anchorDialog(anchor2);
+  const result = await gatePhaseComplete(args2, resolution.config, {
+    ...internal,
+    dialogFacts: dialog.facts,
+    ...dialog.detail !== null && { dialogDetail: dialog.detail },
+    completeAuditFields: anchorAudit(anchor2)
+  });
+  if (result.status === "completed" && anchor2.line.relation === "outside") {
+    appendAudit(
+      resolution.root,
+      {
+        event: "roadmap.outside",
+        tool: "rsct_phase_spec_complete",
+        spec_ref: input.spec_ref,
+        plan_slug: anchor2.plan_slug,
+        reason: anchor2.line.reason,
+        channel: result.channel
+      },
+      resolution.config?.audit
+    );
+  }
+  return result;
 }
 
 // src/tools/phase-code-start.ts
@@ -57844,8 +58463,8 @@ function processLine(projectRoot, config2, specRef) {
   const state = readPhaseState(projectRoot).state;
   const latest = state?.last_classify?.tier ?? null;
   const highest = readClassifyEvidence(projectRoot, config2).tierMax;
-  const shown2 = latest ?? highest;
-  const tier = shown2 === null ? "no classification on record" : `classified '${specLabel(shown2, 20)}' by rsct_classify_task${highest !== null && highest !== shown2 ? ` (highest on record '${specLabel(highest, 20)}')` : ""}`;
+  const shown3 = latest ?? highest;
+  const tier = shown3 === null ? "no classification on record" : `classified '${specLabel(shown3, 20)}' by rsct_classify_task${highest !== null && highest !== shown3 ? ` (highest on record '${specLabel(highest, 20)}')` : ""}`;
   const verification = state?.verification;
   const vDone = verification?.spec_ref === specRef && typeof verification.completed_at === "string";
   return `Process: ${tier}; V phase for this spec: ${vDone ? "completed" : "not run"}.`;

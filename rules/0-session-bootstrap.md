@@ -39,7 +39,7 @@ In order, with NO other tool call in between:
    `update_check:"off"` silences security-patch notices machine-wide.
 
 2. **`mcp__rsct__rsct_load_context`** — reads the active plan,
-   decisions snapshot, knowledge index, and `active_phase` (if a
+   decisions snapshot, roadmap, knowledge index, and `active_phase` (if a
    phase from a prior session is still open). `next_action_hints`
    is mandatory reading; act on every hint. It is also the ONLY call that
    clears the `context_stale` re-bootstrap flag (plan-lifecycle-v2 item 5) —
@@ -101,16 +101,21 @@ For `small` → start with **spec** (research folded in):
   presenting your §B plan.
 - Present the plan (still per §B rules — 2 options + reuse +
   Recommended).
-- On dev OK → `mcp__rsct__rsct_phase_spec_complete({ spec_ref,
-  dev_approval })`. The §C OS dialog fires here; this is the formal
-  gate that promotes "ok opção a" in chat to an auditable approval.
+- On dev OK → write the approved plan to `plan_<slug>.md` (§B item 6), with
+  its one `## Roadmap item` line, then
+  `mcp__rsct__rsct_phase_spec_complete({ spec_ref, dev_approval })` (pass
+  `plan_slug` when it differs from `spec_ref`). It refuses, with no dialog, a
+  plan that is not on disk or has no valid roadmap line. The §C OS dialog fires
+  here; this is the formal gate that promotes "ok opção a" in chat to an
+  auditable approval.
 
 For `standard` and `complex` → start with **research**:
 - `mcp__rsct__rsct_phase_research_start({ spec_ref })` before
   surveying the codebase.
 - After research is done → `mcp__rsct__rsct_phase_research_complete`
   (§C gate).
-- Then `mcp__rsct__rsct_phase_spec_start` → §B plan → `_complete`.
+- Then `mcp__rsct__rsct_phase_spec_start` → §B plan → plan on disk →
+  `_complete`, as above.
 
 For `complex` additionally: V phase is mandatory between spec and
 code (it also runs for `standard` — see the tier table):

@@ -24,7 +24,7 @@ BEFORE doing anything else.
    for every project on the machine.
 
 2. `mcp__rsct__rsct_load_context` — reads active plan, decisions
-   snapshot, knowledge index, active_phase (if any). The
+   snapshot, roadmap (vision, out of scope, current items), knowledge index, active_phase (if any). The
    next_action_hints field is mandatory reading.
 
 3. `mcp__rsct__rsct_classify_task({ task_description })` — for any
@@ -38,12 +38,14 @@ After step 3, branch on the returned tier:
 - trivial: §B exception applies; proceed with the edit directly. If it
   touches code, run rsct_phase_review_start → rsct_phase_review_complete
   before rsct_request_commit.
-- small: rsct_phase_spec_start → §B plan → rsct_phase_spec_complete →
+- small: rsct_phase_spec_start → §B plan → plan_<slug>.md on disk with its
+  one roadmap line → rsct_phase_spec_complete →
   rsct_phase_code_start({ scope_globs, spec_tier: 'small' }) → edits
   gated by rsct_check_edit_scope → rsct_phase_code_complete →
   rsct_phase_test_* → **REVIEW phase**.
 - standard: rsct_phase_research_start → research → _complete →
-  rsct_phase_spec_start → §B plan → rsct_phase_spec_complete →
+  rsct_phase_spec_start → §B plan → plan_<slug>.md on disk with its one
+  roadmap line → rsct_phase_spec_complete →
   **V phase** (rsct_phase_verification_start({
   declared_paths, spec_claims }) → answer EVERY finding →
   rsct_phase_verification_complete) →
@@ -72,7 +74,8 @@ standard/complex task, pass `override_verification_skip: true`
 TOGETHER WITH a `dev_approval`. The tool forces an OS dialog and
 ignores `trust_allowed_for`; the override is audit-logged.
 
-A `trivial` or `small` tier skips V and plan tracking, so it
+A `trivial` or `small` tier skips V and the plan_/progress_ check of
+rsct_phase_code_start (a small task still needs plan_<slug>.md to close S), so it
 is only accepted when an rsct_classify_task verdict is on record.
 Declaring a low tier without classifying first is refused
 (`classify_evidence_absent`) — classify, then pass what it returned.

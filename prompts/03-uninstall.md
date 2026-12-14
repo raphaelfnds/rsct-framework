@@ -612,6 +612,8 @@ Current branch: [CURRENT_BRANCH]
   documentation/README.md
   documentation/architecture.md (unmodified)
   documentation/decisions.md (unmodified)
+  documentation/roadmap.md (unmodified)
+  documentation/requirements.md (unmodified)
   documentation/setupdeveloper.md (unmodified)
   documentation/impact/README.md (unmodified)
   documentation/tests/README.md (unmodified)

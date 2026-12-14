@@ -1,0 +1,36 @@
+<!-- RSCT-GENERATED v=1.0.0 created=[CREATED_AT] sha256-body=[SHA_PLACEHOLDER] -->
+# Roadmap — [APP_NAME]
+
+Where this product is going. Every plan above the trivial tier names the item it
+advances or completes, or declares itself outside the roadmap and says why. The
+roadmap is updated in the same change as the code.
+
+## Vision
+
+<TODO: what the product is, and for whom>
+
+## Out of scope
+
+- <TODO: one line for each thing this project will not do>
+
+## Items
+
+### RM-NNN — <TODO: short title>
+**Status**: planned
+**Horizon**: next
+**Why**: <TODO: what this item changes for whom>
+**Links**: <TODO: issues, ADRs, RF and RNF ids>
+
+---
+
+## How to maintain this document
+
+- Give each item its own number, three digits, in order, never reused. An item is
+  never deleted: one that will not be done becomes `dropped`.
+- **Status** is one of `planned`, `in progress`, `done`, or `dropped — <reason>`.
+  It only moves forward. Moving an item back, or removing it, is the developer's
+  call in the approval dialog of the integration.
+- **Horizon** is one of `now`, `next`, `later`.
+- The heading is `### `, the id, a separator (one of — – - :) and the title.
+- A plan that completes an item sets it to `done` in its last commit before the
+  integration. A plan that only advances it leaves it `in progress`.

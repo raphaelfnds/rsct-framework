@@ -38,6 +38,7 @@ import { evaluateInstallAdvisory } from '../lib/install-advisory.js'
 import { agentReasonLine, protectedBranchLine, secretFindingLines } from '../lib/gate-exceptions.js'
 import { baselineEntry, checkGitPrograms, programsDialogLines, programsStillSame } from '../lib/git-programs.js'
 import { ackDialogLines, driftRefusal, readDriftLock, readHeadPosition, rescanLanded, resolvePinned, sameHeadPosition } from '../lib/integration-gate.js'
+import { checkRoadmap, type RoadmapCheckRejectKind } from '../lib/roadmap-check.js'
 import { scanCommits } from '../lib/staged-scan.js'
 import { compileExtraPatterns, type SecretFinding } from '../lib/secrets.js'
 
@@ -81,6 +82,7 @@ export type RequestRebaseRejectKind =
   | 'target_moved'
   | 'programs_unreadable'
   | 'programs_moved'
+  | RoadmapCheckRejectKind
 
 export interface RequestRebaseOutput {
   status: RequestRebaseStatus
@@ -125,7 +127,7 @@ export interface RequestRebaseInternal {
 export const requestRebaseTool: Tool = {
   name: 'rsct_request_rebase',
   description:
-    "§C-gated rebase / squash — the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing — rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
+    "§C-gated rebase / squash — the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing — rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
   inputSchema: {
     type: 'object',
     properties: {
@@ -279,6 +281,23 @@ export async function requestRebaseHandler(
   if (pinned === null || head === null) {
     return reject('source_unreadable', `git could not resolve '${specLabel(input.ref, DIALOG_PATH_LIMIT)}'${head === null ? ' or HEAD' : ''} to a commit, so what the ${mode} brings cannot be shown — nothing was changed.`, { protected: currentProtected })
   }
+  const roadmap = checkRoadmap({
+    projectRoot,
+    branch: mode === 'rebase' ? currentBranch : input.ref,
+    tip: mode === 'rebase' ? head : pinned,
+    since: mode === 'rebase' ? pinned : head,
+    executor: gitExecutor,
+  })
+  if (roadmap.refusal) {
+    return reject(roadmap.refusal.kind, `${roadmap.refusal.reason} Nothing was changed and no dialog was shown.`, { protected: currentProtected })
+  }
+  if (roadmap.degraded !== null) {
+    appendAudit(
+      projectRoot,
+      { event: 'roadmap.check_degraded', tool: 'rsct_request_rebase', mode, ref: input.ref, current_branch: currentBranch, reason: roadmap.degraded },
+      config?.audit,
+    )
+  }
   const extras = compileExtraPatterns(config?.secrets_extra_patterns ?? []).compiled
   const scanner = internal.commitScanner ?? scanCommits
   if (mode === 'rebase') {
@@ -312,11 +331,13 @@ export async function requestRebaseHandler(
     ...secretFindingLines(projectRoot, 'rebase', findings),
     ...programsDialogLines(projectRoot, 'rebase', mode, programs.read, programs.fresh),
     ...ack.facts,
+    ...roadmap.facts,
   ]
   const reasons = [
     ...agentReasonLine('the protected branch', currentProtected ? rawOverrides.branch : undefined),
     ...agentReasonLine('the secret findings', findings.length > 0 ? rawOverrides.secrets : undefined),
     ...ack.note,
+    ...roadmap.note,
   ]
 
   const gate = await gateRequest({

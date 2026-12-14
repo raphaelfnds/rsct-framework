@@ -7,6 +7,16 @@ import { findActivePlan, type ActivePlan } from '../lib/plan.js'
 import { readDecisions, type DecisionEntry } from '../lib/decisions.js'
 import { corpusMiss } from '../lib/corpus-health.js'
 import { readKnowledgeIndex, type KnowledgeIndex } from '../lib/knowledge.js'
+import { makeExcerpt } from '../lib/markdown.js'
+import {
+  readRoadmap,
+  renameAdvice,
+  ROADMAP_FILE,
+  ROADMAP_STATUSES,
+  type RoadmapItem,
+  type RoadmapSnapshot,
+  type RoadmapState,
+} from '../lib/roadmap.js'
 import {
   readFindingsBaseline,
   summarizeEvidence,
@@ -60,6 +70,17 @@ export interface ActivePhaseInfo {
   verification: ActivePhaseVerificationSummary | null
 }
 
+export interface RoadmapSummary {
+  state: RoadmapState
+  path: string
+  vision: string | null
+  out_of_scope: string[]
+  out_of_scope_omitted: number
+  current_items: Array<Pick<RoadmapItem, 'id' | 'title' | 'status' | 'horizon'>>
+  current_items_omitted: number
+  items_total: number
+}
+
 export interface LoadContextOutput {
   mcp_server: { name: string; version: string }
   rsct_installed: boolean
@@ -81,6 +102,7 @@ export interface LoadContextOutput {
     recent_premises: DecisionEntry[]
     recent_adrs: DecisionEntry[]
   }
+  roadmap: RoadmapSummary
   knowledge: KnowledgeIndex
   universe: UniverseBlock
   topology: TopologyBlock
@@ -90,7 +112,7 @@ export interface LoadContextOutput {
 export const loadContextTool: Tool = {
   name: 'rsct_load_context',
   description:
-    "Session-bootstrap call — returns a structured snapshot of the project's current rsct state: identity, git, active plan (slug/status/branch), decisions summary, available knowledge categories, and contextual hints. Call this at the start of any non-trivial conversation in an rsct project before formulating a plan. Always succeeds — degrades gracefully when not in an rsct project.",
+    "Session-bootstrap call — returns a structured snapshot of the project's current rsct state: identity, git, active plan (slug/status/branch), decisions summary, roadmap (vision, out-of-scope list, items in progress or due now), available knowledge categories, and contextual hints. Call this at the start of any non-trivial conversation in an rsct project before formulating a plan. Always succeeds — degrades gracefully when not in an rsct project.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -111,6 +133,50 @@ export const loadContextTool: Tool = {
 }
 
 const MCP_VERSION = RSCT_MCP_VERSION
+
+const ROADMAP_LIST_LIMIT = 20
+const ROADMAP_TEXT_LIMIT = 200
+
+function oneLine(text: string): string {
+  return makeExcerpt(text, { maxLines: 1, maxChars: ROADMAP_TEXT_LIMIT })
+}
+
+function isCurrent(item: RoadmapItem): boolean {
+  return item.status === 'in progress' || (item.horizon === 'now' && item.status !== 'done' && item.status !== 'dropped')
+}
+
+function summarizeRoadmap(roadmap: RoadmapSnapshot): RoadmapSummary {
+  const current = roadmap.items.filter(isCurrent)
+  return {
+    state: roadmap.state,
+    path: ROADMAP_FILE,
+    vision: roadmap.vision,
+    out_of_scope: roadmap.out_of_scope.slice(0, ROADMAP_LIST_LIMIT).map(oneLine),
+    out_of_scope_omitted: Math.max(0, roadmap.out_of_scope.length - ROADMAP_LIST_LIMIT),
+    current_items: current
+      .slice(0, ROADMAP_LIST_LIMIT)
+      .map(({ id, title, status, horizon }) => ({ id, title: oneLine(title), status, horizon })),
+    current_items_omitted: Math.max(0, current.length - ROADMAP_LIST_LIMIT),
+    items_total: roadmap.items.length,
+  }
+}
+
+function roadmapHints(roadmap: RoadmapSnapshot): string[] {
+  if (roadmap.state === 'unreadable') {
+    return [`${ROADMAP_FILE} exists but could not be read — treat the empty roadmap block as UNKNOWN, not as "none".`]
+  }
+  if (roadmap.state === 'wrong_case') return [`${renameAdvice(roadmap.found_as, ROADMAP_FILE)}. Until then the roadmap block is empty.`]
+  if (roadmap.state === 'ids_unparsed') {
+    return [
+      `${ROADMAP_FILE} mentions RM ids but no item could be parsed — treat items_total of 0 as UNKNOWN, not as "none". An item heading is '### RM-NNN' (one to twelve digits), a separator (one of — – - :) and a title.`,
+    ]
+  }
+  const unread = roadmap.items.filter((item) => item.status === null).map((item) => item.id)
+  if (unread.length === 0) return []
+  return [
+    `${ROADMAP_FILE}: no readable **Status** in ${unread.slice(0, ROADMAP_LIST_LIMIT).join(', ')}${unread.length > ROADMAP_LIST_LIMIT ? `, and ${unread.length - ROADMAP_LIST_LIMIT} more` : ''} — it is one of ${ROADMAP_STATUSES.join(', ')}.`,
+  ]
+}
 
 function buildActivePhase(projectRoot: string): ActivePhaseInfo | null {
   const read = readPhaseState(projectRoot)
@@ -147,6 +213,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   const active_plan = findActivePlan(resolution.root)
   const active_phase = buildActivePhase(resolution.root)
   const decisionsSnapshot = readDecisions(resolution.root)
+  const roadmap = readRoadmap(resolution.root)
   const knowledge = readKnowledgeIndex(resolution.root)
 
   const bootstrap: BootstrapRefresh | null = resolution.rsct_installed
@@ -168,6 +235,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
     decisions: decisionsSnapshot,
   })
   if (bootstrap) next_action_hints.push(...bootstrapHints(bootstrap))
+  if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap))
   if (universe.hint) next_action_hints.push(universe.hint)
   if (topology.hint) next_action_hints.push(topology.hint)
   if (
@@ -237,6 +305,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
       recent_premises,
       recent_adrs,
     },
+    roadmap: summarizeRoadmap(roadmap),
     knowledge,
     universe: universe.block,
     topology: topology.block,

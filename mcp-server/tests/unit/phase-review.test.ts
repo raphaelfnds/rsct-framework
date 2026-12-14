@@ -115,6 +115,7 @@ describe('phase_spec_complete rejects the removed include_review', () => {
 
   it('without include_review the spec phase completes', async () => {
     writeState({ phase: 'spec', spec_slug: 'feat-x' })
+    writeFileSync(join(tmpRoot, 'plan_feat-x.md'), '## Roadmap item\n\noutside the roadmap: a fixture plan\n', 'utf8')
     const r = (await phaseSpecCompleteHandler(
       {
         project_root: tmpRoot,

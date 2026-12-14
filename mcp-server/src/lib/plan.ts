@@ -74,6 +74,16 @@ export function findPlanByBranch(projectRoot: string, branch: string): ActivePla
   return winner ? findPlanBySlug(projectRoot, winner.slug) : null
 }
 
+export function planDocOfBranch(projectRoot: string, branch: string): string | null {
+  const wanted = branchKey(branch)
+  for (const pattern of [/^plan_.+\.md$/, /^spec_.+\.md$/]) {
+    const claimed = enumeratePlanFiles(projectRoot, pattern).map((entry) => ({ path: entry.path, row: extractPlanMetadata(entry.path).branch }))
+    const winner = claimed.find((entry) => entry.row === branch) ?? claimed.find((entry) => entry.row !== null && branchKey(entry.row) === wanted)
+    if (winner) return winner.path
+  }
+  return null
+}
+
 export function branchPlansHaveOpenItems(projectRoot: string, branches: readonly (string | null)[]): boolean | undefined {
   const plans = branches
     .filter((branch): branch is string => branch !== null && branch.length > 0)
@@ -307,7 +317,7 @@ const PHASES_HEADING = /^#{2,6}\s+Phases\b/i
 const ANY_HEADING = /^#{1,6}\s/
 const TABLE_ROW = /^\s*\|/
 const SEPARATOR_ROW = /^\s*\|?\s*:?-{3,}/
-const PLACEHOLDER = /^(?:<[^>]*>|tbd|todo|n\/a|—|–|-)?$/i
+export const PLACEHOLDER = /^(?:<[^>]*>|tbd|todo|n\/a|—|–|-)?$/i
 const ESCAPED_PIPE = String.fromCharCode(92, 124)
 const PIPE_MARK = String.fromCharCode(0)
 

@@ -64,6 +64,11 @@ It checks **coverage**,
 that the carried paths were claimed as swept; not that a sweep happened or found
 anything. No tier exemption: residue reaches the codebase at every task size.
 
+**The roadmap goes with the work.** Before the integration, `documentation/roadmap.md`
+is committed in the branch with the item the plan completes as `done`, or the one it
+advances as `in progress`. A merge the dev does on GitHub is not seen by RSCT: check
+it yourself before you hand the PR over.
+
 Practise the sweep in the REVIEW phase, after the tests, while the context is warm;
 the comment half is enforced at every commit, the dead-code half at the
 integration boundary, where residue would become permanent.

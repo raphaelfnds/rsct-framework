@@ -110,7 +110,7 @@ function git(executor: GitExecutor, cwd: string, args: string[]): string | null 
   return r.ok ? r.stdout : null
 }
 
-function blobAt(executor: GitExecutor, cwd: string, rev: string, path: string): { state: 'present'; text: string } | { state: 'missing' } | { state: 'failed' } {
+export function blobAt(executor: GitExecutor, cwd: string, rev: string, path: string): { state: 'present'; text: string } | { state: 'missing' } | { state: 'failed' } {
   const listed = executor(cwd, ['ls-tree', '-z', rev, '--', path])
   if (!listed.ok) return { state: 'failed' }
   const entry = listed.stdout.split('\0').find((e) => e.length > 0)
