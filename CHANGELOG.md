@@ -12,6 +12,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The tool reference matches the code** (#83). `mcp-server/README.md` named an output field that
+  does not exist (`route`, which is `recommended_route`), left `reject_kind` values out, said every
+  tool returns `rsct_installed`, that a wrong `doc` slug comes back with `exists: false`, and that a
+  failed commit never uses up the approval. It now also says that it covers part of the catalog. A
+  test compares the documented inputs of each tool with its published `inputSchema`; output fields
+  are not checked by a test. The validation guides name the real audit events and a test project
+  that exists. The root README no longer calls `rsct_audit` read-only.
+- **The `java-spring` example** (#83): its tests document is back under `documentation/tests/`, and
+  `examples/README.md` says which of its documents are filled in and which are stubs.
+
 ## [2.28.0] - 2026-12-13
 
 ### Changed
