@@ -3051,6 +3051,8 @@ CANONICAL_DOCS="\
 documentation/README.md|documentation-index.md.template
 documentation/architecture.md|architecture.md.template
 documentation/decisions.md|decisions.md.template
+documentation/roadmap.md|roadmap.md.template
+documentation/requirements.md|requirements.md.template
 documentation/setupdeveloper.md|setupdeveloper.md.template
 documentation/impact/README.md|impact/README.md.template
 documentation/tests/README.md|tests-readme.md.template
@@ -3070,6 +3072,26 @@ while IFS='|' read -r TARGET_REL TEMPLATE_REL; do
 
   if [ ! -f "$TEMPLATE" ]; then
     echo "  ⚠ ${TARGET_REL}: TEMPLATE_MISSING (${TEMPLATE_REL}) — framework bug, inspect ~/.rsct/" >&2
+    continue
+  fi
+
+  # A name that differs only in letter case (ROADMAP.md) is this same file on
+  # macOS and Windows and a second file on Linux: never create beside it.
+  EXACT_NAME=0; CASE_TWIN=""
+  for CANDIDATE in "$(dirname "$TARGET_REL")"/*; do
+    [ "$CANDIDATE" = "$TARGET_REL" ] && EXACT_NAME=1
+  done
+  if [ "$EXACT_NAME" -eq 0 ]; then
+    TARGET_LC=$(printf '%s' "$TARGET_REL" | tr 'A-Z' 'a-z')
+    for CANDIDATE in "$(dirname "$TARGET_REL")"/*; do
+      [ -f "$CANDIDATE" ] || continue
+      CANDIDATE_LC=$(printf '%s' "$CANDIDATE" | tr 'A-Z' 'a-z')
+      [ "$CANDIDATE_LC" = "$TARGET_LC" ] && CASE_TWIN="$CANDIDATE"
+    done
+  fi
+  if [ -n "$CASE_TWIN" ]; then
+    echo "  PRESERVE ${TARGET_REL}: ${CASE_TWIN} differs only in letter case — nothing created; RSCT reads ${TARGET_REL}, so the dev renames it: git mv '${CASE_TWIN}' '${TARGET_REL}'"
+    PRESERVE_COUNT=$((PRESERVE_COUNT + 1))
     continue
   fi
 

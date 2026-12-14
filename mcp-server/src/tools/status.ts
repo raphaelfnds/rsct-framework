@@ -23,6 +23,7 @@ import {
 } from '../lib/update-check.js'
 import { getInstallDriftNotice } from '../lib/version-drift.js'
 import { readDatabaseSwitches } from '../lib/database-switches.js'
+import { projectDocHints } from '../lib/roadmap.js'
 
 export const statusInputSchema = z
   .object({
@@ -58,7 +59,7 @@ export interface StatusOutput {
 export const statusTool: Tool = {
   name: 'rsct_status',
   description:
-    'Bootstrap check: returns whether the current project is rsct-managed (has .rsct.json), the project identity, protected branches, current git branch, and one-line hints for Claude. Always succeeds — degrades gracefully when not in an rsct project. Call this near the start of any session in an unfamiliar project. Some hints are addressed to the DEV, not to you (a newer release is available, the update check is off, install drift): surface those to them and let them answer — do not consume them silently, since they are emitted a bounded number of times and are then gone for good.',
+    'Bootstrap check: returns whether the current project is rsct-managed (has .rsct.json), the project identity, protected branches, current git branch, and one-line hints for Claude (among them a roadmap or requirements document that is missing or still the empty template). Always succeeds — degrades gracefully when not in an rsct project. Call this near the start of any session in an unfamiliar project. Some hints are addressed to the DEV, not to you (a newer release is available, the update check is off, install drift): surface those to them and let them answer — do not consume them silently, since they are emitted a bounded number of times and are then gone for good.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -122,6 +123,7 @@ export async function statusHandler(
       mcpVersion: MCP_VERSION,
     })
     if (drift.hint) hints.push(drift.hint)
+    hints.push(...projectDocHints(resolution.root))
   }
   const switches = readDatabaseSwitches(resolution.root)
   const off = [!switches.database ? 'database_guard' : null, !switches.test ? 'database_test_guard' : null].filter((k): k is string => k !== null)

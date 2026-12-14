@@ -1,0 +1,26 @@
+<!-- RSCT-GENERATED v=1.0.0 created=[CREATED_AT] sha256-body=[SHA_PLACEHOLDER] -->
+# Requirements — [APP_NAME]
+
+What the product must do, and how well. Each requirement says how one checks it.
+A plan links its acceptance criteria to the ids below.
+
+## Functional requirements
+
+### RF-NN — <TODO: short title>
+<TODO: what the product does, seen by the person who uses it>
+**Verification**: <TODO: how one checks it>
+
+## Non-functional requirements
+
+### RNF-NN — <TODO: short title>
+<TODO: security, performance, availability, accessibility, compatibility...>
+**Verification**: <TODO: how one measures it, with the number expected>
+
+---
+
+## How to maintain this document
+
+- Number functional (`RF`) and non-functional (`RNF`) requirements separately, two
+  digits, in order, never reused.
+- The heading is `### `, the id, a separator (one of — – - :) and the title.
+- A requirement without a **Verification** line is a wish: write how it is checked.

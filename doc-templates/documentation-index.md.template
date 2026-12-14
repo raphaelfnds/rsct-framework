@@ -6,7 +6,9 @@ Navigational index of internal project documents.
 ## Core documents
 
 - [architecture.md](architecture.md) — high-level architectural overview
-- [decisions.md](decisions.md) — firm premises + ADRs + out of scope
+- [decisions.md](decisions.md) — firm premises + ADRs
+- [roadmap.md](roadmap.md) — vision, out of scope and the items (RM)
+- [requirements.md](requirements.md) — functional (RF) and non-functional (RNF) requirements, each with its verification
 - [setupdeveloper.md](setupdeveloper.md) — developer onboarding
 
 ## Modules and impact
@@ -23,6 +25,8 @@ Navigational index of internal project documents.
 
 - New module added → create pair `modules/<name>.md` + `impact/<name>.md`
 - Permanent architectural decision made → append to `decisions.md` (ADR-NNN)
+- Work on a roadmap item started or finished → update its status in `roadmap.md`
+- New behaviour the product must have → add it to `requirements.md`
 - Stack or dependency changed → update `architecture.md`
 - Setup process changed → update `setupdeveloper.md`
 - New test flow added → update `tests/README.md`

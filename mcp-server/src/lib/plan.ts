@@ -307,7 +307,7 @@ const PHASES_HEADING = /^#{2,6}\s+Phases\b/i
 const ANY_HEADING = /^#{1,6}\s/
 const TABLE_ROW = /^\s*\|/
 const SEPARATOR_ROW = /^\s*\|?\s*:?-{3,}/
-const PLACEHOLDER = /^(?:<[^>]*>|tbd|todo|n\/a|—|–|-)?$/i
+export const PLACEHOLDER = /^(?:<[^>]*>|tbd|todo|n\/a|—|–|-)?$/i
 const ESCAPED_PIPE = String.fromCharCode(92, 124)
 const PIPE_MARK = String.fromCharCode(0)
 

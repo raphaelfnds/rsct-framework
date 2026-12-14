@@ -19,9 +19,27 @@
 
 <TODO: 1-2 sentences>
 
+## Roadmap item
+
+> One line, read by `rsct_phase_spec_complete` and by the integration gates. Use
+> one of these forms: `RM-NNN — advances`, `RM-NNN — completes`, or
+> `outside the roadmap: <reason>`. A plan that touches two items names the main one.
+
+<TODO: one line>
+
+## Original request
+
+<TODO: the developer's words, not a summary>
+
+## Acceptance criteria
+
+- <TODO: how one sees it is done — RF or RNF id when there is one>
+
 ## Context read (audit trail — what was loaded before planning)
 
 - documentation/decisions.md — premises checked: <TODO: #N which apply>
+- documentation/roadmap.md — out of scope checked, items related: <TODO>
+- documentation/requirements.md — RF and RNF this plan serves: <TODO>
 - documentation/architecture.md — sections relevant: <TODO>
 - documentation/modules/<module>.md — modules touched: <TODO>
 - documentation/impact/<module>.md — impact reviewed: <TODO>
