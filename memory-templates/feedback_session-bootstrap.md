@@ -25,7 +25,11 @@ BEFORE doing anything else.
 
 2. `mcp__rsct__rsct_load_context` — reads active plan, decisions
    snapshot, roadmap (vision, out of scope, current items), knowledge index, active_phase (if any). The
-   next_action_hints field is mandatory reading.
+   next_action_hints field is mandatory reading. When a hint asks for
+   `mcp__rsct__rsct_universe_sync`, call it next: it fetches the org
+   universe the contract gate reads. Show the dev any local_changes it
+   returns and recommend that they push the universe; never push it
+   yourself.
 
 3. `mcp__rsct__rsct_classify_task({ task_description })` — for any
    request above pure-docs/typo, classify FIRST. Returns tier

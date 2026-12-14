@@ -59,6 +59,7 @@ describe('audit-log readers and the retention rule name the same events (#93)', 
       'settings.baseline',
       'tutor.step',
       'universe.baseline',
+      'universe.sync',
     ])
   })
 

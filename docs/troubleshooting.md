@@ -536,6 +536,34 @@ universe folders, the gate mode, the app name, each universe's history and its c
 change, or a first read in a multi-repo project, needs one commit with a per-action
 `dev_approval`, whose dialog shows what changed.
 
+## A push or a merge is refused with `universe_not_synced`
+
+Since 2.30.0, in a project whose `topology.mode` is `multi-repo`, a push and a merge first fetch the
+linked universe, so a contract the team already sent is not missed. The message says what failed:
+
+- **New or changed address or program** — the first time after the upgrade, or when the remote, the ssh
+  command, a credential helper or similar changed. Ask the agent to run `rsct_universe_sync` and
+  answer its dialog once.
+- **It has no remote now, or its folder is gone** — if that is intended, the same tool asks you to
+  confirm, and RSCT stops waiting for it.
+- **No `.rsct.json` leads to it now** — the project stopped using that universe and no other with a remote
+  took its place. Delete its folder, or remove its remote (`git remote remove`), and confirm it in the same tool.
+- **The remote did not answer, or 20 s passed** — check the network or VPN and try again.
+- **The remote refused access** — RSCT cannot answer a prompt, so a password or a passphrase has to come
+  from a credential helper (for GitHub, `gh auth setup-git`) or from a key in the ssh agent. A
+  `git fetch` that works in the terminal of your editor is not enough: the editor may be signing in for it.
+- **Several remotes, none of them clear** — set the upstream of the universe's current branch.
+- **A remote whose name has characters RSCT does not hand to git** (a `/`, for example) — rename it with
+  `git remote rename` in the universe folder.
+
+You can always push or merge yourself, in your own terminal. Commits are never refused for this: their
+dialog says the universe was not synced and when it last was.
+
+## A push is refused with `universe_push`
+
+The push would send the universe: you are in its repository, or the remote has its address. The whole
+organization reads its contracts from there, so the developer reviews and pushes it, not the agent.
+
 ## The first commit of a new repository is refused with `protected_branch`
 
 Since 2.23.0 the branch is known before its first commit, so a first commit on `main` (or any
@@ -830,8 +858,8 @@ So:
   [surface glob syntax](multi-repo.md#surface-glob-syntax))?
 - **Since 2.24.1 the gate reads every source.** Every `.rsct.json` from the project folder up to
   the repository top, in the working tree and at HEAD, at their strictest; the universe they name
-  plus the one read at the last approved commit; and in each universe its working tree, its HEAD
-  and its fetched upstream. A contract fires when any of them matches, so emptying the universe's
+  plus the one read at the last approved commit; and in each universe its working tree, its HEAD,
+  its fetched upstream and, since 2.30.0, the default branch of its remote. A contract fires when any of them matches, so emptying the universe's
   working-tree `contracts.json` does not switch it off. The dialog says when those `.rsct.json`
   files disagree, when a universe has no upstream or is not a git repository, and what changed.
 - **Gate fires and I want to proceed.** Approve the commit with a per-action

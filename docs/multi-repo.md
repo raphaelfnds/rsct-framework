@@ -21,19 +21,44 @@ see [`rsct_get_topology`](../mcp-server/README.md#rsct_get_topology) and
 ## Which session edits which repo
 
 A recurring point of confusion: **the app session and the universe live in
-different repos, and RSCT never commits to the universe for you.**
+different repos, and RSCT never commits or pushes the universe for you.**
 
 - Running `/rsct-setup` / `/rsct-universe` in an **app repo** edits *that
   app repo* (its `CLAUDE.md`, `.rsct.json`).
 - Registering the app or declaring a contract writes **working files into the
-  universe repo** — but RSCT does **not** run git there. You open the universe
-  repo yourself, review the changes, and commit them.
+  universe repo** — but RSCT does **not** commit them. You open the universe
+  repo yourself, review the changes, commit and push them.
 - `contracts.json` and `.universe.json` are **hand-owned** files in the universe.
   RSCT scaffolds and guides them; it never invents their content and never
   commits them.
 
 So the rule of thumb: *app changes commit from the app session; universe changes
 you review and commit from the universe repo yourself.*
+
+## Keeping the universe up to date
+
+The contract gate is only as good as the copy of the universe on your machine. Since 2.30.0 RSCT
+fetches it for you, so a contract a teammate sent is seen without anyone running `git fetch`:
+
+- **At session start** the agent calls `rsct_universe_sync`. The first time, an OS dialog shows the
+  universe's address and the programs git runs to reach it; after your Yes there is no dialog until one
+  of them changes.
+- **Before every commit, push and merge** in a multi-repo project the fetch runs again, silently. If it
+  fails, a commit goes on and its dialog says when the last good sync was; **a push and a
+  merge are refused** until the universe is synced.
+- **If the project moves to another universe** that has a remote, push and merge stop waiting for the old one
+  once the new `.rsct.json` is committed. A universe recorded by a commit you approved is still read while its
+  folder is there; after you delete the folder, `rsct_universe_sync` asks you to confirm it once.
+- **Your local copy moves forward** (fast-forward only) when you have nothing uncommitted or unsent
+  there and the new version drops or changes no contract. Otherwise the agent tells you why, and you
+  update it by hand (`git pull --ff-only` in the universe folder).
+- **Changes you never sent** are shown with their diff. Review and push them yourself: until you do,
+  nobody else is gated by them. The agent does not push the universe, and `rsct_request_push` refuses
+  to.
+
+No access to the universe's remote, or working offline? Commits work; push and merge from your own
+terminal. Governance documents in the universe are read from the local copy, so they are as new as its
+last update. A merge done on GitHub does not pass through any of this.
 
 ## Topology modes
 

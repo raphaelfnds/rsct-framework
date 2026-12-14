@@ -7,8 +7,11 @@ type SubmoduleMode = 'check' | 'no'
 const SCHEME_URL = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i
 const SCP_LIKE = /^(?:([^@/:]+)@)?([^/:]+):(.*)$/
 const WINDOWS_DRIVE = /^[A-Za-z]$/
+const HELPER_PREFIX = /^(?:(?!ext::)[a-z0-9][a-z0-9+.-]*::)+(?=[a-z][a-z0-9+.-]*:\/\/)/i
 
 export function maskUrl(url: string): string {
+  const helper = HELPER_PREFIX.exec(url)?.[0]
+  if (helper !== undefined) return helper + maskUrl(url.slice(helper.length))
   const scheme = SCHEME_URL.exec(url)
   if (scheme) {
     const authority = scheme[2]!
@@ -56,7 +59,8 @@ export function readPushUrls(projectRoot: string, remote: string, executor: GitE
 
 export function readFetchUrl(projectRoot: string, remote: string, executor: GitExecutor): string | null {
   const r = executor(projectRoot, ['remote', 'get-url', remote])
-  return r.ok ? (lines(r.stdout)[0] ?? null) : null
+  const url = r.ok ? r.stdout.replace(/\n$/, '') : ''
+  return url.trim().length > 0 ? url : null
 }
 
 export function readPushOptions(projectRoot: string, executor: GitExecutor): Read<string[]> {

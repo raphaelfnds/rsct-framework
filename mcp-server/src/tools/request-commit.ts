@@ -102,18 +102,16 @@ import {
   type TokenInvalidReason,
 } from '../lib/plan-authorization.js'
 import { confirmedTopologyMode } from '../lib/topology.js'
-import { gatherContractFacts, universeFactsChanged } from '../lib/contract-facts.js'
+import { CONTRACT_GATE_INACTIVE_LINE, gatherContractFacts, universeFactsChanged } from '../lib/contract-facts.js'
 import { gateDialogFooter, anchorHints } from '../lib/gate-dialog.js'
 import { DIALOG_PATH_LIMIT, commitMessageView, specLabel } from '../lib/dialog-text.js'
 import {
-  DIALOG_LIST_SHOWN,
   agentReasonLine,
-  inlineList,
+  contractSurfaceLines,
   protectedBranchLine,
   secretFindingLines,
-  shownLimit,
-  writeListReport,
 } from '../lib/gate-exceptions.js'
+import { syncForGate, type UniverseFetcher } from '../lib/universe-sync.js'
 import { baselineEntry, checkGitPrograms, programsDialogLines, programsStillSame } from '../lib/git-programs.js'
 
 const STAGED_PATHS_UNREADABLE =
@@ -151,21 +149,9 @@ function commitExceptionLines(
   const lines: string[] = []
   if (facts.branchProtected) lines.push(protectedBranchLine(facts.branchLabel, 'committing here'))
   lines.push(...secretFindingLines(projectRoot, 'commit', facts.findings))
-  if (facts.contract.ids.length > 0) {
-    const { ids, consumers } = facts.contract
-    const cut = ids.length > DIALOG_LIST_SHOWN || consumers.length > DIALOG_LIST_SHOWN
-    const report = cut
-      ? writeListReport(projectRoot, 'commit', 'contracts', 'Contract surfaces for one commit approval', [
-          ...ids.map((id) => `surface ${JSON.stringify(id)}`),
-          ...consumers.map((c) => `consumer ${JSON.stringify(c)}`),
-        ])
-      : null
-    const limit = shownLimit(report)
-    lines.push(`⚠ This commit changes contract surface ${inlineList(ids, limit)}; declared consumers: ${consumers.length > 0 ? inlineList(consumers, limit) : 'none listed'}.`)
-    if (report !== null) lines.push(`Full list: ${report}`)
-  }
+  lines.push(...contractSurfaceLines(projectRoot, 'commit', 'This commit changes', facts.contract.ids, facts.contract.consumers))
   if (facts.contract.inactive) {
-    lines.push('⚠ The contract gate is inactive: no readable contracts.json for this universe, so cross-repo impact is not checked.')
+    lines.push(CONTRACT_GATE_INACTIVE_LINE)
   }
   const reasons = [
     ...agentReasonLine('the protected branch', facts.branchProtected ? facts.overrides.branch : undefined),
@@ -268,6 +254,7 @@ export interface RequestCommitOutput {
 
 export interface RequestCommitInternal {
   gitExecutor?: GitExecutor
+  universeFetcher?: UniverseFetcher
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
   now?: Date
   gitStateOverride?: GitState
@@ -298,7 +285,7 @@ function runRetention(
 export const requestCommitTool: Tool = {
   name: 'rsct_request_commit',
   description:
-    "§C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index — never the working tree — for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog — trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused — OR — when dev_approval is omitted — an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD and fetched upstream; the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed — dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down — a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.",
+    "§C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index — never the working tree — for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog — trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused — OR — when dev_approval is omitted — an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD, fetched upstream and the fetched default branch; in a multi-repo project the universe is fetched first, with no dialog, and when that fails the commit goes on and the dialog and hints say so (rsct_universe_sync); the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed — dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down — a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -666,6 +653,8 @@ export async function requestCommitHandler(
     )
   }
   const findings = scan.findings
+  const sync = syncForGate({ projectRoot, config: config ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, 'a commit')
+  advisories.push(...sync.lines)
   const universe = gatherContractFacts({
     projectRoot,
     config: config ?? null,
@@ -813,6 +802,7 @@ export async function requestCommitHandler(
             ...(retentionLine ? [retentionLine] : []),
             ...exceptions.facts,
             ...programsDialogLines(projectRoot, 'commit', 'commit', programs.read, freshPrograms),
+            ...sync.lines,
             ...universe.lines,
           ].join('\n') +
           gateDialogFooter(projectRoot, config) +
@@ -1358,7 +1348,7 @@ export async function requestCommitHandler(
       sha_before: commit.sha_before,
       sha_after: commit.sha_after,
       fabrication_signals: fabricationSignals,
-      ...(universe.multiRepo && { universe: universe.record }),
+      ...(universe.multiRepo && { universe: universe.record, universe_sync: sync.reports.map((r) => ({ path: r.path, status: r.status, failure: r.failure, last_good: r.last_good })) }),
       ...(tokenSummary !== null && {
         plan_slug: tokenSummary.plan_slug,
         plan_token_actions_used: tokenSummary.actions_used,

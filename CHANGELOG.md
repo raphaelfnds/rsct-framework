@@ -12,6 +12,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **RSCT fetches the universe by itself** (#155, ADR-055). The contract gate read only what was already
+  on the machine, so a contract a teammate had sent was missed until somebody ran `git fetch`. The new
+  `rsct_universe_sync` fetches it at session start, and in a multi-repo project every
+  `rsct_request_commit`, `rsct_request_push` and `rsct_request_merge` fetches it again. One OS dialog
+  shows the universe's address and the programs git runs to reach it; after that there is none until
+  one of them changes. None of the universe's hooks run, nothing asks for input in a terminal (a
+  password comes from a credential helper, a passphrase from the ssh agent), and the limit is 20 s.
+- The same tool moves a clean local copy forward (fast-forward only) when the new version drops or
+  changes no contract and moves no submodule, and shows with their diff the changes to the universe that were never sent (#155).
+
+### Changed
+
+- **A push and a merge are refused when the universe could not be synced** (`universe_not_synced`), in
+  projects whose confirmed mode is `multi-repo` and whose universe has a remote (#155, ADR-055). A
+  commit goes on and its dialog says when the last good sync was. The push and merge dialogs now also
+  list the contract surfaces they carry. After a project moves to another universe that has a remote,
+  push and merge do not wait for the old one while its folder is there.
+- **The contract gate also reads the default branch of the universe's remote** (#155), not only the
+  upstream of the branch the local copy is on.
+- **`rsct_request_push` refuses to send the universe** (`universe_push`): the developer reviews and
+  pushes it (#155).
+- **Upgrading:** in a multi-repo project, push and merge are refused until `rsct_universe_sync` is
+  approved once. Run it at the start of the next session. Re-run `/rsct-setup` in each project for the
+  updated rules.
+
 ## [2.29.0] - 2026-12-14
 
 ### Added

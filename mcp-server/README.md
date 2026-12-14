@@ -224,7 +224,7 @@ never deferred.
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**40 tools · 5 resources · tsc strict · ESM (server and three hook scripts) ·
+**41 tools · 5 resources · tsc strict · ESM (server and three hook scripts) ·
 tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
@@ -274,6 +274,7 @@ Expect on stderr (single JSON line, then clean exit 0):
  "tools":["rsct_status","rsct_load_context","rsct_get_decisions",
           "rsct_get_knowledge","rsct_get_environments",
           "rsct_get_architecture","rsct_get_universe",
+          "rsct_universe_sync",
           "rsct_get_topology","rsct_detect_onboarding",
           "rsct_check_premise","rsct_check_branch",
           "rsct_check_secrets","rsct_check_edit_scope",
@@ -737,6 +738,44 @@ with a path separator, `..` or an absolute path included — is left out of `doc
 lists the slugs there are (no hint with `scope: 'index'`, where `doc` is ignored). An entry
 with `exists: false` is a doc that could not be read, or a missing `docs/INDEX.md`.
 
+### `rsct_universe_sync`
+
+Fetches the linked universe from its remote, so the contract gate reads what the team already sent,
+and moves the local copy forward when that is safe (since 2.30.0, ADR-055). Call it at session start,
+after `rsct_load_context`, which reminds you while the universe has a remote.
+
+- Input: `project_root?`, `dev_approval?` (only when `status` is `approval_needed`; `action_scope` starts with `universe_sync:`)
+- Output: `status: 'synced' | 'not_synced' | 'not_needed' | 'no_universe' | 'approval_needed' | 'rejected'`, `reject_kind?` (incl. `'programs_moved' | 'programs_unreadable'`), `reason`, `universes[]` (`{ path, required, status, failure, reason, address, last_good, update, local_changes }`), `fabrication_signals`, `audit_path`, `audit_error`, `hints`
+
+**One dialog, then none while nothing changes.** The address of the universe and every configured
+program git runs to fetch and update it (ssh command, proxy, credential helper, remote helper,
+filters, signing) are shown in a forced OS dialog, credentials masked. No fetch runs before that. The
+approval is kept in the audit log (`universe.sync`), and the next calls, and every commit, push and
+merge, fetch without a dialog until the address or a program is new or changed. An address other than
+the `universe.remote` of `.rsct.json` is pointed out in the dialog.
+
+**What the fetch does.** It fetches every branch of one remote — the one the current branch tracks,
+else `origin`, else the only one — and the remote's default branch into `refs/rsct/default`. The
+universe's own hooks and git's automatic cleanup are off, submodules are not entered, and no local
+branch is written; git runs with no terminal, so a password or a passphrase has to come from a
+credential helper or the ssh agent; the limit is 20 s. `failure` says what went wrong: `programs_new`, `remote_missing` (a
+universe that was fetched before and now has no remote, or is gone), `remote_unclear`, `unreadable`, `offline`,
+`denied`, `timeout` or `failed`. `required: false` marks a universe the project moved away from: no
+`.rsct.json` leads to it, and the one that did leads to another universe that has a remote. Its failure is
+said, and push and merge do not wait for it. It is still read while its folder is there when an approved
+commit recorded it; after the folder is deleted, the tool asks the developer to confirm it once.
+
+**When the local copy moves.** Only by fast-forward, and only when the copy has no local changes and
+no commits of its own, is not inside the project's folder, and the new version keeps every contract
+as it is and moves no submodule. The gate reads the local copy and the fetched one, so moving to a version that drops or
+changes a contract would make the gate read less: `update.reason` says so, `update.contracts` names
+them, and the developer updates the copy by hand.
+
+**What was never sent.** `local_changes` carries the changed files, the local commits that are in no
+branch of the remote (a branch merged by squash shows up here too) and the diff (cut at 300 lines or 20,000 characters; `cut` says so). The agent shows it and recommends that
+the developer review and push it. The agent never does: `rsct_request_push` refuses the universe
+(`universe_push`).
+
 ### `rsct_get_topology`
 
 Reports the repo **topology** ([`topology` block](#the-topology-block)) plus the org-level
@@ -757,8 +796,8 @@ apps depend on.
 
 **Contracts touched by planned paths (2.25.0).** With `paths`, the answer lists the contracts
 whose surface those paths touch and their declared consumers, read the way V and the commit gate
-read contracts: every `.rsct.json` app name, and in each linked universe its working tree, HEAD and
-fetched upstream. It never records the universe baseline, so the commit dialog keeps comparing
+read contracts: every `.rsct.json` app name, and in each linked universe its working tree, HEAD,
+fetched upstream and the fetched default branch. It never records the universe baseline, so the commit dialog keeps comparing
 against the last approved commit. A folder is listed in `folders` (surfaces match files, so list
 the files), a path outside the project root in `outside_root`; a project with no universe reads
 "contracts do not apply", and no `app.name` or an unreadable `contracts.json` reads UNKNOWN — never
@@ -1022,8 +1061,14 @@ Since 2.23.0 (ADR-039, ADR-040):
 - **The contract gate reads every source (since 2.24.1, ADR-044):** every `.rsct.json` from the
   project folder to the repository top, working tree and HEAD, at their strictest; the universe
   they name plus the one read at the last approved commit; and in each universe its working tree,
-  HEAD and fetched upstream. The dialog shows disagreements and what changed since the last
-  approved commit; a plan token never covers a change (`universe_changed`).
+  HEAD, fetched upstream and, since 2.30.0, the remote's default branch. The dialog shows
+  disagreements and what changed since the last approved commit; a plan token never covers a change
+  (`universe_changed`).
+- **The universe is fetched first (since 2.30.0, ADR-055).** In a multi-repo project every commit
+  fetches the linked universe before the contract gate reads it, with no dialog of its own. When the
+  fetch fails or was never approved, the commit goes on with the copy already on this machine, and the
+  dialog, the hints and the audit log say why and when the last good sync was. See
+  [`rsct_universe_sync`](#rsct_universe_sync).
 - The staged tree, HEAD and branch are recorded before the dialog; the secrets scan and the
   contract paths read that recorded tree. All three are checked again right before `git commit`
   (`staged_changed`).
@@ -1075,7 +1120,13 @@ Pushes the current branch if `dev_approval` is valid + branch is not
 protected (or `override_protected_branch` is set with reason).
 
 - Input: `project_root?`, `remote?` (default `origin` — must be a **configured remote name**; see below), `branch?` (default HEAD), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack?` (PH-5 — required only when the target branch is protected; rejects in chat if absent/incomplete, no OS dialog)
-- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved' | 'universe_push' | 'universe_not_synced' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+
+**The universe (since 2.30.0, ADR-055).** In a multi-repo project the push fetches the linked universe
+before the dialog, and is refused (`universe_not_synced`) when that fails or was never approved: run
+`rsct_universe_sync`, or push by hand. The dialog lists the contract surfaces the pushed commits
+touch, with their consumers. A push from the universe repository, or to its address, is refused
+(`universe_push`): the developer sends it.
 
 **What needs an exception is checked before the dialog, and the dialog shows every
 exception (since 2.24.0, ADR-042).** A push with no branch, an armed `review_drift` lock, a protected
@@ -1134,7 +1185,11 @@ Merges `source_branch` into the current branch (extra-strict — refuses
 force-pushy patterns by default).
 
 - Input: `project_root?`, `source_branch`, `no_ff?` (default true), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (PH-5 — REQUIRED; the pre-integration hygiene checklist; rejects in chat if absent/incomplete, no OS dialog), `allow_unrelated_histories?` (default false). There is no `target_branch` input: the target is the branch HEAD is on.
-- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'universe_not_synced' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+
+In a multi-repo project the merge fetches the linked universe before the dialog, as a push does, and is
+refused (`universe_not_synced`) when that fails; the dialog lists the contract surfaces the merged
+commits touch (since 2.30.0, ADR-055).
 
 `override_protected_branch` is dual-purpose here: it ALSO acks the
 force-like risk of `allow_unrelated_histories=true`. Documented so devs
@@ -1602,7 +1657,7 @@ whatever their age:
 |---|---|
 | every entry a gate or a reader can still use | `classify.verdict`, `review.unverified_decision`, `review.dead_code_kept`, `review.public_api_approved`, `review.commit_drift`, `approval.consumed`, `plan_authorize.authorized` and `plan_revoke.revoked` (since 2.17.0: a batch token counts only while its mint line exists and no revoke line names it), `roadmap.outside`, `tutor.step`, and the `free_commit.*` entries older servers still read |
 | every entry named as an override, a skip, a degraded check or a bypass | any event whose name contains `override`, `skip`, `degraded` or `bypass`; also `sanitize.stripped` and `audit_log.migrated` |
-| only the **newest** of each repeating state record | `settings.baseline`, `rsct_json.malformed`, `rsct_json.bounds_violation`, `install.drift_detected`, `sanitize.malformed`, `sanitize.migration_skipped`, `settings.drift_detected`, `audit.pruned` |
+| only the **newest** of each repeating state record | `settings.baseline`, `rsct_json.malformed`, `rsct_json.bounds_violation`, `install.drift_detected`, `sanitize.malformed`, `sanitize.migration_skipped`, `settings.drift_detected`, `universe.sync`, `audit.pruned` |
 
 The third row wins over the second: `sanitize.migration_skipped` is a state record.
 So after ten days the log still shows THAT a config was rejected, or that enforcement
@@ -1916,7 +1971,7 @@ companion install (`bash scripts/install.sh`) and after
 
 - [ ] M1 validation gate signed off (per progress_rsct-mcp-v1.md).
 - [ ] `rsct-mcp` on PATH and `node dist/index.js < /dev/null` prints the
-      ready log including all 13 M1+M2 tool names (the full catalog is 40 now).
+      ready log including all 13 M1+M2 tool names (the full catalog is 41 now).
 - [ ] `/rsct-setup` re-run in the test project; Phase 4.V reports either
       "Installed RSCT SessionStart sanitizer hook" (fresh) or "already
       present — no change" (idempotent).

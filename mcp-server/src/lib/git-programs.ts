@@ -9,6 +9,7 @@ import type { GitExecutor } from './git.js'
 import { helperUrl } from './git-url.js'
 import type { RsctAuditConfig } from './project-root.js'
 import { holdsGitRepository } from './protected-paths.js'
+import { maskUrl } from './push-target.js'
 import { canonicalPath } from './repo-anchor.js'
 
 const GIT_PROGRAMS_BASELINE_EVENT = 'git_programs.baseline'
@@ -43,7 +44,7 @@ function digest(...parts: string[]): string {
   return createHash('sha256').update(parts.join('\0')).digest('hex')
 }
 
-function maskCredentials(text: string): string {
+export function maskCredentials(text: string): string {
   return text
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1***@')
     .replace(/^([^\s/@:]+)@([^\s/:]+:)/, '***@$2')
@@ -131,6 +132,28 @@ function configEntry(entry: ConfigEntry, scope: ProgramScope, scopeKey: string):
     identity: digest('config', scope, entry.key.toLowerCase(), value),
     label: `${where}config ${shown(entry.key)} = ${specLabel(`"${valueShown}"`)} (${specLabel(entry.origin)})`,
   }
+}
+
+type ConfiguredProgramsRead = { ok: true; entries: ProgramEntry[]; hookNames: string[] } | { ok: false; reason: string }
+
+export function configuredPrograms(cwd: string, executor: GitExecutor, scopeKey: string, runs: (section: string, name: string) => boolean): ConfiguredProgramsRead {
+  const config = executor(cwd, ['config', '--show-origin', '-z', '--list'])
+  if (!config.ok) return { ok: false, reason: `git could not read the configuration at ${specLabel(posix(cwd))}` }
+  const all = parseConfigList(config.stdout)
+  const hookNames = all.map((e) => splitKey(e.key)).filter((k) => k.section === 'hook' && k.subsection !== null).map((k) => k.subsection!)
+  const entries = all
+    .filter((e) => {
+      const { section, name } = splitKey(e.key)
+      return runs(section, name) && (isProgramKey(e.key, e.value, 'repository') || (section === 'uploadpack' && name === 'packobjectshook'))
+    })
+    .map((e) => configEntry(e, 'repository', scopeKey))
+  return { ok: true, entries, hookNames: [...new Set(hookNames)] }
+}
+
+export function addressEntry(remote: string, url: string, scopeKey: string): ProgramEntry {
+  const via = helperUrl(url) ? ', run by a transport helper' : ''
+  const address = maskUrl(url)
+  return { scopeKey, identity: digest('universe-address', address), label: `address ${specLabel(`"${address}"`)} (remote ${specLabel(`"${remote}"`)}${via})` }
 }
 
 function hookEntries(hooksDir: string, scope: ProgramScope, scopeKey: string): ProgramEntry[] | null {

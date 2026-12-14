@@ -746,6 +746,7 @@ describe('rsct_request_push — B5 argv shape', () => {
           [`rev-parse --verify -q ${'a'.repeat(40)}^{commit}`]: { ok: true, stdout: `${'a'.repeat(40)}\n`, stderr: '', exitCode: 0 },
           'remote get-url --push --all origin': { ok: true, stdout: 'https://example.invalid/r.git\n', stderr: '', exitCode: 0 },
           'remote get-url origin': { ok: true, stdout: 'https://example.invalid/r.git\n', stderr: '', exitCode: 0 },
+          'rev-parse --show-toplevel': { ok: false, stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 },
           'config -z --get-all push.pushOption': NOT_SET,
           'config --get push.recurseSubmodules': NOT_SET,
           'config --bool --get submodule.recurse': NOT_SET,

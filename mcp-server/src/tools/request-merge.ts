@@ -11,6 +11,7 @@ import {
   defaultGitExecutor,
   getRangePaths,
   gitMerge,
+  listCommitPaths,
   branchRef,
   readGitState,
   type GitExecutor,
@@ -56,6 +57,8 @@ import {
 import { gateDialogFooter, anchorHints } from '../lib/gate-dialog.js'
 import { DIALOG_PATH_LIMIT, specLabel } from '../lib/dialog-text.js'
 import { agentReasonLine, protectedBranchLine, secretFindingLines } from '../lib/gate-exceptions.js'
+import { carriedContractLines, gatherContractFacts } from '../lib/contract-facts.js'
+import { syncForGate, type UniverseFetcher } from '../lib/universe-sync.js'
 import { baselineEntry, checkGitPrograms, programsDialogLines, programsStillSame } from '../lib/git-programs.js'
 import {
   ackDialogLines,
@@ -129,6 +132,7 @@ export type RequestMergeRejectKind =
   | 'target_moved'
   | 'programs_unreadable'
   | 'programs_moved'
+  | 'universe_not_synced'
   | RoadmapCheckRejectKind
 
 export interface RequestMergeOutput {
@@ -163,6 +167,7 @@ export interface RequestMergeOutput {
 
 export interface RequestMergeInternal {
   gitExecutor?: GitExecutor
+  universeFetcher?: UniverseFetcher
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
   now?: Date
   gitStateOverride?: GitState
@@ -176,7 +181,7 @@ export interface RequestMergeInternal {
 export const requestMergeTool: Tool = {
   name: 'rsct_request_merge',
   description:
-    "§C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
+    "§C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). In a multi-repo project the linked universe is fetched before the dialog and the merge is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the merged commits touch.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -379,6 +384,18 @@ export async function requestMergeHandler(
     })
   }
 
+  const sync = syncForGate({ projectRoot, config: config ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, 'a merge')
+  if (sync.refusal !== null) {
+    return reject('universe_not_synced', `${sync.refusal} Nothing was merged and no dialog was shown.`, { protected: targetProtected, audit: { universe_sync: sync.reports } })
+  }
+  const contracts = carriedContractLines(projectRoot, 'merge', gatherContractFacts({
+    projectRoot,
+    config: config ?? null,
+    readPaths: () => listCommitPaths(projectRoot, { tips: [pinned!], exclude: [head] }, gitExecutor),
+    executor: gitExecutor,
+    ...(config?.audit !== undefined && { auditConfig: config.audit }),
+  }))
+
   const programs = checkGitPrograms(projectRoot, gitExecutor, config?.audit, { incoming: { tip: pinned, operation: 'merge' } })
   if (!programs.ok) {
     return reject('programs_unreadable', `${programs.reason}, so the hooks and programs git would run inside this merge cannot be listed — nothing was merged and no dialog was shown.`, { protected: targetProtected })
@@ -393,6 +410,8 @@ export async function requestMergeHandler(
     ...(allow_unrelated_histories ? ['⚠ --allow-unrelated-histories joins two histories with no common commit; it needs your exception.'] : []),
     ...(findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : []),
     ...secretFindingLines(projectRoot, 'merge', findings),
+    ...sync.lines,
+    ...contracts,
     ...programsDialogLines(projectRoot, 'merge', 'merge', programs.read, programs.fresh),
     ...ack.facts,
     ...roadmap.facts,

@@ -95,6 +95,22 @@ export function findingActionLines(
   return { facts, agent: ['What the agent wrote for each finding:', ...agent] }
 }
 
+export function contractSurfaceLines(projectRoot: string, tool: string, doing: string, ids: readonly string[], consumers: readonly string[]): string[] {
+  if (ids.length === 0) return []
+  const cut = ids.length > DIALOG_LIST_SHOWN || consumers.length > DIALOG_LIST_SHOWN
+  const report = cut
+    ? writeListReport(projectRoot, tool, 'contracts', `Contract surfaces for one ${tool} approval`, [
+        ...ids.map((id) => `surface ${JSON.stringify(id)}`),
+        ...consumers.map((c) => `consumer ${JSON.stringify(c)}`),
+      ])
+    : null
+  const limit = shownLimit(report)
+  return [
+    `⚠ ${doing} contract surface ${inlineList(ids, limit)}; declared consumers: ${consumers.length > 0 ? inlineList(consumers, limit) : 'none listed'}.`,
+    ...(report !== null ? [`Full list: ${report}`] : []),
+  ]
+}
+
 export function agentReasonLine(what: string, override: OverrideReason | undefined): string[] {
   return override === undefined ? [] : [`Agent's reason for ${what}: ${quoted(override.reason)}`]
 }

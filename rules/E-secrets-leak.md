@@ -63,7 +63,11 @@ suggestion channel — nothing is downloaded or installed.
 
 It runs by default since v2.6.0. `RSCT_UPDATE_CHECK=off` in the
 environment disables it outright, and `rsct_status` with
-`update_check:"off"` records the same choice for the machine. Nothing
-else in the framework opens a network connection: the install-drift
-check is a purely local comparison, which is why it lives in a
-different module.
+`update_check:"off"` records the same choice for the machine. The other
+connections are made by git, to remotes the developer configured — a push
+(a dry run before its dialog, the push after the approval) and, in a
+project linked to a universe that has a remote, a `git fetch` of it,
+only after the developer approved its address — and by `gh`, when
+`rsct_capture_issue` creates an issue. Nothing else
+in the framework opens a network connection: the install-drift check is
+a purely local comparison, which is why it lives in a different module.

@@ -4,14 +4,16 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { decideAuditPath, type AuditEntry } from './audit-log.js'
 import { affectedConsumers, contractsTouchingPaths, parseContracts, readContracts, type Contract, type ContractGraph } from './contracts.js'
 import { specLabel } from './dialog-text.js'
+import { contractSurfaceLines } from './gate-exceptions.js'
 import type { GitExecutor } from './git.js'
 import type { RsctAuditConfig, RsctConfig } from './project-root.js'
 import { canonicalPath } from './repo-anchor.js'
 import { isUniverseDir, resolveUniverseRoot } from './universe.js'
 
 export const UNIVERSE_BASELINE_EVENT = 'universe.baseline'
+export const UNIVERSE_DEFAULT_REF = 'refs/rsct/default'
 
-type Source = 'working tree' | 'HEAD' | 'upstream'
+type Source = 'working tree' | 'HEAD' | 'upstream' | 'default branch'
 
 interface ConfigFacts {
   where: string
@@ -22,6 +24,7 @@ interface ConfigFacts {
   org: string | null
   universeName: string | null
   universeLocal: string | null
+  universeRemote: string | null
 }
 
 interface RootFacts {
@@ -30,6 +33,7 @@ interface RootFacts {
   head: string | null
   upstreamRef: string | null
   upstream: string | null
+  defaultBranch: string | null
   notes: string[]
   graphs: Array<{ source: Source; graph: ContractGraph }>
 }
@@ -40,6 +44,7 @@ interface RootRecord {
   head: string | null
   upstream_ref: string | null
   upstream: string | null
+  default_branch: string | null
   contracts: Record<string, string>
 }
 
@@ -62,7 +67,7 @@ export interface ContractFacts {
   inactive: boolean
   lines: string[]
   changes: string[]
-  record: Array<{ root: string; head: string | null; upstream: string | null }>
+  record: Array<{ root: string; head: string | null; upstream: string | null; default_branch: string | null }>
   baseline: AuditEntry
 }
 
@@ -72,7 +77,7 @@ const PIECE = 120
 const ID_SHOWN = 12
 const IDS_SHOWN = 400
 
-function shortPath(path: string): string {
+export function shortPath(path: string): string {
   return specLabel(path.replace(/\\/g, '/'), PIECE)
 }
 
@@ -90,7 +95,7 @@ function configFacts(text: string | null, where: string, dir: string, written: s
   try {
     parsed = JSON.parse(text.replace(/^﻿/, ''))
   } catch {
-    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null }
+    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null, universeRemote: null }
   }
   const o = asObject(parsed)
   return {
@@ -102,6 +107,7 @@ function configFacts(text: string | null, where: string, dir: string, written: s
     org: str(asObject(o.app).org),
     universeName: str(asObject(o.universe).name),
     universeLocal: str(asObject(o.universe).local),
+    universeRemote: str(asObject(o.universe).remote),
   }
 }
 
@@ -173,13 +179,14 @@ function readConfigSources(projectRoot: string, config: RsctConfig | null, execu
       org: config.app?.org ?? null,
       universeName: config.universe?.name ?? null,
       universeLocal: config.universe?.local ?? null,
+      universeRemote: str(asObject(config.universe).remote),
     })
   }
   return sources
 }
 
 function readRoot(path: string, executor: GitExecutor): RootFacts {
-  const facts: RootFacts = { path, branch: null, head: null, upstreamRef: null, upstream: null, notes: [], graphs: [] }
+  const facts: RootFacts = { path, branch: null, head: null, upstreamRef: null, upstream: null, defaultBranch: null, notes: [], graphs: [] }
   facts.graphs.push({ source: 'working tree', graph: readContracts(path) })
   const locate = executor(path, ['rev-parse', '--show-toplevel', '--show-prefix'])
   if (!locate.ok) {
@@ -212,12 +219,18 @@ function readRoot(path: string, executor: GitExecutor): RootFacts {
       }
     }
   }
+  facts.defaultBranch = commitOf(executor, path, UNIVERSE_DEFAULT_REF)
+  if (facts.defaultBranch !== null) {
+    const main = blobAt(executor, gitTop, facts.defaultBranch, file)
+    if (main.state === 'present') facts.graphs.push({ source: 'default branch', graph: parseContracts(main.text) })
+    else if (main.state === 'failed') facts.notes.push('the default branch of its remote could not be read')
+  }
   return facts
 }
 
 const CASE_BLIND = process.platform === 'win32' || process.platform === 'darwin'
 
-function rootKey(path: string): string {
+export function rootKey(path: string): string {
   const key = canonicalPath(path).replace(/\\/g, '/').replace(/\/+$/, '')
   return CASE_BLIND ? key.toLowerCase() : key
 }
@@ -233,7 +246,7 @@ function scopeRecord(value: unknown): ScopeRecord | null {
     const id = (v: unknown): string | null => (typeof v === 'string' ? v : null)
     const contracts: Record<string, string> = {}
     for (const [k, v] of Object.entries(asObject(root.contracts))) if (typeof v === 'string') contracts[k] = v
-    roots.push({ path: root.path, branch: id(root.branch), head: id(root.head), upstream_ref: id(root.upstream_ref), upstream: id(root.upstream), contracts })
+    roots.push({ path: root.path, branch: id(root.branch), head: id(root.head), upstream_ref: id(root.upstream_ref), upstream: id(root.upstream), default_branch: id(root.default_branch), contracts })
   }
   return { mode: o.mode, apps, roots }
 }
@@ -243,7 +256,7 @@ function contentHash(contract: Contract): string {
   return createHash('sha256').update(JSON.stringify(ordered)).digest('hex').slice(0, 16)
 }
 
-function readBaseline(projectRoot: string, auditConfig?: RsctAuditConfig): { scopes: Record<string, ScopeRecord>; at: string | null } {
+export function newestUniverseEntry(projectRoot: string, wanted: (event: unknown) => boolean, auditConfig?: RsctAuditConfig): Record<string, unknown> | null {
   let raw = ''
   try {
     const path = decideAuditPath(projectRoot, auditConfig).path
@@ -251,23 +264,27 @@ function readBaseline(projectRoot: string, auditConfig?: RsctAuditConfig): { sco
   } catch {
     raw = ''
   }
-  let newest: { scopes: Record<string, ScopeRecord>; at: string | null } = { scopes: {}, at: null }
+  let newest: Record<string, unknown> | null = null
   for (const line of raw.split('\n')) {
-    if (!line.includes(UNIVERSE_BASELINE_EVENT)) continue
+    if (!line.includes('universe.')) continue
     try {
-      const entry = JSON.parse(line.replace(/\r$/, '')) as Record<string, unknown>
-      if (entry.event !== UNIVERSE_BASELINE_EVENT) continue
-      const scopes: Record<string, ScopeRecord> = {}
-      for (const [key, value] of Object.entries(asObject(entry.scopes))) {
-        const scope = scopeRecord(value)
-        if (scope !== null) scopes[key] = scope
-      }
-      newest = { scopes, at: typeof entry.ts === 'string' ? entry.ts : null }
+      const entry = asObject(JSON.parse(line.replace(/\r$/, '')))
+      if (wanted(entry.event)) newest = entry
     } catch {
       continue
     }
   }
   return newest
+}
+
+function readBaseline(projectRoot: string, auditConfig?: RsctAuditConfig): { scopes: Record<string, ScopeRecord>; at: string | null } {
+  const entry = newestUniverseEntry(projectRoot, (event) => event === UNIVERSE_BASELINE_EVENT, auditConfig)
+  const scopes: Record<string, ScopeRecord> = {}
+  for (const [key, value] of Object.entries(asObject(entry?.scopes))) {
+    const scope = scopeRecord(value)
+    if (scope !== null) scopes[key] = scope
+  }
+  return { scopes, at: str(entry?.ts) }
 }
 
 function isAncestor(executor: GitExecutor, cwd: string, older: string, newer: string): 'yes' | 'no' | 'unknown' {
@@ -285,6 +302,57 @@ function disagreement(sources: ConfigFacts[], field: 'mode' | 'app' | 'universeL
   if (seen.size < 2) return null
   const parts = [...seen.entries()].map(([value, where]) => `${specLabel(value, PIECE)} in ${where.join(', ')}`)
   return `⚠ The .rsct.json files the contract gate reads disagree on ${label}: ${parts.join('; ')}. The gate uses the strictest reading.`
+}
+
+export function contractsNotKept(before: ContractGraph, after: ContractGraph): string[] {
+  const kept = new Set(after.available ? after.contracts.map(contentHash) : [])
+  return [...new Set(before.contracts.filter((c) => !kept.has(contentHash(c))).map((c) => c.id))].sort()
+}
+
+interface UniverseRoots {
+  roots: Map<string, string>
+  fromReal: Map<string, string>
+  fromWritten: Map<string, string>
+  namedBy: Map<string, string[]>
+}
+
+function universeRoots(sources: ConfigFacts[], recorded: ScopeRecord | undefined, home: string | undefined): UniverseRoots {
+  const roots = new Map<string, string>()
+  const fromReal = new Map<string, string>()
+  const fromWritten = new Map<string, string>()
+  const namedBy = new Map<string, string[]>()
+  for (const s of sources) {
+    const mini = { app: { name: s.app ?? '', org: s.org ?? '' }, universe: { name: s.universeName ?? undefined, local: s.universeLocal ?? undefined } } as unknown as RsctConfig
+    for (const [dir, into] of [[s.dir, fromReal], [s.written, fromWritten]] as const) {
+      const found = resolveUniverseRoot(mini, dir, home !== undefined ? { home } : {})
+      if (found.kind !== 'found') continue
+      const key = rootKey(found.path)
+      roots.set(key, found.path)
+      into.set(key, found.path)
+      namedBy.set(key, [...new Set([...(namedBy.get(key) ?? []), s.dir])])
+    }
+  }
+  for (const r of recorded?.roots ?? []) {
+    if (!roots.has(rootKey(r.path)) && isUniverseDir(r.path)) roots.set(rootKey(r.path), r.path)
+  }
+  return { roots, fromReal, fromWritten, namedBy }
+}
+
+export function contractUniverses(args: {
+  projectRoot: string
+  config: RsctConfig | null
+  executor: GitExecutor
+  home?: string
+}): { multiRepo: boolean; roots: string[]; namedBy: Map<string, string[]>; remotes: string[] } {
+  const sources = readConfigSources(args.projectRoot, args.config, args.executor)
+  const recorded = readBaseline(args.projectRoot, args.config?.audit).scopes[rootKey(args.projectRoot)]
+  const { roots, namedBy } = universeRoots(sources, recorded, args.home)
+  return {
+    multiRepo: sources.some((s) => s.mode === 'multi-repo'),
+    roots: [...roots.values()],
+    namedBy,
+    remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r): r is string => r !== null))],
+  }
 }
 
 export function gatherContractFacts(args: {
@@ -340,24 +408,10 @@ export function gatherContractFacts(args: {
   const paths = args.readPaths()
   if (paths === null) return null
 
-  const roots = new Map<string, string>()
-  const fromReal = new Map<string, string>()
-  const fromWritten = new Map<string, string>()
-  for (const s of sources) {
-    const mini = { app: { name: s.app ?? '', org: s.org ?? '' }, universe: { name: s.universeName ?? undefined, local: s.universeLocal ?? undefined } } as unknown as RsctConfig
-    for (const [dir, into] of [[s.dir, fromReal], [s.written, fromWritten]] as const) {
-      const found = resolveUniverseRoot(mini, dir, args.home !== undefined ? { home: args.home } : {})
-      if (found.kind !== 'found') continue
-      roots.set(rootKey(found.path), found.path)
-      into.set(rootKey(found.path), found.path)
-    }
-  }
+  const { roots, fromReal, fromWritten } = universeRoots(sources, recorded, args.home)
   if ([...fromWritten.keys()].some((k) => !fromReal.has(k)) || [...fromReal.keys()].some((k) => !fromWritten.has(k))) {
     const list = (m: Map<string, string>): string => [...m.values()].map(shortPath).join(', ') || '(none)'
     lines.push(`⚠ The project folder is reached through a link, and its universe resolves differently from the folder as written (${list(fromWritten)}) and from its real folder (${list(fromReal)}); the contract gate reads both.`)
-  }
-  for (const r of recorded?.roots ?? []) {
-    if (!roots.has(rootKey(r.path)) && isUniverseDir(r.path)) roots.set(rootKey(r.path), r.path)
   }
   for (const r of recorded?.roots ?? []) {
     if (!roots.has(rootKey(r.path))) change(`⚠ The universe at ${shortPath(r.path)}, read by the contract gate${since}, is no longer found.`)
@@ -394,7 +448,7 @@ export function gatherContractFacts(args: {
       if (old.branch !== root.branch) {
         change(`⚠ The universe at ${shortPath(root.path)} is on another branch${since}: ${specLabel(old.branch ?? '(none)', PIECE)} → ${specLabel(root.branch ?? '(none)', PIECE)}.`)
       }
-      for (const [label, was, now] of [['HEAD', old.head, root.head], ['upstream', old.upstream, root.upstream]] as const) {
+      for (const [label, was, now] of [['HEAD', old.head, root.head], ['upstream', old.upstream, root.upstream], ['default branch', old.default_branch, root.defaultBranch]] as const) {
         if (was === null || was === now) continue
         if (now === null) {
           change(`⚠ The universe ${label} at ${shortPath(root.path)} no longer resolves${since} (it was ${was.slice(0, ID_SHOWN)}).`)
@@ -423,11 +477,11 @@ export function gatherContractFacts(args: {
   }
   if (recorded === undefined && multiRepo) change(FIRST_RECORD_LINE)
 
-  const record = facts.map((r) => ({ root: r.path.replace(/\\/g, '/'), head: r.head, upstream: r.upstream }))
+  const record = facts.map((r) => ({ root: r.path.replace(/\\/g, '/'), head: r.head, upstream: r.upstream, default_branch: r.defaultBranch }))
   const rootRecords: RootRecord[] = facts.map((r) => {
     const contracts: Record<string, string> = {}
     for (const { graph } of r.graphs) if (graph.available) for (const c of graph.contracts) contracts[c.id] ??= contentHash(c)
-    return { path: r.path, branch: r.branch, head: r.head, upstream_ref: r.upstreamRef, upstream: r.upstream, contracts }
+    return { path: r.path, branch: r.branch, head: r.head, upstream_ref: r.upstreamRef, upstream: r.upstream, default_branch: r.defaultBranch, contracts }
   })
   return {
     multiRepo,
@@ -449,6 +503,17 @@ export function gatherContractFacts(args: {
 
 function baselineEntry(scopes: Record<string, ScopeRecord>, key: string, scope: ScopeRecord): AuditEntry {
   return { event: UNIVERSE_BASELINE_EVENT, scopes: { ...scopes, [key]: scope } }
+}
+
+export const CONTRACT_GATE_INACTIVE_LINE = '⚠ The contract gate is inactive: no readable contracts.json for this universe, so cross-repo impact is not checked.'
+
+export function carriedContractLines(projectRoot: string, tool: 'push' | 'merge', facts: ContractFacts | null): string[] {
+  if (facts === null) return [`⚠ The files this ${tool} carries could not be read, so the contracts they touch were not checked.`]
+  return [
+    ...contractSurfaceLines(projectRoot, tool, `This ${tool} carries changes to`, facts.ids, facts.consumers),
+    ...(facts.inactive ? [CONTRACT_GATE_INACTIVE_LINE] : []),
+    ...facts.lines.filter((l) => l !== FIRST_RECORD_LINE),
+  ]
 }
 
 export function universeFactsChanged(facts: ContractFacts): boolean {

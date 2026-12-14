@@ -13,6 +13,7 @@ import {
   getArchitectureHandler,
 } from './tools/get-architecture.js'
 import { getUniverseTool, getUniverseHandler } from './tools/get-universe.js'
+import { universeSyncTool, universeSyncHandler } from './tools/universe-sync.js'
 import { getTopologyTool, getTopologyHandler } from './tools/get-topology.js'
 import {
   detectOnboardingTool,
@@ -128,20 +129,6 @@ import {
 import { tutorStepTool, tutorStepHandler } from './tools/tutor-step.js'
 import { auditTool, auditHandler } from './tools/audit.js'
 
-/**
- * #55: the tool catalog, split out of `index.ts` so it can be imported without
- * side effects. `index.ts` ends in a module-scope `main().catch(...)` that
- * connects a `StdioServerTransport` — importing IT from a test would boot an MCP
- * server inside the test process and hold the event loop open, which is why no
- * test could reach the catalog before this file existed. Nothing here touches
- * the filesystem, the network or stdio at import time; the tool modules it pulls
- * in only define schemas and export handlers.
- *
- * `tests/unit/tool-count.test.ts` imports TOOLS from here to cross-check the
- * hand-written tool counts in the docs against the live catalog.
- */
-// Not exported: it was file-local in `index.ts` at HEAD, has no importer, and an
-// extraction should not widen visibility as a side effect.
 type ToolHandler = (args: unknown) => Promise<unknown>
 
 export const TOOLS: Tool[] = [
@@ -152,6 +139,7 @@ export const TOOLS: Tool[] = [
   getEnvironmentsTool,
   getArchitectureTool,
   getUniverseTool,
+  universeSyncTool,
   getTopologyTool,
   detectOnboardingTool,
   checkPremiseTool,
@@ -195,6 +183,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
   rsct_get_environments: getEnvironmentsHandler,
   rsct_get_architecture: getArchitectureHandler,
   rsct_get_universe: getUniverseHandler,
+  rsct_universe_sync: universeSyncHandler,
   rsct_get_topology: getTopologyHandler,
   rsct_detect_onboarding: detectOnboardingHandler,
   rsct_check_premise: checkPremiseHandler,

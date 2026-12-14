@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire, builtinModules } from 'module';
-import path, { join, dirname, sep, resolve, relative, isAbsolute, basename, parse, win32, posix, normalize } from 'path';
+import path, { join, dirname, sep, resolve, relative, isAbsolute, basename, parse, win32, posix as posix$1, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import process2, { cwd } from 'process';
 import { existsSync, readFileSync, statSync, appendFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, realpathSync, unlinkSync, lstatSync, mkdtempSync, copyFileSync, utimesSync, rmSync, openSync, fchmodSync, fsyncSync, closeSync, statfsSync, linkSync, writeSync, readSync, rmdirSync, readlinkSync, fstatSync } from 'fs';
@@ -2930,9 +2930,9 @@ var require_compile = __commonJS({
       if (_sch)
         return _sch;
       const rootId = (0, resolve_1.getFullPath)(this.opts.uriResolver, sch.root.baseId);
-      const { es5, lines: lines2 } = this.opts.code;
+      const { es5, lines: lines3 } = this.opts.code;
       const { ownProperties } = this.opts;
-      const gen = new codegen_1.CodeGen(this.scope, { es5, lines: lines2, ownProperties });
+      const gen = new codegen_1.CodeGen(this.scope, { es5, lines: lines3, ownProperties });
       let _ValidationError;
       if (sch.$async) {
         _ValidationError = gen.scopeValue("Error", {
@@ -3017,7 +3017,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve14.call(this, root, ref);
+      let _sch = resolve15.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a4 = root.localRefs) === null || _a4 === void 0 ? void 0 : _a4[ref];
         const { schemaId } = this.opts;
@@ -3044,7 +3044,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve14(root, ref) {
+    function resolve15(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3908,7 +3908,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve14(baseURI, relativeURI, options) {
+    function resolve15(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -3944,50 +3944,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize2(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative11, options, skipNormalization) {
+    function resolveComponent(base, relative12, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse5(serialize2(base, options), options);
-        relative11 = parse5(serialize2(relative11, options), options);
+        relative12 = parse5(serialize2(relative12, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative11.scheme) {
-        target.scheme = relative11.scheme;
-        target.userinfo = relative11.userinfo;
-        target.host = relative11.host;
-        target.port = relative11.port;
-        target.path = removeDotSegments(relative11.path || "");
-        target.query = relative11.query;
+      if (!options.tolerant && relative12.scheme) {
+        target.scheme = relative12.scheme;
+        target.userinfo = relative12.userinfo;
+        target.host = relative12.host;
+        target.port = relative12.port;
+        target.path = removeDotSegments(relative12.path || "");
+        target.query = relative12.query;
       } else {
-        if (relative11.userinfo !== void 0 || relative11.host !== void 0 || relative11.port !== void 0) {
-          target.userinfo = relative11.userinfo;
-          target.host = relative11.host;
-          target.port = relative11.port;
-          target.path = removeDotSegments(relative11.path || "");
-          target.query = relative11.query;
+        if (relative12.userinfo !== void 0 || relative12.host !== void 0 || relative12.port !== void 0) {
+          target.userinfo = relative12.userinfo;
+          target.host = relative12.host;
+          target.port = relative12.port;
+          target.path = removeDotSegments(relative12.path || "");
+          target.query = relative12.query;
         } else {
-          if (!relative11.path) {
+          if (!relative12.path) {
             target.path = base.path;
-            if (relative11.query !== void 0) {
-              target.query = relative11.query;
+            if (relative12.query !== void 0) {
+              target.query = relative12.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative11.path[0] === "/") {
-              target.path = removeDotSegments(relative11.path);
+            if (relative12.path[0] === "/") {
+              target.path = removeDotSegments(relative12.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative11.path;
+                target.path = "/" + relative12.path;
               } else if (!base.path) {
-                target.path = relative11.path;
+                target.path = relative12.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative11.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative12.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative11.query;
+            target.query = relative12.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -3995,7 +3995,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative11.fragment;
+      target.fragment = relative12.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -4299,7 +4299,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize: normalize2,
-      resolve: resolve14,
+      resolve: resolve15,
       resolveComponent,
       equal,
       serialize: serialize2,
@@ -4439,8 +4439,8 @@ var require_core = __commonJS({
         this._loading = {};
         this._cache = /* @__PURE__ */ new Map();
         opts = this.opts = { ...opts, ...requiredOptions(opts) };
-        const { es5, lines: lines2 } = this.opts.code;
-        this.scope = new codegen_2.ValueScope({ scope: {}, prefixes: EXT_SCOPE_NAMES, es5, lines: lines2 });
+        const { es5, lines: lines3 } = this.opts.code;
+        this.scope = new codegen_2.ValueScope({ scope: {}, prefixes: EXT_SCOPE_NAMES, es5, lines: lines3 });
         this.logger = getLogger(opts.logger);
         const formatOpt = opts.validateFormats;
         opts.validateFormats = false;
@@ -9280,7 +9280,7 @@ var require_thread_stream = __commonJS({
     var { version: version2 } = require_package();
     var { EventEmitter } = __require("events");
     var { Worker } = __require("worker_threads");
-    var { join: join43 } = __require("path");
+    var { join: join44 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait();
     var {
@@ -9323,7 +9323,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join43(__dirname$1, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join44(__dirname$1, "lib", "worker.js");
       const worker = new Worker(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -9726,7 +9726,7 @@ var require_transport = __commonJS({
     init_esm_shims();
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join43, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
+    var { join: join44, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -9789,7 +9789,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join43(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join44(__dirname$1, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -9807,7 +9807,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline) {
-        target = bundlerOverrides["pino-worker"] || join43(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join44(__dirname$1, "worker.js");
         options.pipelines = [pipeline.map((dest) => {
           return {
             ...dest,
@@ -9829,7 +9829,7 @@ var require_transport = __commonJS({
           return origin;
         }
         if (origin === "pino/file") {
-          return join43(__dirname$1, "..", "file.js");
+          return join44(__dirname$1, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -10819,7 +10819,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join43 = ",";
+            let join44 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -10833,7 +10833,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join43 = `,
+                join44 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -10841,13 +10841,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join43;
+                res += join44;
               }
               const tmp = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join43}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join44}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -10868,7 +10868,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join43 = `,
+              join44 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -10882,13 +10882,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join43;
+                separator = join44;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join43;
+              separator = join44;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -10929,7 +10929,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join43 = ",";
+            let join44 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -10942,7 +10942,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join43 = `,
+                join44 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -10950,13 +10950,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join43;
+                res += join44;
               }
               const tmp = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join43}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join44}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -10969,7 +10969,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join43 = `,
+              join44 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -10978,7 +10978,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join43;
+                separator = join44;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -11036,20 +11036,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join44 = `,
+              const join45 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i2 = 0;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join44;
+                res2 += join45;
               }
               const tmp = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join44}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join45}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -11065,16 +11065,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join43 = `,
+            const join44 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join43, maximumBreadth);
+              res += stringifyTypedArray(value, join44, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join43;
+              separator = join44;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -11085,13 +11085,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join43;
+                separator = join44;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join43;
+              separator = join44;
             }
             if (separator !== "") {
               res = `
@@ -17367,9 +17367,9 @@ var Doc = class {
       return;
     }
     const content = arg;
-    const lines2 = content.split("\n").filter((x) => x);
-    const minIndent = Math.min(...lines2.map((x) => x.length - x.trimStart().length));
-    const dedented = lines2.map((x) => x.slice(minIndent)).map((x) => " ".repeat(this.indent * 2) + x);
+    const lines3 = content.split("\n").filter((x) => x);
+    const minIndent = Math.min(...lines3.map((x) => x.length - x.trimStart().length));
+    const dedented = lines3.map((x) => x.slice(minIndent)).map((x) => " ".repeat(this.indent * 2) + x);
     for (const line2 of dedented) {
       this.content.push(line2);
     }
@@ -19079,7 +19079,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve14) {
+function isRecursive(inst, stack, resolve15) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -24402,7 +24402,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve14) => setTimeout(resolve14, pollInterval));
+        await new Promise((resolve15) => setTimeout(resolve15, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -24419,7 +24419,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve14, reject2) => {
+    return new Promise((resolve15, reject2) => {
       const earlyReject = (error2) => {
         reject2(error2);
       };
@@ -24497,7 +24497,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject2(parseResult.error);
           } else {
-            resolve14(parseResult.data);
+            resolve15(parseResult.data);
           }
         } catch (error2) {
           reject2(error2);
@@ -24759,12 +24759,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve14, reject2) => {
+    return new Promise((resolve15, reject2) => {
       if (signal.aborted) {
         reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve14, interval);
+      const timeoutId = setTimeout(resolve15, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -25631,12 +25631,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve14) => {
+    return new Promise((resolve15) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve14();
+        resolve15();
       } else {
-        this._stdout.once("drain", resolve14);
+        this._stdout.once("drain", resolve15);
       }
     });
   }
@@ -25752,12 +25752,36 @@ function listCommits(projectRoot, range, executor = defaultGitExecutor) {
   const not = [...range.exclude, ...range.excludeRemote !== void 0 ? [`--remotes=${range.excludeRemote}`] : []];
   const out2 = executor(projectRoot, ["rev-list", ...range.tips, ...not.length > 0 ? ["--not", ...not] : []]);
   if (!out2.ok) {
-    const said = firstLine(out2.stderr);
-    return { ok: false, reason: `git rev-list could not list the commits${said.length > 0 ? `: "${said}"` : ""}` };
+    const said2 = firstLine(out2.stderr);
+    return { ok: false, reason: `git rev-list could not list the commits${said2.length > 0 ? `: "${said2}"` : ""}` };
   }
   const commits = out2.stdout.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
   if (!commits.every((c) => OBJECT_ID.test(c))) return { ok: false, reason: "git rev-list printed something that is not a commit id" };
   return { ok: true, commits };
+}
+function listCommitPaths(projectRoot, range, executor = defaultGitExecutor) {
+  const commits = listCommits(projectRoot, range, executor);
+  if (!commits.ok) return null;
+  if (commits.commits.length === 0) return [];
+  const not = [...range.exclude, ...range.excludeRemote !== void 0 ? [`--remotes=${range.excludeRemote}`] : []];
+  const out2 = executor(projectRoot, [
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "log.showRoot=true",
+    "log",
+    "--no-show-signature",
+    "--format=",
+    "--cc",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--ignore-submodules=none",
+    ...range.tips,
+    ...not.length > 0 ? ["--not", ...not] : [],
+    "--"
+  ]);
+  return out2.ok ? [...new Set(out2.stdout.split("\0").map((p) => p.replace(/^\n+/, "")).filter((p) => p.length > 0))] : null;
 }
 var GIT_SCAN_TIMEOUT_MS = 12e4;
 function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, input) {
@@ -25831,8 +25855,8 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
         return;
       }
       if (code !== 0) {
-        const said = firstLine(stderr);
-        finish({ ok: false, reason: said.length > 0 ? `git said: "${said}"` : `git exited with ${code ?? signal ?? "no code"}` });
+        const said2 = firstLine(stderr);
+        finish({ ok: false, reason: said2.length > 0 ? `git said: "${said2}"` : `git exited with ${code ?? signal ?? "no code"}` });
         return;
       }
       try {
@@ -26014,11 +26038,11 @@ function capturedGitFailures() {
   return [...failuresOfThisCall.getStore() ?? []];
 }
 function gitFailureDetail(base) {
-  const said = capturedGitFailures().map((failure2) => {
+  const said2 = capturedGitFailures().map((failure2) => {
     const command = failure2.args.length > CAPTURED_ARGS_SHOWN ? `${failure2.args.slice(0, CAPTURED_ARGS_SHOWN).join(" ")} \u2026` : failure2.args.join(" ");
     return `git ${command} (in ${failure2.cwd}) said: "${failure2.said}"`;
   }).join("; ");
-  return said.length > 0 ? `${base}: ${said}` : base;
+  return said2.length > 0 ? `${base}: ${said2}` : base;
 }
 function firstLine(text2) {
   const line2 = (text2.split("\n").find((part) => part.trim().length > 0)?.trim() ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/"/g, "'");
@@ -26028,9 +26052,9 @@ function recordGitFailure(cwd2, args2, error2) {
   const failures = failuresOfThisCall.getStore();
   if (!failures) return;
   const thrown = error2;
-  const said = firstLine(String(thrown.stderr ?? "")) || (thrown.code ? `git was stopped (${thrown.code})` : "");
-  if (said.length === 0) return;
-  failures.push({ args: [...args2], cwd: cwd2, said });
+  const said2 = firstLine(String(thrown.stderr ?? "")) || (thrown.code ? `git was stopped (${thrown.code})` : "");
+  if (said2.length === 0) return;
+  failures.push({ args: [...args2], cwd: cwd2, said: said2 });
   if (failures.length > CAPTURED_FAILURES_MAX) failures.shift();
 }
 function safeGitRaw(cwd2, args2) {
@@ -27148,7 +27172,7 @@ init_esm_shims();
 init_esm_shims();
 var ENTRY_HEADING_SEPARATOR = String.raw`\s*[—–:-]\s+`;
 function parseSections(body2) {
-  const lines2 = body2.split("\n");
+  const lines3 = body2.split("\n");
   const out2 = [];
   let current = null;
   const flush = () => {
@@ -27161,7 +27185,7 @@ function parseSections(body2) {
       excerpt: makeExcerpt(sectionBody)
     });
   };
-  for (const line2 of lines2) {
+  for (const line2 of lines3) {
     const headingMatch = line2.match(/^(#{2,3})\s+(.+?)\s*$/);
     if (headingMatch?.[1] && headingMatch[2]) {
       flush();
@@ -27187,10 +27211,10 @@ function filterSectionsByQuery(sections, query) {
 function makeExcerpt(body2, opts = {}) {
   const maxLines = opts.maxLines ?? 3;
   const maxChars = opts.maxChars ?? 280;
-  const lines2 = body2.split("\n").map((line2) => line2.trim()).filter(
+  const lines3 = body2.split("\n").map((line2) => line2.trim()).filter(
     (line2) => line2.length > 0 && !line2.startsWith("<!--") && !(opts.skipLine?.(line2) ?? false)
   );
-  const first = lines2.slice(0, maxLines).join(" ");
+  const first = lines3.slice(0, maxLines).join(" ");
   return first.length > maxChars ? `${first.slice(0, maxChars - 3)}...` : first;
 }
 
@@ -27770,9 +27794,9 @@ function trimTrailingNewlines(text2) {
   return text2.replace(/\n+$/, "");
 }
 function installedBody(text2) {
-  const lines2 = text2.split("\n");
-  const from = STAMP_LINE_RE.test(lines2[1] ?? "") ? 2 : 1;
-  return trimTrailingNewlines(lines2.slice(from).join("\n"));
+  const lines3 = text2.split("\n");
+  const from = STAMP_LINE_RE.test(lines3[1] ?? "") ? 2 : 1;
+  return trimTrailingNewlines(lines3.slice(from).join("\n"));
 }
 function shippedBody(text2) {
   return trimTrailingNewlines(text2.split("\n").slice(1).join("\n"));
@@ -28127,7 +28151,8 @@ var EXPECTED_SCOPE_TOKENS = {
   rsct_phase_test_complete: ["test_complete"],
   rsct_phase_abandon: ["phase_abandon"],
   rsct_capture_issue: ["capture_issue"],
-  rsct_plan_authorize: ["plan_authorize"]
+  rsct_plan_authorize: ["plan_authorize"],
+  rsct_universe_sync: ["universe_sync"]
 };
 function expectedScopeTokens(toolName) {
   return EXPECTED_SCOPE_TOKENS[toolName] ?? [];
@@ -28617,11 +28642,11 @@ function filledCell(cell) {
   return cell !== void 0 && !PLACEHOLDER.test(cell.replace(/`/g, "").trim());
 }
 function readPlanPhases(text2) {
-  const lines2 = text2.replace(/\r\n?/g, "\n").split("\n");
+  const lines3 = text2.replace(/\r\n?/g, "\n").split("\n");
   let inFence = false;
   let at = -1;
-  for (let i2 = 0; i2 < lines2.length; i2++) {
-    const line2 = lines2[i2];
+  for (let i2 = 0; i2 < lines3.length; i2++) {
+    const line2 = lines3[i2];
     if (FENCE.test(line2)) {
       inFence = !inFence;
       continue;
@@ -28633,8 +28658,8 @@ function readPlanPhases(text2) {
   }
   if (at < 0) return [];
   const table = [];
-  for (let i2 = at; i2 < lines2.length; i2++) {
-    const line2 = lines2[i2];
+  for (let i2 = at; i2 < lines3.length; i2++) {
+    const line2 = lines3[i2];
     if (FENCE.test(line2)) {
       inFence = !inFence;
       if (table.length > 0) break;
@@ -28719,17 +28744,17 @@ function visibleLines(text2) {
   }
   return out2;
 }
-function sectionLines(lines2, heading, end) {
-  const at = lines2.findIndex((line2) => heading.test(line2));
+function sectionLines(lines3, heading, end) {
+  const at = lines3.findIndex((line2) => heading.test(line2));
   if (at < 0) return null;
-  const rest = lines2.slice(at + 1);
+  const rest = lines3.slice(at + 1);
   const stop2 = rest.findIndex((line2) => end.test(line2));
   return stop2 < 0 ? rest : rest.slice(0, stop2);
 }
-function paragraphs(lines2, startsNew) {
+function paragraphs(lines3, startsNew) {
   const out2 = [];
   let open2 = false;
-  for (const raw of lines2) {
+  for (const raw of lines3) {
     const line2 = raw.trim();
     if (line2 === "" || RULE.test(line2)) {
       open2 = false;
@@ -28758,12 +28783,12 @@ function reasonHolds(reason) {
   return text2.length >= MIN_REASON_LENGTH && !PLACEHOLDER.test(text2);
 }
 function parseRoadmap(text2) {
-  const lines2 = visibleLines(text2);
-  const vision = paragraphs(sectionLines(lines2, /^##\s+Vision\b/i, /^#{1,2}\s/) ?? [], BULLET);
-  const outOfScope = paragraphs(sectionLines(lines2, /^##\s+Out of scope\b/i, /^#{1,2}\s/) ?? [], BULLET);
+  const lines3 = visibleLines(text2);
+  const vision = paragraphs(sectionLines(lines3, /^##\s+Vision\b/i, /^#{1,2}\s/) ?? [], BULLET);
+  const outOfScope = paragraphs(sectionLines(lines3, /^##\s+Out of scope\b/i, /^#{1,2}\s/) ?? [], BULLET);
   const items = [];
   let current = null;
-  for (const line2 of lines2) {
+  for (const line2 of lines3) {
     const heading = ITEM_HEADING.exec(line2);
     if (heading?.[1] && heading[2]) {
       current = { id: heading[1], title: heading[2], status: null, status_note: "", horizon: null };
@@ -28788,7 +28813,7 @@ function parseRoadmap(text2) {
     vision: vision.length > 0 ? makeExcerpt(vision.join(" "), { maxChars: VISION_CHARS }) : null,
     out_of_scope: outOfScope,
     items,
-    ids_unparsed: items.length === 0 && lines2.some((line2) => ITEM_ID.test(line2))
+    ids_unparsed: items.length === 0 && lines3.some((line2) => ITEM_ID.test(line2))
   };
 }
 function locate(projectRoot, file) {
@@ -29142,12 +29167,12 @@ var SHIPPED_PLACEHOLDER_SHA256 = /* @__PURE__ */ new Set([
 var SHIPPED_ID_LINES = /* @__PURE__ */ new Set(["Numbering: AD-001, AD-002, ... sequential, append-only."]);
 var ENTRY_NUMBER = /^(#{2,3}\s+(?:#|ADR-|AD-))\d+/;
 function isShippedPlaceholder(heading, bodyLines) {
-  const lines2 = [heading.replace(ENTRY_NUMBER, "$1N"), ...bodyLines].map((line2) => line2.replace(/\r/g, ""));
-  while (lines2.length > 1 && lines2[lines2.length - 1]?.trim() === "") lines2.pop();
-  return SHIPPED_PLACEHOLDER_SHA256.has(createHash("sha256").update(lines2.join("\n")).digest("hex"));
+  const lines3 = [heading.replace(ENTRY_NUMBER, "$1N"), ...bodyLines].map((line2) => line2.replace(/\r/g, ""));
+  while (lines3.length > 1 && lines3[lines3.length - 1]?.trim() === "") lines3.pop();
+  return SHIPPED_PLACEHOLDER_SHA256.has(createHash("sha256").update(lines3.join("\n")).digest("hex"));
 }
-function withoutShippedIdLines(lines2) {
-  return lines2.filter((line2) => !SHIPPED_ID_LINES.has(line2.replace(/\r$/, ""))).join("\n");
+function withoutShippedIdLines(lines3) {
+  return lines3.filter((line2) => !SHIPPED_ID_LINES.has(line2.replace(/\r$/, ""))).join("\n");
 }
 
 // src/lib/decisions.ts
@@ -29203,7 +29228,7 @@ function extractDecisions(body2) {
   return { premises, adrs };
 }
 function scanDecisions(body2) {
-  const lines2 = body2.split("\n");
+  const lines3 = body2.split("\n");
   const premises = [];
   const adrs = [];
   const kept = [];
@@ -29224,7 +29249,7 @@ function scanDecisions(body2) {
     }
     current = null;
   };
-  for (const line2 of lines2) {
+  for (const line2 of lines3) {
     const premiseMatch = line2.match(PREMISE_HEADING);
     if (premiseMatch?.[1] && premiseMatch[2]) {
       flush();
@@ -29593,6 +29618,1814 @@ function checkFindingsGate(input) {
   return { ok: true };
 }
 
+// src/lib/universe-sync.ts
+init_esm_shims();
+
+// src/lib/contract-facts.ts
+init_esm_shims();
+
+// src/lib/contracts.ts
+init_esm_shims();
+var EMPTY_CONTRACT_GRAPH = {
+  available: false,
+  contracts: [],
+  note: null
+};
+var MAX_CONTRACTS_JSON_BYTES = 1e6;
+function readContracts(universeRoot) {
+  if (!universeRoot) return EMPTY_CONTRACT_GRAPH;
+  try {
+    const p = join(universeRoot, "contracts.json");
+    if (!existsSync(p)) return EMPTY_CONTRACT_GRAPH;
+    if (statSync(p).size > MAX_CONTRACTS_JSON_BYTES) {
+      return { available: false, contracts: [], note: `contracts.json exceeds ${MAX_CONTRACTS_JSON_BYTES} bytes` };
+    }
+    return parseContracts(readFileSync(p, "utf8"));
+  } catch (e) {
+    return {
+      available: false,
+      contracts: [],
+      note: `contracts.json unreadable/malformed: ${e instanceof Error ? e.message : String(e)}`
+    };
+  }
+}
+function parseContracts(text2) {
+  if (Buffer.byteLength(text2, "utf8") > MAX_CONTRACTS_JSON_BYTES) {
+    return { available: false, contracts: [], note: `contracts.json exceeds ${MAX_CONTRACTS_JSON_BYTES} bytes` };
+  }
+  try {
+    const parsed = JSON.parse(text2);
+    const raw = Array.isArray(parsed.contracts) ? parsed.contracts : [];
+    const contracts = [];
+    let dropped = 0;
+    for (const c of raw) {
+      if (isValidContract(c)) contracts.push(normalizeContract(c));
+      else dropped++;
+    }
+    const emptySurface = contracts.filter((c) => c.surface.length === 0).length;
+    const notes = [];
+    if (dropped > 0) {
+      notes.push(`${dropped} malformed contract ${dropped === 1 ? "entry" : "entries"} skipped`);
+    }
+    if (emptySurface > 0) {
+      notes.push(`${emptySurface} contract(s) have an empty surface and can never gate`);
+    }
+    return { available: true, contracts, note: notes.length > 0 ? notes.join("; ") : null };
+  } catch (e) {
+    return {
+      available: false,
+      contracts: [],
+      note: `contracts.json unreadable/malformed: ${e instanceof Error ? e.message : String(e)}`
+    };
+  }
+}
+function isValidContract(c) {
+  if (!c || typeof c !== "object") return false;
+  const o = c;
+  return typeof o.id === "string" && o.id.length > 0 && typeof o.producer === "string" && o.producer.length > 0 && Array.isArray(o.surface) && o.surface.every((s) => typeof s === "string") && Array.isArray(o.consumers) && o.consumers.every((s) => typeof s === "string");
+}
+function normalizeContract(c) {
+  const out2 = {
+    id: c.id,
+    producer: c.producer,
+    surface: c.surface.filter((s) => s.length > 0),
+    consumers: c.consumers.filter((s) => s.length > 0)
+  };
+  if (typeof c.description === "string" && c.description.length > 0) out2.description = c.description;
+  return out2;
+}
+function contractsTouchingPaths(graph, app, paths) {
+  if (!app) return [];
+  return graph.contracts.filter(
+    (c) => c.producer === app && paths.some((p) => matchesAnyGlob(p, c.surface).matched)
+  );
+}
+function contractsProducedBy(graph, app) {
+  if (!app) return [];
+  return graph.contracts.filter((c) => c.producer === app);
+}
+function contractsConsumedBy(graph, app) {
+  if (!app) return [];
+  return graph.contracts.filter((c) => c.consumers.includes(app));
+}
+function affectedConsumers(contracts) {
+  return [...new Set(contracts.flatMap((c) => c.consumers))].sort((a, b) => a.localeCompare(b));
+}
+function unregisteredNames(names, registered) {
+  const exact = new Set(registered);
+  const byLower = /* @__PURE__ */ new Map();
+  for (const r of registered) {
+    const k = r.toLowerCase();
+    if (!byLower.has(k)) byLower.set(k, r);
+  }
+  const issues = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const p of names) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    if (exact.has(p)) continue;
+    const suggestion = byLower.get(p.toLowerCase());
+    if (suggestion !== void 0) issues.push({ name: p, kind: "case_mismatch", suggestion });
+    else issues.push({ name: p, kind: "unregistered" });
+  }
+  return issues;
+}
+
+// src/lib/gate-exceptions.ts
+init_esm_shims();
+
+// src/lib/secrets.ts
+init_esm_shims();
+var MASK_PLACEHOLDER = "***MASKED***";
+var LINE_KEYS = /* @__PURE__ */ new WeakMap();
+function findingLineKey(finding) {
+  return LINE_KEYS.get(finding);
+}
+var SECRET_KEY_PATTERN = /\b(jwt[._-]?secret|api[._-]?key|secret|token|password|bearer|credential)\b/i;
+var SECRET_VALUE_PATTERNS = [
+  /^sk-[a-zA-Z0-9]{20,}$/,
+  /^AKIA[0-9A-Z]{16}$/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+];
+function maskIfSecret(key, value) {
+  if (value.length === 0) return { masked: false, value };
+  if (SECRET_KEY_PATTERN.test(key)) {
+    return { masked: true, value: MASK_PLACEHOLDER, reason: "key-name" };
+  }
+  for (const pattern of SECRET_VALUE_PATTERNS) {
+    if (pattern.test(value)) {
+      return { masked: true, value: MASK_PLACEHOLDER, reason: "value-shape" };
+    }
+  }
+  return { masked: false, value };
+}
+var LINE_VALUE_PATTERNS = [
+  /\bsk-[a-zA-Z0-9]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+];
+function compileExtraPatterns(patternStrings) {
+  const compiled = [];
+  const invalid = [];
+  patternStrings.forEach((str2, index) => {
+    try {
+      compiled.push({ id: `extra-${index}`, pattern: new RegExp(str2) });
+    } catch (err2) {
+      invalid.push({
+        index,
+        pattern: str2,
+        error: err2 instanceof Error ? err2.message : String(err2)
+      });
+    }
+  });
+  return { compiled, invalid };
+}
+var FILE_HEADER_REGEX = /^\+\+\+\s+(.+?)\s*$/;
+var HUNK_HEADER_REGEX = /^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
+var COMBINED_HUNK_HEADER_REGEX = /^(@{3,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? \1/;
+var COMMIT_ID_LINE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
+var KEY_VALUE_REGEX = /["']?(?=[a-zA-Z])(?<![a-zA-Z][a-zA-Z0-9_.-]*?)([a-zA-Z](?=([a-zA-Z0-9_.-]+))\2)["']?\s*[:=]\s*["']?([^\s"',;}]+)["']?/g;
+var EXCERPT_MAX_LENGTH = 160;
+var C_ESCAPES = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", '"': '"', "\\": "\\" };
+function unquoteGitPath(path2) {
+  if (path2.length < 2 || !path2.startsWith('"') || !path2.endsWith('"')) return path2;
+  const chars = Array.from(path2.slice(1, -1));
+  const bytes = [];
+  for (let i2 = 0; i2 < chars.length; i2++) {
+    const ch = chars[i2];
+    if (ch !== "\\" || i2 === chars.length - 1) {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const octal = chars.slice(i2 + 1, i2 + 4).join("");
+    if (/^[0-7]{3}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8));
+      i2 += 3;
+      continue;
+    }
+    const next = chars[i2 + 1];
+    bytes.push(...Buffer.from(C_ESCAPES[next] ?? `\\${next}`, "utf8"));
+    i2 += 1;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+function headerPath(raw) {
+  const m = FILE_HEADER_REGEX.exec(raw);
+  if (!m?.[1] || m[1] === "/dev/null") return null;
+  const path2 = unquoteGitPath(m[1]);
+  return path2.startsWith("b/") ? path2.slice(2) : path2;
+}
+function normalizeDiffLine(raw) {
+  const withoutNul = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
+  return withoutNul.endsWith("\r") ? withoutNul.slice(0, -1) : withoutNul;
+}
+function maskExcerpt(line2, matched) {
+  const masked = matched.length > 0 ? line2.split(matched).join(MASK_PLACEHOLDER) : line2;
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
+}
+function scanDiffForSecrets(diff, extraPatterns = []) {
+  const scanner = createDiffScanner(extraPatterns);
+  for (const raw of diff.split("\n")) scanner.line(raw);
+  return scanner.findings;
+}
+function createDiffScanner(extraPatterns = []) {
+  const findings = [];
+  let currentFile = null;
+  let currentCommit = null;
+  let inHunk = false;
+  let parents = 1;
+  let oldLeft = [0];
+  let newLeft = 0;
+  let newLineNumber = 0;
+  const found = (finding, content) => {
+    const recorded = currentCommit === null ? finding : { ...finding, commit: currentCommit };
+    LINE_KEYS.set(recorded, createHash("sha256").update(content).digest("hex"));
+    findings.push(recorded);
+  };
+  const scanAddedLine = (file, lineNumber, content) => {
+    let valueShapeHit = false;
+    for (const pattern of LINE_VALUE_PATTERNS) {
+      const m = pattern.exec(content);
+      if (m) {
+        found({ file, line_number: lineNumber, reason: "value-shape", excerpt: maskExcerpt(content, m[0]) }, content);
+        valueShapeHit = true;
+        break;
+      }
+    }
+    if (!valueShapeHit) {
+      KEY_VALUE_REGEX.lastIndex = 0;
+      let kv;
+      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+        const key = kv[1];
+        const value = kv[3];
+        if (key && value && SECRET_KEY_PATTERN.test(key)) {
+          found({ file, line_number: lineNumber, reason: "key-name", excerpt: maskExcerpt(content, value) }, content);
+          break;
+        }
+      }
+    }
+    for (const { id, pattern } of extraPatterns) {
+      pattern.lastIndex = 0;
+      const m = pattern.exec(content);
+      if (m && m[0].length > 0) {
+        found({
+          file,
+          line_number: lineNumber,
+          reason: "extra-pattern",
+          pattern_id: id,
+          excerpt: maskExcerpt(content, m[0])
+        }, content);
+        break;
+      }
+    }
+  };
+  const hunkLine = (input) => {
+    const raw = input === "" ? " ".repeat(parents) : input;
+    const prefix = raw.slice(0, parents);
+    if (prefix.length !== parents || !/^[ +-]+$/.test(prefix)) return false;
+    const removed = prefix.includes("-");
+    if (!removed) {
+      if (currentFile && !prefix.includes(" ")) scanAddedLine(currentFile, newLineNumber, raw.slice(parents));
+      newLineNumber++;
+      newLeft--;
+    }
+    for (let i2 = 0; i2 < parents; i2++) {
+      if (prefix[i2] === (removed ? "-" : " ")) oldLeft[i2] = (oldLeft[i2] ?? 0) - 1;
+    }
+    return true;
+  };
+  const openHunk = (counts, start2, newCount) => {
+    parents = counts.length;
+    oldLeft = counts;
+    newLineNumber = start2;
+    newLeft = newCount;
+    inHunk = newLeft > 0 || oldLeft.some((n) => n > 0);
+  };
+  const line2 = (input) => {
+    const raw = normalizeDiffLine(input);
+    if (inHunk) {
+      if (!hunkLine(raw) && !raw.startsWith("\\")) inHunk = false;
+      if (inHunk) {
+        if (newLeft <= 0 && oldLeft.every((n) => n <= 0)) inHunk = false;
+        return;
+      }
+    }
+    if (COMMIT_ID_LINE.test(raw)) {
+      currentCommit = raw;
+      currentFile = null;
+      return;
+    }
+    if (raw.startsWith("diff ")) {
+      currentFile = null;
+      return;
+    }
+    const hunk = HUNK_HEADER_REGEX.exec(raw);
+    if (hunk?.[2]) {
+      openHunk([hunk[1] === void 0 ? 1 : parseInt(hunk[1], 10)], parseInt(hunk[2], 10), hunk[3] === void 0 ? 1 : parseInt(hunk[3], 10));
+      return;
+    }
+    const combined = COMBINED_HUNK_HEADER_REGEX.exec(raw);
+    if (combined?.[3]) {
+      const ranges = combined[2].trim().split(" ").map((r) => r.includes(",") ? parseInt(r.slice(r.indexOf(",") + 1), 10) : 1);
+      if (ranges.length === combined[1].length - 1) {
+        openHunk(ranges, parseInt(combined[3], 10), combined[4] === void 0 ? 1 : parseInt(combined[4], 10));
+        return;
+      }
+    }
+    if (raw.startsWith("+++")) currentFile = headerPath(raw);
+  };
+  return { line: line2, findings };
+}
+
+// src/lib/gate-exceptions.ts
+var DIALOG_LIST_SHOWN = 10;
+function writeListReport(projectRoot, tool, kind, title, entries) {
+  const content = [`# ${title}`, "", ...entries.map((e) => `- ${e}`), ""].join("\n");
+  const rel = join(".rsct", "reports", `${tool}-${kind}-${createHash("sha256").update(content).digest("hex").slice(0, 16)}.md`);
+  try {
+    mkdirSync(join(projectRoot, ".rsct", "reports"), { recursive: true });
+    writeFileSync(join(projectRoot, rel), content, "utf8");
+    return rel.replace(/\\/g, "/");
+  } catch {
+    return null;
+  }
+}
+function quoted(text2) {
+  return `"${specLabel(text2)}"`;
+}
+function inlineList(items, limit) {
+  const shown3 = items.slice(0, limit).map(quoted).join(", ");
+  return items.length > limit ? `${shown3} \u2026 and ${items.length - limit} more` : shown3;
+}
+function shownLimit(report) {
+  return report === null ? DIALOG_UNCUT : DIALOG_LIST_SHOWN;
+}
+function findingRule(finding) {
+  return finding.reason === "extra-pattern" ? `extra pattern ${finding.pattern_id ?? "?"}` : finding.reason;
+}
+function findingLabel(finding) {
+  const commit = finding.commit !== void 0 ? ` (commit ${finding.commit.slice(0, 12)})` : "";
+  return `"${finding.file}":${finding.line_number ?? "?"} \u2014 ${findingRule(finding)}${commit}`;
+}
+function findingIdentity(finding) {
+  return JSON.stringify([finding.file, findingRule(finding), findingLineKey(finding) ?? finding.excerpt]);
+}
+function protectedBranchLine(branchLabel, doing) {
+  return `\u26A0 '${specLabel(branchLabel, DIALOG_PATH_LIMIT)}' is a protected branch: ${doing} needs your exception.`;
+}
+function secretFindingLines(projectRoot, tool, findings) {
+  if (findings.length === 0) return [];
+  const lines3 = [`\u26A0 The secrets scan found ${findings.length} line(s) that look like a credential (file:line \u2014 rule; values are never shown):`];
+  const report = findings.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "secrets", `Secret scan findings for one ${tool} approval`, findings.map((f) => `${findingLabel(f)} \u2014 ${f.excerpt}`)) : null;
+  lines3.push(dialogList(findings.map(findingLabel), shownLimit(report)));
+  if (report !== null) lines3.push(`Full list: ${report}`);
+  return lines3;
+}
+function findingActionLines(projectRoot, tool, actions, titleOf) {
+  if (actions.length === 0) return { facts: [], agent: [] };
+  const full = (a, i2) => {
+    const title = titleOf(a.finding_id);
+    return `#${i2 + 1} ${a.finding_id} [${a.action}]${title ? ` ${title}` : ""}${a.note ? ` \u2014 note: ${a.note}` : ""}`;
+  };
+  const report = actions.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "findings", `Findings and the agent's actions for one ${tool} approval`, actions.map(full)) : null;
+  const shown3 = report === null ? actions : actions.slice(0, DIALOG_LIST_SHOWN);
+  const facts = [`Findings and the action the agent proposes for each (${actions.length}):`, ...shown3.map((a, i2) => `#${i2 + 1} [${a.action}]`)];
+  if (shown3.length < actions.length) facts.push(`\u2026 and ${actions.length - shown3.length} more \u2014 full list: ${report}`);
+  const agent = shown3.map((a, i2) => {
+    const title = titleOf(a.finding_id);
+    return `#${i2 + 1} ${specLabel(a.finding_id, 60)}${title ? ` \u2014 ${specLabel(title, 80)}` : ""}${a.note ? ` \u2014 note: ${specLabel(a.note, 80)}` : ""}`;
+  });
+  return { facts, agent: ["What the agent wrote for each finding:", ...agent] };
+}
+function contractSurfaceLines(projectRoot, tool, doing, ids, consumers) {
+  if (ids.length === 0) return [];
+  const cut = ids.length > DIALOG_LIST_SHOWN || consumers.length > DIALOG_LIST_SHOWN;
+  const report = cut ? writeListReport(projectRoot, tool, "contracts", `Contract surfaces for one ${tool} approval`, [
+    ...ids.map((id) => `surface ${JSON.stringify(id)}`),
+    ...consumers.map((c) => `consumer ${JSON.stringify(c)}`)
+  ]) : null;
+  const limit = shownLimit(report);
+  return [
+    `\u26A0 ${doing} contract surface ${inlineList(ids, limit)}; declared consumers: ${consumers.length > 0 ? inlineList(consumers, limit) : "none listed"}.`,
+    ...report !== null ? [`Full list: ${report}`] : []
+  ];
+}
+function agentReasonLine(what, override) {
+  return override === void 0 ? [] : [`Agent's reason for ${what}: ${quoted(override.reason)}`];
+}
+
+// src/lib/contract-facts.ts
+var UNIVERSE_BASELINE_EVENT = "universe.baseline";
+var UNIVERSE_DEFAULT_REF = "refs/rsct/default";
+var FIRST_RECORD_LINE = "Universe contracts: first record of what the contract gate reads.";
+var PIECE = 120;
+var ID_SHOWN = 12;
+var IDS_SHOWN = 400;
+function shortPath(path2) {
+  return specLabel(path2.replace(/\\/g, "/"), PIECE);
+}
+function asObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function str(value) {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+function configFacts(text2, where, dir, written) {
+  if (text2 === null) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text2.replace(/^﻿/, ""));
+  } catch {
+    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null, universeRemote: null };
+  }
+  const o = asObject(parsed);
+  return {
+    where,
+    dir,
+    written,
+    mode: str(asObject(o.topology).mode),
+    app: str(asObject(o.app).name),
+    org: str(asObject(o.app).org),
+    universeName: str(asObject(o.universe).name),
+    universeLocal: str(asObject(o.universe).local),
+    universeRemote: str(asObject(o.universe).remote)
+  };
+}
+function git(executor, cwd2, args2) {
+  const r = executor(cwd2, args2);
+  return r.ok ? r.stdout : null;
+}
+function blobAt(executor, cwd2, rev, path2) {
+  const listed2 = executor(cwd2, ["ls-tree", "-z", rev, "--", path2]);
+  if (!listed2.ok) return { state: "failed" };
+  const entry = listed2.stdout.split("\0").find((e) => e.length > 0);
+  if (entry === void 0) return { state: "missing" };
+  const sha = /^\d+ blob ([0-9a-f]{40,64})\t/.exec(entry)?.[1];
+  if (sha === void 0) return { state: "missing" };
+  const blob = executor(cwd2, ["cat-file", "blob", sha]);
+  return blob.ok ? { state: "present", text: blob.stdout } : { state: "failed" };
+}
+function commitOf(executor, cwd2, rev) {
+  const out2 = git(executor, cwd2, ["rev-parse", "--verify", "-q", `${rev}^{commit}`]);
+  const id = out2?.trim() ?? "";
+  return /^[0-9a-f]{40,64}$/.test(id) ? id : null;
+}
+function readConfigSources(projectRoot, config2, executor) {
+  const top = git(executor, projectRoot, ["rev-parse", "--show-toplevel"])?.trim() || null;
+  const root = canonicalPath(resolve(projectRoot));
+  const topDir = top !== null ? canonicalPath(resolve(top)) : root;
+  const dirs = [];
+  let current = root;
+  let written = resolve(projectRoot);
+  for (; ; ) {
+    dirs.push({ dir: current, written });
+    if (rootKey(current) === rootKey(topDir)) break;
+    const up = dirname(current);
+    if (up === current) break;
+    current = up;
+    const writtenUp = dirname(written);
+    written = rootKey(writtenUp) === rootKey(up) ? writtenUp : up;
+  }
+  const sources = [];
+  for (const { dir, written: writtenDir } of dirs) {
+    const file = join(dir, ".rsct.json");
+    let working = null;
+    try {
+      working = existsSync(file) ? readFileSync(file, "utf8") : null;
+    } catch {
+      working = null;
+    }
+    const fromWorking = configFacts(working, `${shortPath(relative(topDir, file) || ".rsct.json")} (working tree)`, dir, writtenDir);
+    if (fromWorking !== null) sources.push(fromWorking);
+    if (top !== null) {
+      const rel = relative(topDir, file).replace(/\\/g, "/");
+      const blob = blobAt(executor, topDir, "HEAD", rel);
+      if (blob.state === "present") {
+        const fromHead = configFacts(blob.text, `${shortPath(rel)} (HEAD)`, dir, writtenDir);
+        if (fromHead !== null) sources.push(fromHead);
+      }
+    }
+  }
+  if (sources.length === 0 && config2 !== null) {
+    sources.push({
+      where: ".rsct.json",
+      dir: root,
+      written: resolve(projectRoot),
+      mode: config2.topology?.mode ?? null,
+      app: config2.app?.name ?? null,
+      org: config2.app?.org ?? null,
+      universeName: config2.universe?.name ?? null,
+      universeLocal: config2.universe?.local ?? null,
+      universeRemote: str(asObject(config2.universe).remote)
+    });
+  }
+  return sources;
+}
+function readRoot(path2, executor) {
+  const facts = { path: path2, branch: null, head: null, upstreamRef: null, upstream: null, defaultBranch: null, notes: [], graphs: [] };
+  facts.graphs.push({ source: "working tree", graph: readContracts(path2) });
+  const locate3 = executor(path2, ["rev-parse", "--show-toplevel", "--show-prefix"]);
+  if (!locate3.ok) {
+    const why = (locate3.stderr || locate3.error || "").trim().split(/\r?\n/)[0] ?? "";
+    facts.notes.push(`not a git repository, or git refused to read it${why.length > 0 ? ` (${specLabel(why, PIECE)})` : ""}, so only its working tree is read`);
+    return facts;
+  }
+  const [top, prefix = ""] = locate3.stdout.split(/\r?\n/);
+  const gitTop = top && top.length > 0 ? top : path2;
+  const file = `${prefix}contracts.json`;
+  const symbolic = git(executor, path2, ["symbolic-ref", "-q", "HEAD"])?.trim() ?? "";
+  facts.branch = symbolic.startsWith("refs/heads/") ? symbolic : null;
+  if (facts.branch === null) facts.notes.push("detached HEAD");
+  facts.head = commitOf(executor, path2, "HEAD");
+  const head = blobAt(executor, gitTop, "HEAD", file);
+  if (head.state === "present") facts.graphs.push({ source: "HEAD", graph: parseContracts(head.text) });
+  else if (head.state === "failed" && facts.head !== null) facts.notes.push("its HEAD could not be read");
+  if (facts.branch !== null) {
+    const upstream = git(executor, path2, ["for-each-ref", "--format=%(upstream)", facts.branch])?.trim() ?? "";
+    if (upstream.length === 0) {
+      facts.notes.push("no upstream");
+    } else {
+      facts.upstreamRef = upstream;
+      facts.upstream = commitOf(executor, path2, upstream);
+      if (facts.upstream === null) facts.notes.push(`upstream ${shortPath(upstream)} not fetched`);
+      else {
+        const up = blobAt(executor, gitTop, facts.upstream, file);
+        if (up.state === "present") facts.graphs.push({ source: "upstream", graph: parseContracts(up.text) });
+        else if (up.state === "failed") facts.notes.push("its upstream could not be read");
+      }
+    }
+  }
+  facts.defaultBranch = commitOf(executor, path2, UNIVERSE_DEFAULT_REF);
+  if (facts.defaultBranch !== null) {
+    const main2 = blobAt(executor, gitTop, facts.defaultBranch, file);
+    if (main2.state === "present") facts.graphs.push({ source: "default branch", graph: parseContracts(main2.text) });
+    else if (main2.state === "failed") facts.notes.push("the default branch of its remote could not be read");
+  }
+  return facts;
+}
+var CASE_BLIND = process.platform === "win32" || process.platform === "darwin";
+function rootKey(path2) {
+  const key = canonicalPath(path2).replace(/\\/g, "/").replace(/\/+$/, "");
+  return CASE_BLIND ? key.toLowerCase() : key;
+}
+function scopeRecord(value) {
+  const o = asObject(value);
+  if (typeof o.mode !== "boolean" || !Array.isArray(o.apps) || !Array.isArray(o.roots)) return null;
+  const apps = o.apps.filter((a) => typeof a === "string");
+  const roots = [];
+  for (const r of o.roots) {
+    const root = asObject(r);
+    if (typeof root.path !== "string") return null;
+    const id = (v) => typeof v === "string" ? v : null;
+    const contracts = {};
+    for (const [k, v] of Object.entries(asObject(root.contracts))) if (typeof v === "string") contracts[k] = v;
+    roots.push({ path: root.path, branch: id(root.branch), head: id(root.head), upstream_ref: id(root.upstream_ref), upstream: id(root.upstream), default_branch: id(root.default_branch), contracts });
+  }
+  return { mode: o.mode, apps, roots };
+}
+function contentHash(contract) {
+  const ordered = { id: contract.id, producer: contract.producer, surface: [...contract.surface].sort(), consumers: [...contract.consumers].sort() };
+  return createHash("sha256").update(JSON.stringify(ordered)).digest("hex").slice(0, 16);
+}
+function newestUniverseEntry(projectRoot, wanted, auditConfig) {
+  let raw = "";
+  try {
+    const path2 = decideAuditPath(projectRoot, auditConfig).path;
+    if (existsSync(path2)) raw = readFileSync(path2, "utf8");
+  } catch {
+    raw = "";
+  }
+  let newest = null;
+  for (const line2 of raw.split("\n")) {
+    if (!line2.includes("universe.")) continue;
+    try {
+      const entry = asObject(JSON.parse(line2.replace(/\r$/, "")));
+      if (wanted(entry.event)) newest = entry;
+    } catch {
+      continue;
+    }
+  }
+  return newest;
+}
+function readBaseline(projectRoot, auditConfig) {
+  const entry = newestUniverseEntry(projectRoot, (event) => event === UNIVERSE_BASELINE_EVENT, auditConfig);
+  const scopes = {};
+  for (const [key, value] of Object.entries(asObject(entry?.scopes))) {
+    const scope = scopeRecord(value);
+    if (scope !== null) scopes[key] = scope;
+  }
+  return { scopes, at: str(entry?.ts) };
+}
+function isAncestor(executor, cwd2, older, newer) {
+  const r = executor(cwd2, ["merge-base", "--is-ancestor", older, newer]);
+  if (r.ok) return "yes";
+  return r.exitCode === 1 ? "no" : "unknown";
+}
+function disagreement(sources, field, label) {
+  const seen = /* @__PURE__ */ new Map();
+  for (const s of sources) {
+    const value = s[field] ?? "(not set)";
+    seen.set(value, [...seen.get(value) ?? [], s.where]);
+  }
+  if (seen.size < 2) return null;
+  const parts2 = [...seen.entries()].map(([value, where]) => `${specLabel(value, PIECE)} in ${where.join(", ")}`);
+  return `\u26A0 The .rsct.json files the contract gate reads disagree on ${label}: ${parts2.join("; ")}. The gate uses the strictest reading.`;
+}
+function contractsNotKept(before, after) {
+  const kept = new Set(after.available ? after.contracts.map(contentHash) : []);
+  return [...new Set(before.contracts.filter((c) => !kept.has(contentHash(c))).map((c) => c.id))].sort();
+}
+function universeRoots(sources, recorded, home) {
+  const roots = /* @__PURE__ */ new Map();
+  const fromReal = /* @__PURE__ */ new Map();
+  const fromWritten = /* @__PURE__ */ new Map();
+  const namedBy = /* @__PURE__ */ new Map();
+  for (const s of sources) {
+    const mini = { app: { name: s.app ?? "", org: s.org ?? "" }, universe: { name: s.universeName ?? void 0, local: s.universeLocal ?? void 0 } };
+    for (const [dir, into] of [[s.dir, fromReal], [s.written, fromWritten]]) {
+      const found = resolveUniverseRoot(mini, dir, home !== void 0 ? { home } : {});
+      if (found.kind !== "found") continue;
+      const key = rootKey(found.path);
+      roots.set(key, found.path);
+      into.set(key, found.path);
+      namedBy.set(key, [.../* @__PURE__ */ new Set([...namedBy.get(key) ?? [], s.dir])]);
+    }
+  }
+  for (const r of recorded?.roots ?? []) {
+    if (!roots.has(rootKey(r.path)) && isUniverseDir(r.path)) roots.set(rootKey(r.path), r.path);
+  }
+  return { roots, fromReal, fromWritten, namedBy };
+}
+function contractUniverses(args2) {
+  const sources = readConfigSources(args2.projectRoot, args2.config, args2.executor);
+  const recorded = readBaseline(args2.projectRoot, args2.config?.audit).scopes[rootKey(args2.projectRoot)];
+  const { roots, namedBy } = universeRoots(sources, recorded, args2.home);
+  return {
+    multiRepo: sources.some((s) => s.mode === "multi-repo"),
+    roots: [...roots.values()],
+    namedBy,
+    remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r) => r !== null))]
+  };
+}
+function gatherContractFacts(args2) {
+  const { projectRoot, executor } = args2;
+  const scopeKey = rootKey(projectRoot);
+  const sources = readConfigSources(projectRoot, args2.config, executor);
+  const multiRepo = sources.some((s) => s.mode === "multi-repo");
+  const apps = [...new Set(sources.map((s) => s.app).filter((a) => a !== null))].sort();
+  const baseline = readBaseline(projectRoot, args2.auditConfig);
+  const recorded = baseline.scopes[scopeKey];
+  const since = baseline.at !== null ? ` since ${baseline.at.slice(0, 10)}` : "";
+  const lines3 = [];
+  const changes = [];
+  const change = (line2) => {
+    lines3.push(line2);
+    changes.push(line2);
+  };
+  for (const [field, label] of [["mode", "topology.mode"], ["app", "app.name"], ["universeLocal", "universe.local"]]) {
+    const line2 = disagreement(sources, field, label);
+    if (line2 !== null) lines3.push(line2);
+  }
+  if (recorded !== void 0 && recorded.mode && !multiRepo) change(`\u26A0 The contract gate was on (multi-repo)${since}, and no .rsct.json says multi-repo now.`);
+  if (recorded !== void 0 && recorded.apps.join("\n") !== apps.join("\n")) {
+    change(`\u26A0 The app name the contract gate matches changed${since}: ${specLabel(recorded.apps.join(", ") || "(none)", PIECE)} \u2192 ${specLabel(apps.join(", ") || "(none)", PIECE)}.`);
+  }
+  const empty = () => ({
+    multiRepo,
+    recordBaseline: recorded !== void 0,
+    apps,
+    note: null,
+    ids: [],
+    consumers: [],
+    hits: [],
+    contracts: [],
+    universeLinked: false,
+    inactive: false,
+    lines: lines3,
+    changes,
+    record: [],
+    baseline: baselineEntry(baseline.scopes, scopeKey, { mode: multiRepo, apps, roots: [] })
+  });
+  if (!multiRepo && args2.always !== true) return empty();
+  const paths = args2.readPaths();
+  if (paths === null) return null;
+  const { roots, fromReal, fromWritten } = universeRoots(sources, recorded, args2.home);
+  if ([...fromWritten.keys()].some((k) => !fromReal.has(k)) || [...fromReal.keys()].some((k) => !fromWritten.has(k))) {
+    const list = (m) => [...m.values()].map(shortPath).join(", ") || "(none)";
+    lines3.push(`\u26A0 The project folder is reached through a link, and its universe resolves differently from the folder as written (${list(fromWritten)}) and from its real folder (${list(fromReal)}); the contract gate reads both.`);
+  }
+  for (const r of recorded?.roots ?? []) {
+    if (!roots.has(rootKey(r.path))) change(`\u26A0 The universe at ${shortPath(r.path)}, read by the contract gate${since}, is no longer found.`);
+  }
+  for (const [key, path2] of roots) {
+    if (recorded !== void 0 && !recorded.roots.some((r) => rootKey(r.path) === key)) {
+      change(`\u26A0 The contract gate now also reads the universe at ${shortPath(path2)}, which it did not read${since}.`);
+    }
+  }
+  const facts = [...roots.values()].map((path2) => readRoot(path2, executor));
+  const all = [];
+  const hits2 = [];
+  const hitKeys = /* @__PURE__ */ new Set();
+  let readable = false;
+  for (const root of facts) {
+    for (const note of root.notes) lines3.push(`Universe ${shortPath(root.path)}: ${note}.`);
+    for (const { graph } of root.graphs) {
+      if (!graph.available) continue;
+      readable = true;
+      all.push(...graph.contracts);
+      for (const app of apps) {
+        for (const hit of contractsTouchingPaths(graph, app, paths)) {
+          const k = `${hit.id}\0${contentHash(hit)}`;
+          if (!hitKeys.has(k)) {
+            hitKeys.add(k);
+            hits2.push(hit);
+          }
+        }
+      }
+    }
+    const old = recorded?.roots.find((r) => rootKey(r.path) === rootKey(root.path));
+    if (old !== void 0) {
+      if (old.branch !== root.branch) {
+        change(`\u26A0 The universe at ${shortPath(root.path)} is on another branch${since}: ${specLabel(old.branch ?? "(none)", PIECE)} \u2192 ${specLabel(root.branch ?? "(none)", PIECE)}.`);
+      }
+      for (const [label, was, now] of [["HEAD", old.head, root.head], ["upstream", old.upstream, root.upstream], ["default branch", old.default_branch, root.defaultBranch]]) {
+        if (was === null || was === now) continue;
+        if (now === null) {
+          change(`\u26A0 The universe ${label} at ${shortPath(root.path)} no longer resolves${since} (it was ${was.slice(0, ID_SHOWN)}).`);
+          continue;
+        }
+        const verdict = isAncestor(executor, root.path, was, now);
+        if (verdict !== "yes") {
+          change(`\u26A0 The universe ${label} at ${shortPath(root.path)} moved backwards or to an unknown commit${since} (${was.slice(0, ID_SHOWN)} \u2192 ${now.slice(0, ID_SHOWN)}).`);
+        }
+      }
+      const nowIds = /* @__PURE__ */ new Map();
+      for (const { graph } of root.graphs) {
+        if (!graph.available) continue;
+        for (const c of graph.contracts) nowIds.set(c.id, /* @__PURE__ */ new Set([...nowIds.get(c.id) ?? [], contentHash(c)]));
+      }
+      const anyReadable = root.graphs.some((g) => g.graph.available);
+      if (anyReadable) {
+        const gone = Object.keys(old.contracts).filter((id) => !nowIds.has(id)).sort();
+        const changed = Object.entries(old.contracts).filter(([id, hash]) => nowIds.has(id) && !nowIds.get(id).has(hash)).map(([id]) => id).sort();
+        if (gone.length > 0) change(`\u26A0 Contracts gone from the universe at ${shortPath(root.path)}${since}: ${specLabel(gone.join(", "), IDS_SHOWN)}.`);
+        if (changed.length > 0) change(`\u26A0 Contracts changed in the universe at ${shortPath(root.path)}${since}: ${specLabel(changed.join(", "), IDS_SHOWN)}.`);
+      } else if (Object.keys(old.contracts).length > 0) {
+        change(`\u26A0 No contracts.json of the universe at ${shortPath(root.path)} can be read now; it held ${specLabel(Object.keys(old.contracts).sort().join(", "), IDS_SHOWN)}${since}.`);
+      }
+    }
+  }
+  if (recorded === void 0 && multiRepo) change(FIRST_RECORD_LINE);
+  const record2 = facts.map((r) => ({ root: r.path.replace(/\\/g, "/"), head: r.head, upstream: r.upstream, default_branch: r.defaultBranch }));
+  const rootRecords = facts.map((r) => {
+    const contracts = {};
+    for (const { graph } of r.graphs) if (graph.available) for (const c of graph.contracts) contracts[c.id] ??= contentHash(c);
+    return { path: r.path, branch: r.branch, head: r.head, upstream_ref: r.upstreamRef, upstream: r.upstream, default_branch: r.defaultBranch, contracts };
+  });
+  return {
+    multiRepo,
+    recordBaseline: multiRepo || recorded !== void 0,
+    apps,
+    note: readable ? null : facts.flatMap((r) => r.graphs.map((g) => g.graph.note)).find((n) => n !== null) ?? null,
+    ids: [...new Set(hits2.map((h) => h.id))].sort(),
+    consumers: affectedConsumers(hits2),
+    hits: hits2,
+    contracts: all,
+    universeLinked: roots.size > 0,
+    inactive: !readable,
+    lines: lines3,
+    changes,
+    record: record2,
+    baseline: baselineEntry(baseline.scopes, scopeKey, { mode: multiRepo, apps, roots: rootRecords })
+  };
+}
+function baselineEntry(scopes, key, scope) {
+  return { event: UNIVERSE_BASELINE_EVENT, scopes: { ...scopes, [key]: scope } };
+}
+var CONTRACT_GATE_INACTIVE_LINE = "\u26A0 The contract gate is inactive: no readable contracts.json for this universe, so cross-repo impact is not checked.";
+function carriedContractLines(projectRoot, tool, facts) {
+  if (facts === null) return [`\u26A0 The files this ${tool} carries could not be read, so the contracts they touch were not checked.`];
+  return [
+    ...contractSurfaceLines(projectRoot, tool, `This ${tool} carries changes to`, facts.ids, facts.consumers),
+    ...facts.inactive ? [CONTRACT_GATE_INACTIVE_LINE] : [],
+    ...facts.lines.filter((l) => l !== FIRST_RECORD_LINE)
+  ];
+}
+function universeFactsChanged(facts) {
+  return facts.changes.length > 0;
+}
+
+// src/lib/git-programs.ts
+init_esm_shims();
+
+// src/lib/git-url.ts
+init_esm_shims();
+var NATIVE_SCHEMES = /* @__PURE__ */ new Set(["ssh", "git", "http", "https", "ftp", "ftps", "file", "git+ssh", "ssh+git"]);
+function helperUrl(value) {
+  if (value.includes("::")) return true;
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(value);
+  return scheme !== null && !NATIVE_SCHEMES.has(scheme[1].toLowerCase());
+}
+
+// src/lib/protected-paths.ts
+init_esm_shims();
+function exists(path2, kind) {
+  try {
+    const st = statSync(path2);
+    return kind === "file" ? st.isFile() : st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+function holdsGitRepository(dir) {
+  return exists(join(dir, "HEAD"), "file") && exists(join(dir, "objects"), "dir") && exists(join(dir, "refs"), "dir");
+}
+
+// src/lib/push-target.ts
+init_esm_shims();
+var SCHEME_URL = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i;
+var SCP_LIKE = /^(?:([^@/:]+)@)?([^/:]+):(.*)$/;
+var WINDOWS_DRIVE = /^[A-Za-z]$/;
+var HELPER_PREFIX = /^(?:(?!ext::)[a-z0-9][a-z0-9+.-]*::)+(?=[a-z][a-z0-9+.-]*:\/\/)/i;
+function maskUrl(url) {
+  const helper = HELPER_PREFIX.exec(url)?.[0];
+  if (helper !== void 0) return helper + maskUrl(url.slice(helper.length));
+  const scheme = SCHEME_URL.exec(url);
+  if (scheme) {
+    const authority = scheme[2];
+    const at = authority.lastIndexOf("@");
+    return at === -1 ? url : `${scheme[1]}://***@${authority.slice(at + 1)}${scheme[3]}`;
+  }
+  const scp = SCP_LIKE.exec(url);
+  if (scp && scp[1] !== void 0 && !WINDOWS_DRIVE.test(scp[2])) return `***@${scp[2]}:${scp[3]}`;
+  return url;
+}
+function trimRepoPath(path2) {
+  return path2.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
+}
+function repoIdentity(url) {
+  const scheme = SCHEME_URL.exec(url);
+  if (scheme) {
+    if (scheme[1].toLowerCase() === "file") return `local:${scheme[2]}${scheme[3]}`;
+    const authority = scheme[2];
+    const host = authority.slice(authority.lastIndexOf("@") + 1);
+    return `${host}/${trimRepoPath(scheme[3].replace(/^\/+/, ""))}`;
+  }
+  const scp = SCP_LIKE.exec(url);
+  if (scp && !WINDOWS_DRIVE.test(scp[2])) return `${scp[2]}/${trimRepoPath(scp[3])}`;
+  return `local:${url}`;
+}
+function sameRepository(fetchUrl, pushUrls) {
+  const fetched = repoIdentity(fetchUrl);
+  return pushUrls.length > 0 && pushUrls.every((u) => repoIdentity(u) === fetched);
+}
+function lines(text2) {
+  return text2.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
+}
+function readPushUrls(projectRoot, remote, executor) {
+  const r = executor(projectRoot, ["remote", "get-url", "--push", "--all", remote]);
+  const urls = r.ok ? lines(r.stdout) : [];
+  return urls.length > 0 ? { ok: true, value: urls } : { ok: false, reason: `git could not say where '${remote}' pushes (git remote get-url --push --all needs git 2.7 or newer)` };
+}
+function readFetchUrl(projectRoot, remote, executor) {
+  const r = executor(projectRoot, ["remote", "get-url", remote]);
+  const url = r.ok ? r.stdout.replace(/\n$/, "") : "";
+  return url.trim().length > 0 ? url : null;
+}
+function readPushOptions(projectRoot, executor) {
+  const r = executor(projectRoot, ["config", "-z", "--get-all", "push.pushOption"]);
+  if (!r.ok) return r.exitCode === 1 ? { ok: true, value: [] } : { ok: false, reason: "git could not read push.pushOption" };
+  const values = r.stdout.split("\0");
+  if (values.at(-1) === "") values.pop();
+  const reset = values.lastIndexOf("");
+  return { ok: true, value: values.slice(reset + 1) };
+}
+var SKIPS_SUBMODULES = /* @__PURE__ */ new Set(["no", "false"]);
+function readSubmoduleMode(projectRoot, executor) {
+  const push = executor(projectRoot, ["config", "--get", "push.recurseSubmodules"]);
+  if (push.ok) {
+    const value = push.stdout.trim().toLowerCase();
+    return SKIPS_SUBMODULES.has(value) ? "no" : "check";
+  }
+  if (push.exitCode !== 1) return "check";
+  const recurse = executor(projectRoot, ["config", "--bool", "--get", "submodule.recurse"]);
+  if (recurse.ok) return recurse.stdout.trim() === "false" ? "no" : "check";
+  return recurse.exitCode === 1 ? "no" : "check";
+}
+
+// src/lib/git-programs.ts
+var GIT_PROGRAMS_BASELINE_EVENT = "git_programs.baseline";
+var VALUE_SHOWN = 200;
+var LABEL_SHOWN = 600;
+var HASH_SHOWN = 12;
+var CORE_PROGRAM_KEYS = /* @__PURE__ */ new Set(["sshcommand", "askpass", "gitproxy", "alternaterefscommand"]);
+var FILTER_KEYS = /* @__PURE__ */ new Set(["clean", "smudge", "process"]);
+var REMOTE_PROGRAM_KEYS = /* @__PURE__ */ new Set(["receivepack", "uploadpack", "vcs"]);
+var TRUE_WORDS = /* @__PURE__ */ new Set(["true", "yes", "on", "1"]);
+var BOOLEAN_WORDS = /* @__PURE__ */ new Set(["true", "false", "yes", "no", "on", "off", "1", "0", ""]);
+var CASE_BLIND2 = process.platform === "win32" || process.platform === "darwin";
+var PROGRAMS_MOVED_REASON = "the hooks or configured programs git would run changed after the approval was asked for, so the developer did not see what would run \u2014 ask again";
+function digest(...parts2) {
+  return createHash("sha256").update(parts2.join("\0")).digest("hex");
+}
+function maskCredentials(text2) {
+  return text2.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, "$1***@").replace(/^([^\s/@:]+)@([^\s/:]+:)/, "***@$2");
+}
+function shown(text2) {
+  const masked = maskCredentials(text2);
+  return masked.length > VALUE_SHOWN ? `${masked.slice(0, VALUE_SHOWN)}\u2026` : masked;
+}
+function credentialShown(value) {
+  const trimmed = value.trimStart();
+  return trimmed.startsWith("!") ? `!\u2026 (shell code, ${trimmed.length} characters)` : shown(value);
+}
+function posix(path2) {
+  return path2.replace(/\\/g, "/");
+}
+function parseConfigList(raw) {
+  const fields = raw.split("\0");
+  const entries = [];
+  for (let i2 = 0; i2 + 1 < fields.length; i2 += 2) {
+    const origin = fields[i2];
+    const record2 = fields[i2 + 1];
+    const nl = record2.indexOf("\n");
+    entries.push(nl === -1 ? { origin, key: record2, value: null } : { origin, key: record2.slice(0, nl), value: record2.slice(nl + 1) });
+  }
+  return entries;
+}
+function splitKey(key) {
+  const first = key.indexOf(".");
+  const last = key.lastIndexOf(".");
+  if (first === -1) return { section: key.toLowerCase(), subsection: null, name: "" };
+  return {
+    section: key.slice(0, first).toLowerCase(),
+    subsection: first === last ? null : key.slice(first + 1, last),
+    name: key.slice(last + 1).toLowerCase()
+  };
+}
+function isProgramKey(key, value, scope) {
+  const { section, subsection, name: name2 } = splitKey(key);
+  const v = value ?? "";
+  switch (section) {
+    case "core":
+      if (name2 === "fsmonitor") return scope === "remote" && !BOOLEAN_WORDS.has(v.trim().toLowerCase());
+      return CORE_PROGRAM_KEYS.has(name2);
+    case "filter":
+      return FILTER_KEYS.has(name2);
+    case "merge":
+      return name2 === "driver";
+    case "gpg":
+      return name2 === "program" || subsection?.toLowerCase() === "ssh" && name2 === "defaultkeycommand";
+    case "commit":
+    case "push":
+      return name2 === "gpgsign" && (value === null || TRUE_WORDS.has(v.trim().toLowerCase()));
+    case "credential":
+      return name2 === "helper";
+    case "remote":
+      return REMOTE_PROGRAM_KEYS.has(name2) || (name2 === "url" || name2 === "pushurl") && helperUrl(v);
+    case "hook":
+      return true;
+    case "gc":
+      return name2 === "recentobjectshook";
+    default:
+      return false;
+  }
+}
+function configEntry(entry, scope, scopeKey) {
+  const { section } = splitKey(entry.key);
+  const value = entry.value ?? "";
+  const valueShown = section === "credential" ? credentialShown(value) : shown(value);
+  const where = scope === "remote" ? "local remote " : "";
+  return {
+    scopeKey,
+    identity: digest("config", scope, entry.key.toLowerCase(), value),
+    label: `${where}config ${shown(entry.key)} = ${specLabel(`"${valueShown}"`)} (${specLabel(entry.origin)})`
+  };
+}
+function configuredPrograms(cwd2, executor, scopeKey, runs) {
+  const config2 = executor(cwd2, ["config", "--show-origin", "-z", "--list"]);
+  if (!config2.ok) return { ok: false, reason: `git could not read the configuration at ${specLabel(posix(cwd2))}` };
+  const all = parseConfigList(config2.stdout);
+  const hookNames = all.map((e) => splitKey(e.key)).filter((k) => k.section === "hook" && k.subsection !== null).map((k) => k.subsection);
+  const entries = all.filter((e) => {
+    const { section, name: name2 } = splitKey(e.key);
+    return runs(section, name2) && (isProgramKey(e.key, e.value, "repository") || section === "uploadpack" && name2 === "packobjectshook");
+  }).map((e) => configEntry(e, "repository", scopeKey));
+  return { ok: true, entries, hookNames: [...new Set(hookNames)] };
+}
+function addressEntry(remote, url, scopeKey) {
+  const via = helperUrl(url) ? ", run by a transport helper" : "";
+  const address = maskUrl(url);
+  return { scopeKey, identity: digest("universe-address", address), label: `address ${specLabel(`"${address}"`)} (remote ${specLabel(`"${remote}"`)}${via})` };
+}
+function hookEntries2(hooksDir, scope, scopeKey) {
+  let names;
+  try {
+    names = readdirSync(hooksDir);
+  } catch (err2) {
+    const code = err2.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? [] : null;
+  }
+  const where = scope === "remote" ? "local remote " : "";
+  const entries = [];
+  for (const name2 of names.sort()) {
+    if (name2.endsWith(".sample")) continue;
+    const path2 = join(hooksDir, name2);
+    try {
+      if (lstatSync(path2).isSymbolicLink() && !existsSync(path2)) {
+        const target = readlinkSync(path2);
+        entries.push({
+          scopeKey,
+          identity: digest("hook", scope, name2, "dangling", target),
+          label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix(path2))}, a link to the missing ${specLabel(posix(target))})`
+        });
+        continue;
+      }
+      const st = statSync(path2);
+      if (!st.isFile()) continue;
+      const executable = process.platform === "win32" || (st.mode & 73) !== 0;
+      const hash = createHash("sha256").update(readFileSync(path2)).digest("hex");
+      entries.push({
+        scopeKey,
+        identity: digest("hook", scope, name2, hash, executable ? "executable" : "not executable"),
+        label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix(path2))}, sha256 ${hash.slice(0, HASH_SHOWN)}${executable ? "" : ", not executable"})`
+      });
+    } catch {
+      return null;
+    }
+  }
+  return entries;
+}
+function scopeKeyOf(gitDir) {
+  const canonical = posix(canonicalPath(gitDir)).replace(/\/+$/, "");
+  return CASE_BLIND2 ? canonical.toLowerCase() : canonical;
+}
+function readRepository(cwd2, executor, scope, gitDir) {
+  const where = specLabel(posix(gitDir ?? cwd2));
+  const pin = gitDir !== void 0 ? ["--git-dir", gitDir] : [];
+  const rev = executor(cwd2, [...pin, "rev-parse", "--git-dir", "--git-path", "hooks"]);
+  const lines3 = rev.ok ? rev.stdout.split(/\r?\n/).filter((l) => l.length > 0) : [];
+  if (!rev.ok || lines3.length !== 2) return { ok: false, reason: `git could not read the repository at ${where} (${(rev.stderr || rev.error || "no answer").trim().slice(0, VALUE_SHOWN)})` };
+  const config2 = executor(cwd2, [...pin, "config", "--show-origin", "-z", "--list"]);
+  if (!config2.ok) return { ok: false, reason: `git could not read the configuration at ${where}` };
+  const realCwd = canonicalPath(cwd2);
+  const gitFolder = isAbsolute(lines3[0]) ? lines3[0] : resolve(realCwd, lines3[0]);
+  const scopeKey = scopeKeyOf(gitFolder);
+  const hooksDir = isAbsolute(lines3[1]) ? lines3[1] : resolve(scope === "remote" ? gitFolder : realCwd, lines3[1]);
+  const hooks = hookEntries2(hooksDir, scope, scopeKey);
+  if (hooks === null) return { ok: false, reason: `the hooks folder ${specLabel(posix(hooksDir))} or a file in it could not be read` };
+  const entries = [
+    ...hooks,
+    ...parseConfigList(config2.stdout).filter((e) => isProgramKey(e.key, e.value, scope)).map((e) => configEntry(e, scope, scopeKey))
+  ];
+  return { ok: true, scopeKey, gitFolder, hooksDir, entries };
+}
+function localPathRemote(url, cwd2, home = homedir()) {
+  const file = /^file:\/\/(.*)$/i.exec(url);
+  if (file) return resolve(file[1].replace(/^\/([A-Za-z]:)/, "$1"));
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url) || url.includes("::")) return null;
+  if (url === "~" || url.startsWith("~/") || url.startsWith("~\\")) return resolve(home, url.slice(2));
+  if (process.platform === "win32" && /^[A-Za-z]:/.test(url)) return resolve(cwd2, url);
+  if (/^[A-Za-z]:[\\/]/.test(url) || url.startsWith("/") || url.startsWith("\\") || url.startsWith(".")) return resolve(cwd2, url);
+  if (/^[^/\\]*:/.test(url)) return null;
+  return resolve(cwd2, url);
+}
+function gitDirOfLocal(path2) {
+  for (const candidate of [join(path2, ".git"), path2, join(`${path2}.git`, ".git"), `${path2}.git`]) {
+    let st;
+    try {
+      st = statSync(candidate);
+    } catch {
+      continue;
+    }
+    if (st.isFile()) {
+      try {
+        const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(candidate, "utf8"))?.[1];
+        return pointer === void 0 ? null : resolve(dirname(candidate), pointer);
+      } catch {
+        return null;
+      }
+    }
+    if (st.isDirectory() && holdsGitRepository(candidate)) return resolve(candidate);
+  }
+  return null;
+}
+function unresolvedLocal(url) {
+  const file = /^file:\/\/(.*)$/i.exec(url);
+  if (file) return !/^(\/|[A-Za-z]:)/.test(file[1]);
+  return /^~[^/\\]/.test(url);
+}
+var ABSENT = "-";
+function within(parent, child) {
+  const rel = relative(parent, child);
+  return rel === "" || rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+function treeRecords(stdout) {
+  const records = [];
+  for (const record2 of stdout.split("\0")) {
+    const tab = record2.indexOf("	");
+    if (tab === -1) continue;
+    const [mode, type, oid] = record2.slice(0, tab).split(" ");
+    records.push({ mode, type, oid, name: record2.slice(tab + 1) });
+  }
+  return records;
+}
+function folder(caseBlind) {
+  return (s) => caseBlind ? s.toLowerCase() : s;
+}
+function hookTree(executor, top, rev, rels, caseBlind) {
+  const fold = folder(caseBlind);
+  const hooks = /* @__PURE__ */ new Map();
+  const links = [];
+  for (const rel of rels) {
+    let trees = [`${rev}^{tree}`];
+    for (const part of rel === "" ? [] : rel.split("/")) {
+      const next = [];
+      for (const tree of trees) {
+        const listed2 = executor(top, ["ls-tree", "-z", tree]);
+        if (!listed2.ok) return null;
+        for (const r of treeRecords(listed2.stdout)) {
+          if (fold(r.name) !== fold(part)) continue;
+          if (r.type === "tree") next.push(r.oid);
+          else links.push(`${rel}:${r.name} ${r.mode} ${r.oid}`);
+        }
+      }
+      trees = next;
+    }
+    for (const tree of trees) {
+      const listed2 = executor(top, ["ls-tree", "-z", tree]);
+      if (!listed2.ok) return null;
+      for (const r of treeRecords(listed2.stdout)) {
+        if (r.type !== "blob" || fold(r.name).endsWith(".sample")) continue;
+        const key = fold(r.name);
+        const blob = `${r.mode} ${r.oid}`;
+        const had = hooks.get(key);
+        hooks.set(key, had === void 0 || had === blob ? blob : [.../* @__PURE__ */ new Set([...had.split("|"), blob])].sort().join("|"));
+      }
+    }
+  }
+  return { hooks, links: links.sort().join("\n") };
+}
+function childOf(path2, rel) {
+  if (rel === "") return path2.includes("/") ? null : path2;
+  if (!path2.startsWith(`${rel}/`)) return null;
+  const rest = path2.slice(rel.length + 1);
+  return rest.includes("/") ? null : rest;
+}
+function parentOf(path2) {
+  return path2.includes("/") ? path2.slice(0, path2.lastIndexOf("/")) : "";
+}
+function sideChanges(executor, top, from, to, caseBlind) {
+  const r = executor(top, ["diff", "-z", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", from, to, "--"]);
+  if (!r.ok) return null;
+  const fold = folder(caseBlind);
+  const fields = r.stdout.split("\0");
+  const changes = { added: /* @__PURE__ */ new Set(), deleted: /* @__PURE__ */ new Set(), changed: /* @__PURE__ */ new Set() };
+  for (let i2 = 0; i2 + 1 < fields.length; i2 += 2) {
+    const path2 = fold(fields[i2 + 1]);
+    if (fields[i2] === "A") changes.added.add(path2);
+    if (fields[i2] === "D") changes.deleted.add(path2);
+    changes.changed.add(path2);
+  }
+  return changes;
+}
+function movedIn(side, other, rels) {
+  const added = [...side.added].flatMap((p) => rels.map((rel) => childOf(p, rel)).filter((n) => n !== null));
+  if (added.length === 0) return [];
+  const names = /* @__PURE__ */ new Set();
+  if ([...side.deleted].some((p) => other.changed.has(p))) for (const name2 of added) names.add(name2);
+  const emptied = new Set([...side.deleted].map(parentOf));
+  for (const p of other.added) if (emptied.has(parentOf(p))) names.add(p.slice(p.lastIndexOf("/") + 1));
+  return [...names];
+}
+function loggedVersions(executor, top, range, pathspecs, rels, caseBlind) {
+  const r = executor(top, ["log", "--raw", "-z", "--no-renames", "--no-abbrev", "--format=commit %H", range, "--", ...pathspecs]);
+  if (!r.ok) return null;
+  const fold = folder(caseBlind);
+  const versions = [];
+  let commit = "";
+  const fields = r.stdout.split("\0");
+  for (let i2 = 0; i2 < fields.length; i2++) {
+    const field = fields[i2].replace(/^\n/, "");
+    if (field.startsWith("commit ")) {
+      commit = field.slice("commit ".length).trim();
+      continue;
+    }
+    if (!field.startsWith(":")) continue;
+    const [, newMode, , newOid] = field.slice(1).split(" ");
+    const path2 = fold(fields[++i2] ?? "");
+    for (const rel of rels) {
+      const name2 = childOf(path2, rel);
+      if (name2 !== null) versions.push({ commit, name: name2, blob: /^0+$/.test(newOid ?? "") ? ABSENT : `${newMode} ${newOid}` });
+    }
+  }
+  return versions;
+}
+function mergeBases(executor, top, tip) {
+  const r = executor(top, ["merge-base", "--all", "HEAD", tip]);
+  if (r.ok) return r.stdout.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
+  return r.exitCode === 1 ? [] : null;
+}
+function revList(executor, top, args2) {
+  const r = executor(top, ["rev-list", ...args2]);
+  return r.ok ? r.stdout.split("\n").map((s) => s.trim()).filter((s) => s.length > 0) : null;
+}
+function configTrue(executor, top, key) {
+  const r = executor(top, ["config", "--bool", "--get", key]);
+  return r.ok && r.stdout.trim() === "true";
+}
+function blobShown(blob) {
+  if (blob === ABSENT) return "none";
+  if (blob.includes("|")) return "several, differing in letter case";
+  return blob.split(" ")[1].slice(0, HASH_SHOWN);
+}
+function incomingHooks(executor, projectRoot, repo, incoming) {
+  const { tip, operation } = incoming;
+  const hooksDir = canonicalPath(repo.hooksDir);
+  if (within(canonicalPath(repo.gitFolder), hooksDir)) return [];
+  const toplevel = executor(projectRoot, ["rev-parse", "--show-toplevel"]);
+  const head = executor(projectRoot, ["rev-parse", "--verify", "-q", "HEAD"]);
+  if (!toplevel.ok || !head.ok) return null;
+  const headOid = head.stdout.trim();
+  const top = canonicalPath(toplevel.stdout.trim());
+  const real = posix(relative(top, hooksDir));
+  const configured = posix(relative(top, repo.hooksDir));
+  const rels = [.../* @__PURE__ */ new Set([...within(top, hooksDir) ? [real] : [], ...within(top, repo.hooksDir) && !configured.startsWith("..") ? [configured] : []])];
+  if (rels.length === 0) return [];
+  const rel = rels[0];
+  const caseBlind = CASE_BLIND2 || configTrue(executor, top, "core.ignorecase");
+  const fold = folder(caseBlind);
+  const foldedRels = rels.map(fold);
+  const pathspecs = rels.map((r) => `:(${caseBlind ? "icase," : ""}literal)${r === "" ? "." : r}`);
+  const bases = mergeBases(executor, top, tip);
+  if (bases === null) return null;
+  const replayed = operation === "rebase" ? loggedVersions(executor, top, `${tip}..HEAD`, pathspecs, foldedRels, caseBlind) : [];
+  const upstream = operation === "rebase" ? loggedVersions(executor, top, `HEAD..${tip}`, pathspecs, foldedRels, caseBlind) : [];
+  const merges = operation === "rebase" ? revList(executor, top, ["--merges", "--max-count=1", `${tip}..HEAD`]) : [];
+  if (replayed === null || upstream === null || merges === null) return null;
+  const read = (rev) => hookTree(executor, top, rev, rels, caseBlind);
+  const now = read("HEAD");
+  const then = read(tip);
+  const baseTrees = bases.map(read);
+  if (now === null || then === null || baseTrees.some((t) => t === null)) return null;
+  const moved = /* @__PURE__ */ new Set();
+  for (const base of bases) {
+    const ours = sideChanges(executor, top, base, "HEAD", caseBlind);
+    const theirs = sideChanges(executor, top, base, tip, caseBlind);
+    if (ours === null || theirs === null) return null;
+    for (const name2 of [...movedIn(ours, theirs, foldedRels), ...movedIn(theirs, ours, foldedRels)]) moved.add(name2);
+  }
+  const entries = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  const push = (entry) => {
+    if (seenIds.has(entry.identity)) return;
+    seenIds.add(entry.identity);
+    entries.push(entry);
+  };
+  const baseLinks = bases.length === 0 ? [""] : baseTrees.map((t) => t.links);
+  if (then.links !== now.links && baseLinks.some((l) => l !== then.links)) {
+    push({
+      scopeKey: repo.scopeKey,
+      identity: digest("hooks-folder", ...rels, tip, then.links),
+      label: `the hooks folder ${specLabel(`"${rels.join('", "')}"`)} changes at ${tip.slice(0, HASH_SHOWN)}: git may run hooks from a place this list cannot read`
+    });
+  }
+  const upstreamTouched = new Set(upstream.map((v) => v.name));
+  const names = /* @__PURE__ */ new Set([...then.hooks.keys(), ...now.hooks.keys(), ...baseTrees.flatMap((t) => [...t.hooks.keys()]), ...replayed.map((v) => v.name), ...upstreamTouched, ...moved]);
+  for (const name2 of [...names].sort((a, b) => a.localeCompare(b))) {
+    const where = specLabel(rel === "" ? name2 : `${rel}/${name2}`);
+    const tipBlob = then.hooks.get(name2) ?? ABSENT;
+    const headBlob = now.hooks.get(name2) ?? ABSENT;
+    const baseBlobs = bases.length === 0 ? [ABSENT] : baseTrees.map((t) => t.hooks.get(name2) ?? ABSENT);
+    const distinctBases = [...new Set(baseBlobs)].sort();
+    const base = distinctBases[0];
+    const merged = (why) => {
+      push({
+        scopeKey: repo.scopeKey,
+        identity: digest("merged-hook", operation, name2, headOid, tip),
+        label: `hook ${specLabel(`"${name2}"`)} ${why}, so the content git runs is not known before it runs (${where}: HEAD blob ${blobShown(headBlob)}, ${tip.slice(0, HASH_SHOWN)} blob ${blobShown(tipBlob)})`
+      });
+    };
+    const exact = (blob, at, how) => {
+      push({
+        scopeKey: repo.scopeKey,
+        identity: digest("incoming-hook", name2, blob),
+        label: `hook ${specLabel(`"${name2}"`)} as ${how} (${where} at ${at.slice(0, HASH_SHOWN)}, blob ${blobShown(blob)})`
+      });
+    };
+    if (moved.has(name2)) {
+      merged(operation === "rebase" ? "is merged during the rebase with content another file or folder may move into it" : "may receive content git moves in from another file or folder while it merges");
+      continue;
+    }
+    if (operation === "merge") {
+      if (tipBlob === headBlob) continue;
+      if (distinctBases.length > 1) merged("differs between the merge bases: git merges the versions while it runs");
+      else if (tipBlob === base) continue;
+      else if (headBlob === base) {
+        if (tipBlob !== ABSENT) exact(tipBlob, tip, "this operation brings it");
+      } else merged("changed on both sides: git merges the two versions while it runs");
+      continue;
+    }
+    if (tipBlob !== ABSENT && tipBlob !== headBlob) exact(tipBlob, tip, "this operation brings it");
+    const carried = replayed.filter((v) => v.name === name2);
+    if (distinctBases.length > 1 || carried.length > 0 && (merges.length > 0 || upstreamTouched.has(name2))) {
+      merged("is merged during the rebase");
+      continue;
+    }
+    const seen = /* @__PURE__ */ new Set([headBlob, tipBlob, ABSENT]);
+    for (const v of carried) {
+      if (seen.has(v.blob)) continue;
+      seen.add(v.blob);
+      exact(v.blob, v.commit, "a replayed commit brings it");
+    }
+  }
+  if (configTrue(executor, top, operation === "rebase" ? "rebase.autoStash" : "merge.autoStash")) {
+    for (const [name2, blob] of [...now.hooks].sort(([a], [b]) => a.localeCompare(b))) {
+      push({
+        scopeKey: repo.scopeKey,
+        identity: digest("incoming-hook", name2, blob),
+        label: `hook ${specLabel(`"${name2}"`)} as committed at HEAD, which git runs when ${operation === "rebase" ? "rebase" : "merge"}.autoStash puts local changes aside (${specLabel(rel === "" ? name2 : `${rel}/${name2}`)} at ${headOid.slice(0, HASH_SHOWN)}, blob ${blobShown(blob)})`
+      });
+    }
+  }
+  return entries;
+}
+function readGitPrograms(projectRoot, executor, targets) {
+  const repo = readRepository(projectRoot, executor, "repository");
+  if (!repo.ok) return repo;
+  const entries = [...repo.entries];
+  if (targets?.incoming !== void 0) {
+    const brought = incomingHooks(executor, projectRoot, repo, targets.incoming);
+    if (brought === null) return { ok: false, reason: `git could not read the hooks this operation brings from ${specLabel(targets.incoming.tip.slice(0, HASH_SHOWN))}` };
+    entries.push(...brought);
+  }
+  const scopeKeys = /* @__PURE__ */ new Set([repo.scopeKey]);
+  for (const url of targets?.urls ?? []) {
+    if (helperUrl(url)) {
+      entries.push({ scopeKey: repo.scopeKey, identity: digest("push-url", url), label: `push URL run by a transport helper ${specLabel(`"${shown(url)}"`)}` });
+    }
+    const local = localPathRemote(url, projectRoot);
+    if (local === null) continue;
+    if (unresolvedLocal(url)) return { ok: false, reason: `the push URL names a local path RSCT does not resolve, another user's home or a relative file:// URL (${specLabel(`"${shown(url)}"`)})` };
+    const gitDir = gitDirOfLocal(local);
+    if (gitDir === null) return { ok: false, reason: `the push URL names a local path git cannot read as a repository (${specLabel(posix(local))})` };
+    const remote = readRepository(projectRoot, executor, "remote", gitDir);
+    if (!remote.ok) return remote;
+    scopeKeys.add(remote.scopeKey);
+    entries.push(...remote.entries);
+  }
+  return { ok: true, scopeKey: repo.scopeKey, scopeKeys: [...scopeKeys], entries };
+}
+function readProgramsBaseline(projectRoot, auditConfig) {
+  let raw;
+  try {
+    const path2 = decideAuditPath(projectRoot, auditConfig).path;
+    if (!existsSync(path2)) return null;
+    raw = readFileSync(path2, "utf8");
+  } catch {
+    return null;
+  }
+  let newest = null;
+  for (const line2 of raw.split("\n")) {
+    if (!line2.includes(GIT_PROGRAMS_BASELINE_EVENT)) continue;
+    try {
+      const entry = JSON.parse(line2.replace(/\r$/, ""));
+      if (entry.event !== GIT_PROGRAMS_BASELINE_EVENT) continue;
+      const scopes = entry.scopes;
+      if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) continue;
+      const map = /* @__PURE__ */ new Map();
+      for (const [key, ids] of Object.entries(scopes)) {
+        if (Array.isArray(ids)) map.set(key, new Set(ids.filter((x) => typeof x === "string")));
+      }
+      newest = map;
+    } catch {
+      continue;
+    }
+  }
+  return newest;
+}
+function newProgramEntries(read, baseline) {
+  return read.entries.filter((e) => !(baseline?.get(e.scopeKey)?.has(e.identity) ?? false));
+}
+function listKey(read) {
+  return [...read.scopeKeys.map((k) => `scope:${k}`), ...read.entries.map((e) => `${e.scopeKey}\0${e.identity}`)].sort();
+}
+function sameProgramList(a, b) {
+  const left = listKey(a);
+  const right = listKey(b);
+  return left.length === right.length && left.every((id, i2) => id === right[i2]);
+}
+function baselineEntry2(read, baseline) {
+  const scopes = {};
+  for (const [key, ids] of baseline ?? /* @__PURE__ */ new Map()) scopes[key] = [...ids].sort();
+  for (const key of read.scopeKeys) scopes[key] = read.entries.filter((e) => e.scopeKey === key).map((e) => e.identity).sort();
+  return { event: GIT_PROGRAMS_BASELINE_EVENT, scopes };
+}
+function programsDialogLines(projectRoot, tool, action, read, fresh) {
+  if (read.entries.length === 0) return [];
+  const freshIds = new Set(fresh.map((e) => `${e.scopeKey}\0${e.identity}`));
+  const isFresh = (e) => freshIds.has(`${e.scopeKey}\0${e.identity}`);
+  const ordered = [
+    ...read.entries.filter(isFresh).map((e) => `NEW OR CHANGED: ${e.label}`),
+    ...read.entries.filter((e) => !isFresh(e)).map((e) => e.label)
+  ];
+  const head = `${fresh.length > 0 ? "\u26A0 " : ""}Programs git runs inside this ${action}: ${read.entries.length} \u2014 ${fresh.length} new or changed since your last approved call (hook entry files only):`;
+  const report = ordered.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "git-programs", `Programs git runs inside one ${tool} call`, ordered) : null;
+  return [head, dialogList(ordered, DIALOG_LIST_SHOWN, LABEL_SHOWN), ...report !== null ? [`Full list: ${report}`] : []];
+}
+function checkGitPrograms(projectRoot, executor, auditConfig, targets) {
+  const read = readGitPrograms(projectRoot, executor, targets);
+  if (!read.ok) return read;
+  const baseline = readProgramsBaseline(projectRoot, auditConfig);
+  return { ok: true, read, baseline, fresh: newProgramEntries(read, baseline) };
+}
+function programsStillSame(check, projectRoot, executor, targets) {
+  const now = readGitPrograms(projectRoot, executor, targets);
+  if (!now.ok) return { ok: false, kind: "programs_unreadable", reason: now.reason };
+  return sameProgramList(check.read, now) ? { ok: true } : { ok: false, kind: "programs_moved", reason: PROGRAMS_MOVED_REASON };
+}
+
+// src/lib/push-probe.ts
+init_esm_shims();
+var PUSH_PROBE_TIMEOUT_MS = 2e4;
+var LINE = /^([ +\-*!=])\t([^\t]*)\t(.*)$/;
+var RANGE = /^([0-9a-f]{4,64})\.{2,3}([0-9a-f]{4,64})/i;
+function parsePushPorcelain(stdout) {
+  const refs = [];
+  let url = null;
+  for (const raw of stdout.replace(/\r\n?/g, "\n").split("\n")) {
+    if (raw.startsWith("To ")) {
+      url = raw.slice(3);
+      continue;
+    }
+    if (url === null) continue;
+    const m = LINE.exec(raw);
+    if (!m) continue;
+    const colon = m[2].lastIndexOf(":");
+    if (colon < 0) continue;
+    const range = RANGE.exec(m[3].trim());
+    refs.push({
+      url,
+      flag: m[1],
+      to: m[2].slice(colon + 1),
+      old: range ? range[1] : null,
+      next: range ? range[2] : null
+    });
+  }
+  return refs.length > 0 ? { status: "parsed", refs } : { status: "unavailable" };
+}
+function probeEnv(base) {
+  const env = { ...base, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" };
+  delete env.GIT_ASKPASS;
+  delete env.SSH_ASKPASS;
+  return env;
+}
+var PROBE_GIT_OPTIONS = ["-c", "core.askPass=", "-c", "credential.helper=", "-c", "credential.interactive=never"];
+var defaultPushProbe = (projectRoot, remote, refspec) => {
+  const r = spawnGitSync([...PROBE_GIT_OPTIONS, "push", "--dry-run", "--porcelain", "--no-verify", "--recurse-submodules=no", "--", remote, refspec], {
+    cwd: projectRoot,
+    env: probeEnv(process.env),
+    encoding: "utf8",
+    timeout: PUSH_PROBE_TIMEOUT_MS,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 4 * 1024 * 1024
+  });
+  if (r.error || typeof r.stdout !== "string") return { status: "unavailable" };
+  if (r.status !== 0 && r.status !== 1) return { status: "unavailable" };
+  return parsePushPorcelain(r.stdout);
+};
+
+// src/lib/universe-sync.ts
+var UNIVERSE_SYNC_EVENT = "universe.sync";
+var UNIVERSE_SYNC_TIMEOUT_MS = 2e4;
+var SAID = 200;
+var REMOTE_NAME2 = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+var FETCH_CORE_KEYS = /* @__PURE__ */ new Set(["sshcommand", "gitproxy", "alternaterefscommand"]);
+var QUIET_GIT_OPTIONS = [
+  "-c",
+  `core.hooksPath=${process.execPath}`,
+  "-c",
+  "gc.auto=0",
+  "-c",
+  "maintenance.auto=false",
+  "-c",
+  "submodule.recurse=false"
+];
+var REF_LOCKED = /cannot lock ref|unable to update local ref|some local refs could not be updated|\.lock'/i;
+var NO_REMOTE_HEAD = /couldn't find remote ref HEAD/i;
+var DENIED = /authentication failed|permission denied|access denied|could not read (username|password)|repository not found|not authorized|requested url returned error: 40[13]/i;
+var OFFLINE = /could not resolve|couldn't connect|failed to connect|connection (timed out|refused|reset)|network is unreachable|no route to host|operation timed out|temporary failure in name resolution/i;
+function quietGitEnv(hookNames, base = process.env) {
+  const env = { ...probeEnv(base), LC_ALL: "C" };
+  const given = Number.parseInt(base.GIT_CONFIG_COUNT ?? "0", 10);
+  const start2 = Number.isInteger(given) && given > 0 ? given : 0;
+  hookNames.forEach((name2, i2) => {
+    env[`GIT_CONFIG_KEY_${start2 + i2}`] = `hook.${name2}.enabled`;
+    env[`GIT_CONFIG_VALUE_${start2 + i2}`] = "false";
+  });
+  if (hookNames.length > 0) env.GIT_CONFIG_COUNT = String(start2 + hookNames.length);
+  return env;
+}
+function runQuietGit(cwd2, args2, hookNames, timeoutMs) {
+  const options = {
+    cwd: cwd2,
+    env: quietGitEnv(hookNames),
+    encoding: "utf8",
+    timeout: timeoutMs,
+    windowsHide: true,
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 4 * 1024 * 1024
+  };
+  const r = spawnGitSync([...QUIET_GIT_OPTIONS, ...args2], options);
+  const timedOut = r.error?.code === "ETIMEDOUT";
+  return {
+    ok: r.error === void 0 && r.status === 0,
+    timedOut,
+    stdout: typeof r.stdout === "string" ? r.stdout : "",
+    stderr: typeof r.stderr === "string" && r.stderr.length > 0 ? r.stderr : r.error?.message ?? ""
+  };
+}
+var defaultUniverseFetcher = (top, args2, hookNames) => runQuietGit(top, args2, hookNames, UNIVERSE_SYNC_TIMEOUT_MS);
+function said(stderr, about = /^(fatal|error):/i) {
+  const all = lines2(stderr);
+  return specLabel(maskCredentials(all.find((l) => about.test(l)) ?? all[0] ?? "no answer"), SAID);
+}
+function asStrings(value) {
+  return Array.isArray(value) ? value.filter((x) => typeof x === "string") : [];
+}
+function readSyncRecords(projectRoot, auditConfig) {
+  const roots = newestUniverseEntry(projectRoot, (event) => event === UNIVERSE_SYNC_EVENT, auditConfig)?.roots;
+  const records = /* @__PURE__ */ new Map();
+  if (!roots || typeof roots !== "object" || Array.isArray(roots)) return records;
+  for (const [key, value] of Object.entries(roots)) {
+    if (typeof value?.path !== "string") continue;
+    const text2 = (v) => typeof v === "string" ? v : null;
+    records.set(key, {
+      path: value.path,
+      address: text2(value.address),
+      approved: asStrings(value.approved),
+      projects: asStrings(value.projects),
+      last_good: text2(value.last_good),
+      last_result: text2(value.last_result) ?? "unknown"
+    });
+  }
+  return records;
+}
+function saveSync(context, changes) {
+  const records = readSyncRecords(context.projectRoot, context.config?.audit);
+  let changed = false;
+  for (const [key, change] of changes) {
+    const next = change(records.get(key));
+    if (next === null) continue;
+    records.set(key, next);
+    changed = true;
+  }
+  if (!changed) return { records, error: null };
+  const written = (context.auditWriter ?? appendAuditEntry)(context.projectRoot, { event: UNIVERSE_SYNC_EVENT, roots: Object.fromEntries(records) }, context.config?.audit);
+  return { records, error: written.ok ? null : auditFields(written).audit_error ?? written.reason };
+}
+function projectFolders(projectRoot) {
+  const start2 = canonicalPath(projectRoot);
+  const folders = [];
+  for (let dir = start2; ; dir = dirname(dir)) {
+    folders.push(dir);
+    if (existsSync(join(dir, ".git"))) return folders;
+    if (dirname(dir) === dir) return [start2];
+  }
+}
+function withProjects(record2, namedBy) {
+  const named = namedBy.map(rootKey);
+  return [...(record2?.projects ?? []).filter((p) => existsSync(p) && !named.includes(rootKey(p))), ...namedBy];
+}
+function withoutProject(record2, projectRoot) {
+  const mine = projectFolders(projectRoot).map(rootKey);
+  return record2.projects.filter((p) => !mine.includes(rootKey(p)));
+}
+function hasGitFolder(path2) {
+  for (let dir = resolve(path2); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+function lines2(text2) {
+  return text2.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+}
+function isInside2(parent, child) {
+  const rel = relative(rootKey(parent), rootKey(child)).replace(/\\/g, "/");
+  return rel === "" || rel !== ".." && !rel.startsWith("../") && !/^([A-Za-z]:|\/)/.test(rel);
+}
+function repositoryKey(executor, top) {
+  const r = executor(top, ["rev-parse", "--git-common-dir"]);
+  return r.ok ? rootKey(resolve(top, r.stdout.trim())) : null;
+}
+function viewUniverse(projectRoot, path2, executor) {
+  const view = { path: path2, key: rootKey(path2), top: path2, namedBy: [], required: true, nested: false, absent: false, branch: null, remote: null, blocked: null };
+  const top = executor(path2, ["rev-parse", "--show-toplevel"]);
+  if (!top.ok) {
+    if (hasGitFolder(path2)) view.blocked = { failure: "unreadable", reason: `git could not read it (${said(top.stderr || top.error || "")})` };
+    return view;
+  }
+  view.top = top.stdout.trim();
+  const projectTop = executor(projectRoot, ["rev-parse", "--show-toplevel"]);
+  const own2 = projectTop.ok ? repositoryKey(executor, projectTop.stdout.trim()) : null;
+  if (own2 !== null && own2 === repositoryKey(executor, view.top)) return view;
+  view.nested = isInside2(projectTop.ok ? projectTop.stdout.trim() : projectRoot, view.top) || own2 !== null && own2 === repositoryKey(executor, dirname(view.top));
+  const listed2 = executor(path2, ["remote"]);
+  if (!listed2.ok) {
+    view.blocked = { failure: "unreadable", reason: `git could not list its remotes (${said(listed2.stderr || listed2.error || "")})` };
+    return view;
+  }
+  const names = lines2(listed2.stdout);
+  if (names.length === 0) return view;
+  const head = executor(path2, ["symbolic-ref", "-q", "HEAD"]).stdout.trim();
+  view.branch = head.startsWith("refs/heads/") ? head.slice("refs/heads/".length) : null;
+  const tracked = view.branch === null ? "" : executor(path2, ["config", "--get", `branch.${view.branch}.remote`]).stdout.trim();
+  const name2 = [tracked, "origin", ...names.length === 1 ? names : []].find((n) => names.includes(n));
+  if (name2 !== void 0 && !REMOTE_NAME2.test(name2)) {
+    view.blocked = { failure: "remote_unclear", reason: `the name of its remote, ${specLabel(`"${name2}"`)}, has characters RSCT does not hand to git; the developer renames it (git remote rename)` };
+    return view;
+  }
+  if (name2 === void 0) {
+    view.blocked = { failure: "remote_unclear", reason: "it has several remotes, none named origin, and its current branch tracks none of them; the developer sets the upstream of that branch" };
+    return view;
+  }
+  const url = readFetchUrl(path2, name2, executor);
+  if (url === null) view.blocked = { failure: "unreadable", reason: `git could not say where its remote "${name2}" points` };
+  else view.remote = { name: name2, url };
+  return view;
+}
+function movedOn(record2, views, projectRoot) {
+  const mine = projectFolders(projectRoot).map(rootKey);
+  const from = (record2?.projects ?? []).map(rootKey).filter((p) => mine.includes(p));
+  return views.some((v) => v.remote !== null && v.namedBy.length > 0 && (from.length === 0 || v.namedBy.some((dir) => from.includes(rootKey(dir)))));
+}
+function viewUniverses(context, records) {
+  const executor = context.executor ?? defaultGitExecutor;
+  const found = contractUniverses({
+    projectRoot: context.projectRoot,
+    config: context.config,
+    executor,
+    ...context.home !== void 0 && { home: context.home }
+  });
+  const views = found.roots.map((path2) => {
+    const view = viewUniverse(context.projectRoot, path2, executor);
+    return { ...view, namedBy: found.namedBy.get(view.key) ?? [] };
+  });
+  const gone = (record2, now) => ({ failure: "remote_missing", reason: `it was approved for sync from ${record2.address}, and ${now}` });
+  for (const view of views) {
+    const record2 = records.get(view.key);
+    if (view.remote === null && view.blocked === null && record2 !== void 0 && record2.address !== null) view.blocked = gone(record2, "it has no remote now");
+  }
+  for (const view of views) view.required = view.namedBy.length > 0 || !movedOn(records.get(view.key), views, context.projectRoot);
+  const absent = [];
+  for (const [key, record2] of records) {
+    if (record2.address === null || withoutProject(record2, context.projectRoot).length === record2.projects.length) continue;
+    if (views.some((v) => v.key === key)) continue;
+    const there = isUniverseDir(record2.path);
+    const now = there ? "no .rsct.json leads to it now" : "its folder is gone or has no .universe.json now";
+    absent.push({ path: record2.path, key, top: record2.path, namedBy: [], required: !there || !movedOn(record2, views, context.projectRoot), nested: false, absent: true, branch: null, remote: null, blocked: gone(record2, now) });
+  }
+  return { multiRepo: found.multiRepo, views: [...views, ...absent], declared: found.remotes };
+}
+function listPrograms(view, executor, use) {
+  if (view.remote === null) return { ok: true, entries: [], hookNames: [] };
+  const local = localPathRemote(view.remote.url, view.top) !== null;
+  const read = configuredPrograms(view.top, executor, view.key, (section, name2) => {
+    if (section === "core") return FETCH_CORE_KEYS.has(name2);
+    if (section === "credential") return true;
+    if (section === "uploadpack") return local;
+    if (section === "remote") return name2 !== "receivepack";
+    return use === "update" && (section === "filter" || section === "gpg");
+  });
+  if (!read.ok) return read;
+  return { ok: true, entries: [addressEntry(view.remote.name, view.remote.url, view.key), ...read.entries], hookNames: read.hookNames };
+}
+function failureOf(outcome) {
+  if (outcome.timedOut) return { failure: "timeout", reason: `the fetch did not finish in ${UNIVERSE_SYNC_TIMEOUT_MS / 1e3} s` };
+  if (DENIED.test(outcome.stderr)) return { failure: "denied", reason: `its remote refused access (${said(outcome.stderr, DENIED)})` };
+  if (OFFLINE.test(outcome.stderr)) return { failure: "offline", reason: `its remote could not be reached (${said(outcome.stderr, OFFLINE)})` };
+  return { failure: "failed", reason: `the fetch failed (${said(outcome.stderr)})` };
+}
+function fetchUniverse(view, hookNames, executor, fetcher = defaultUniverseFetcher) {
+  const remote = view.remote;
+  const heads = `+refs/heads/*:refs/remotes/${remote.name}/*`;
+  let prune = false;
+  let withHead = true;
+  for (; ; ) {
+    const args2 = [
+      "-c",
+      "core.askPass=",
+      "-c",
+      "credential.interactive=never",
+      "fetch",
+      "--quiet",
+      "--refmap=",
+      "--no-tags",
+      "--no-recurse-submodules",
+      prune ? "--prune" : "--no-prune",
+      "--",
+      remote.name,
+      heads,
+      ...withHead ? [`+HEAD:${UNIVERSE_DEFAULT_REF}`] : []
+    ];
+    const outcome = fetcher(view.top, args2, hookNames);
+    if (outcome.ok) {
+      if (!withHead) return { failure: null, reason: "its remote has no default branch (its HEAD names a branch that is not there), so only the other branches were fetched" };
+      if (executor(view.top, ["rev-parse", "--verify", "-q", `${UNIVERSE_DEFAULT_REF}^{commit}`]).ok) return { failure: null, reason: null };
+      return { failure: "failed", reason: "the fetch left no copy of the default branch" };
+    }
+    if (!outcome.timedOut && withHead && NO_REMOTE_HEAD.test(outcome.stderr)) withHead = false;
+    else if (!outcome.timedOut && !prune && REF_LOCKED.test(outcome.stderr)) prune = true;
+    else return failureOf(outcome);
+  }
+}
+function syncUniverse(view, record2, context) {
+  const executor = context.executor ?? defaultGitExecutor;
+  const address = view.remote === null ? record2?.address ?? null : maskUrl(view.remote.url);
+  const base = { path: view.path, required: view.required, address, last_good: record2?.last_good ?? null };
+  const out2 = view.required ? " \u2014 if the project left it for good, the developer deletes its folder or removes its remote, and confirms that in rsct_universe_sync" : "";
+  const left = view.namedBy.length === 0 && !view.absent ? `; no .rsct.json leads to it now, and it is read for as long as its folder is there${out2}` : "";
+  const missed = (failure2, reason) => ({
+    report: { ...base, status: "not_synced", failure: failure2, reason: reason + left },
+    change: (now) => now === void 0 ? null : { ...now, ...view.remote !== null && { projects: withProjects(now, view.namedBy) }, last_result: failure2 }
+  });
+  if (view.blocked !== null) return missed(view.blocked.failure, view.blocked.reason);
+  if (view.remote === null) return { report: { ...base, status: "not_needed", failure: null, reason: null }, change: null };
+  const programs = listPrograms(view, executor, "fetch");
+  if (!programs.ok) return missed("unreadable", programs.reason);
+  const approved = new Set(record2?.approved ?? []);
+  if (record2 === void 0 || programs.entries.some((e) => !approved.has(e.identity))) {
+    return missed("programs_new", "its address, or a program git would run to fetch it, is new or changed since the developer last approved them in rsct_universe_sync");
+  }
+  const end = fetchUniverse(view, programs.hookNames, executor, context.fetcher);
+  if (end.failure !== null) return missed(end.failure, end.reason);
+  const at = (context.now ?? /* @__PURE__ */ new Date()).toISOString();
+  return {
+    report: { ...base, last_good: at, status: "synced", failure: null, reason: end.reason },
+    change: (now) => now === void 0 ? null : { ...now, projects: withProjects(now, view.namedBy), last_good: at, last_result: "synced" }
+  };
+}
+function pushedUniverse(projectRoot, config2, pushUrls, sent, executor) {
+  const located = executor(projectRoot, ["rev-parse", "--show-toplevel"]);
+  if (located.ok) {
+    const top = located.stdout.trim();
+    if (isUniverseDir(top) || ["HEAD", ...sent !== null ? [sent] : []].some((rev) => blobAt(executor, top, rev, ".universe.json").state === "present")) return top;
+  }
+  for (const path2 of contractUniverses({ projectRoot, config: config2, executor }).roots) {
+    const { remote } = viewUniverse(projectRoot, path2, executor);
+    if (remote !== null && pushUrls.some((u) => repoIdentity(u) === repoIdentity(remote.url.trim()))) return path2;
+  }
+  return null;
+}
+function syncReminder(projectRoot, config2, path2, executor = defaultGitExecutor) {
+  const key = rootKey(path2);
+  const record2 = readSyncRecords(projectRoot, config2?.audit).get(key);
+  const view = viewUniverse(projectRoot, path2, executor);
+  if (view.remote === null && view.blocked === null && (record2?.address ?? null) === null) return null;
+  return `Call rsct_universe_sync now: the universe at ${shortPath(path2)} has a remote, and what is on this machine is from ${record2?.last_good ? `the last good sync, ${record2.last_good}` : "before any sync by this project"}.`;
+}
+function syncLine(report) {
+  const where = report.last_good === null ? "it was never synced from this project" : `last good sync ${report.last_good}`;
+  return `\u26A0 Universe ${shortPath(report.path)} was NOT synced: ${report.reason}; ${where}. The contract gate reads only what is already on this machine.${report.required ? "" : " Push and merge do not wait for it."}`;
+}
+function syncNote(report) {
+  return report.status === "synced" && report.reason !== null ? `\u26A0 Universe ${shortPath(report.path)}: ${report.reason}.` : null;
+}
+var WAY_OUT = {
+  programs_new: "Call rsct_universe_sync with dev_approval: it shows the developer what is new or changed and asks for approval.",
+  remote_missing: "Call rsct_universe_sync with dev_approval: it asks the developer to confirm that.",
+  remote_unclear: "The developer fixes that in the universe folder.",
+  unreadable: "The developer runs git fetch in the universe folder to see what is wrong.",
+  offline: "Try again when its remote answers.",
+  timeout: "Try again when its remote answers.",
+  denied: "RSCT answers no password prompt: git needs a credential helper (for GitHub, gh auth setup-git) or a key in the ssh agent.",
+  failed: "The developer runs git fetch in the universe folder to see what is wrong."
+};
+function syncWayOut(reports) {
+  return [...new Set(reports.flatMap((r) => r.failure === null ? [] : [WAY_OUT[r.failure]]))].join(" ");
+}
+function syncForGate(context, doing) {
+  const records = readSyncRecords(context.projectRoot, context.config?.audit);
+  const { multiRepo, views } = viewUniverses(context, records);
+  if (!multiRepo) return { reports: [], lines: [], refusal: null };
+  const reports = [];
+  const changes = /* @__PURE__ */ new Map();
+  for (const view of views) {
+    const { report, change } = syncUniverse(view, records.get(view.key), context);
+    reports.push(report);
+    if (change !== null) changes.set(view.key, change);
+  }
+  saveSync(context, changes);
+  const missed = reports.filter((r) => r.status === "not_synced" && r.required);
+  return {
+    reports,
+    lines: reports.flatMap((r) => r.status === "not_synced" ? [syncLine(r)] : syncNote(r) ?? []),
+    refusal: missed.length === 0 ? null : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${missed.map(syncLine).join(" ")} ${syncWayOut(missed)} Without that, the developer does this by hand in their own terminal.`
+  };
+}
+
 // src/tools/load-context.ts
 var loadContextInputSchema = external_exports.object({
   project_root: external_exports.string().optional(),
@@ -29708,6 +31541,10 @@ async function loadContextHandler(rawInput) {
   if (bootstrap) next_action_hints.push(...bootstrapHints2(bootstrap));
   if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap));
   if (universe.hint) next_action_hints.push(universe.hint);
+  if (resolution.rsct_installed && universe.block.available && universe.block.local_path !== null) {
+    const reminder = syncReminder(resolution.root, resolution.config, universe.block.local_path);
+    if (reminder !== null) next_action_hints.push(reminder);
+  }
   if (topology.hint) next_action_hints.push(topology.hint);
   if (resolution.rsct_installed && active_plan?.branch && git2.branch !== active_plan.branch) {
     const disposition = readPlanDisposition(
@@ -30285,7 +32122,7 @@ function extractAntiDecisions(body2) {
   return scanAntiDecisions(body2).entries;
 }
 function scanAntiDecisions(body2) {
-  const lines2 = body2.split("\n");
+  const lines3 = body2.split("\n");
   const out2 = [];
   const kept = [];
   let current = null;
@@ -30295,7 +32132,7 @@ function scanAntiDecisions(body2) {
     else out2.push(buildEntry2(current.id, current.title, current.bodyLines.join("\n")));
     current = null;
   };
-  for (const line2 of lines2) {
+  for (const line2 of lines3) {
     const adMatch = line2.match(AD_HEADING);
     if (adMatch?.[1] && adMatch[2]) {
       flush();
@@ -30343,276 +32180,6 @@ function extractRelated(section) {
 function extractCaptured(section) {
   const match = section.match(/^\s*-\s*\*\*Captured:?\*\*:?\s*(\d{4}-\d{2}-\d{2})/im);
   return match?.[1];
-}
-
-// src/lib/gate-exceptions.ts
-init_esm_shims();
-
-// src/lib/secrets.ts
-init_esm_shims();
-var MASK_PLACEHOLDER = "***MASKED***";
-var LINE_KEYS = /* @__PURE__ */ new WeakMap();
-function findingLineKey(finding) {
-  return LINE_KEYS.get(finding);
-}
-var SECRET_KEY_PATTERN = /\b(jwt[._-]?secret|api[._-]?key|secret|token|password|bearer|credential)\b/i;
-var SECRET_VALUE_PATTERNS = [
-  /^sk-[a-zA-Z0-9]{20,}$/,
-  /^AKIA[0-9A-Z]{16}$/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
-];
-function maskIfSecret(key, value) {
-  if (value.length === 0) return { masked: false, value };
-  if (SECRET_KEY_PATTERN.test(key)) {
-    return { masked: true, value: MASK_PLACEHOLDER, reason: "key-name" };
-  }
-  for (const pattern of SECRET_VALUE_PATTERNS) {
-    if (pattern.test(value)) {
-      return { masked: true, value: MASK_PLACEHOLDER, reason: "value-shape" };
-    }
-  }
-  return { masked: false, value };
-}
-var LINE_VALUE_PATTERNS = [
-  /\bsk-[a-zA-Z0-9]{20,}\b/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
-];
-function compileExtraPatterns(patternStrings) {
-  const compiled = [];
-  const invalid = [];
-  patternStrings.forEach((str2, index) => {
-    try {
-      compiled.push({ id: `extra-${index}`, pattern: new RegExp(str2) });
-    } catch (err2) {
-      invalid.push({
-        index,
-        pattern: str2,
-        error: err2 instanceof Error ? err2.message : String(err2)
-      });
-    }
-  });
-  return { compiled, invalid };
-}
-var FILE_HEADER_REGEX = /^\+\+\+\s+(.+?)\s*$/;
-var HUNK_HEADER_REGEX = /^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
-var COMBINED_HUNK_HEADER_REGEX = /^(@{3,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? \1/;
-var COMMIT_ID_LINE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
-var KEY_VALUE_REGEX = /["']?(?=[a-zA-Z])(?<![a-zA-Z][a-zA-Z0-9_.-]*?)([a-zA-Z](?=([a-zA-Z0-9_.-]+))\2)["']?\s*[:=]\s*["']?([^\s"',;}]+)["']?/g;
-var EXCERPT_MAX_LENGTH = 160;
-var C_ESCAPES = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", '"': '"', "\\": "\\" };
-function unquoteGitPath(path2) {
-  if (path2.length < 2 || !path2.startsWith('"') || !path2.endsWith('"')) return path2;
-  const chars = Array.from(path2.slice(1, -1));
-  const bytes = [];
-  for (let i2 = 0; i2 < chars.length; i2++) {
-    const ch = chars[i2];
-    if (ch !== "\\" || i2 === chars.length - 1) {
-      bytes.push(...Buffer.from(ch, "utf8"));
-      continue;
-    }
-    const octal = chars.slice(i2 + 1, i2 + 4).join("");
-    if (/^[0-7]{3}$/.test(octal)) {
-      bytes.push(parseInt(octal, 8));
-      i2 += 3;
-      continue;
-    }
-    const next = chars[i2 + 1];
-    bytes.push(...Buffer.from(C_ESCAPES[next] ?? `\\${next}`, "utf8"));
-    i2 += 1;
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-function headerPath(raw) {
-  const m = FILE_HEADER_REGEX.exec(raw);
-  if (!m?.[1] || m[1] === "/dev/null") return null;
-  const path2 = unquoteGitPath(m[1]);
-  return path2.startsWith("b/") ? path2.slice(2) : path2;
-}
-function normalizeDiffLine(raw) {
-  const withoutNul = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
-  return withoutNul.endsWith("\r") ? withoutNul.slice(0, -1) : withoutNul;
-}
-function maskExcerpt(line2, matched) {
-  const masked = matched.length > 0 ? line2.split(matched).join(MASK_PLACEHOLDER) : line2;
-  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
-}
-function scanDiffForSecrets(diff, extraPatterns = []) {
-  const scanner = createDiffScanner(extraPatterns);
-  for (const raw of diff.split("\n")) scanner.line(raw);
-  return scanner.findings;
-}
-function createDiffScanner(extraPatterns = []) {
-  const findings = [];
-  let currentFile = null;
-  let currentCommit = null;
-  let inHunk = false;
-  let parents = 1;
-  let oldLeft = [0];
-  let newLeft = 0;
-  let newLineNumber = 0;
-  const found = (finding, content) => {
-    const recorded = currentCommit === null ? finding : { ...finding, commit: currentCommit };
-    LINE_KEYS.set(recorded, createHash("sha256").update(content).digest("hex"));
-    findings.push(recorded);
-  };
-  const scanAddedLine = (file, lineNumber, content) => {
-    let valueShapeHit = false;
-    for (const pattern of LINE_VALUE_PATTERNS) {
-      const m = pattern.exec(content);
-      if (m) {
-        found({ file, line_number: lineNumber, reason: "value-shape", excerpt: maskExcerpt(content, m[0]) }, content);
-        valueShapeHit = true;
-        break;
-      }
-    }
-    if (!valueShapeHit) {
-      KEY_VALUE_REGEX.lastIndex = 0;
-      let kv;
-      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
-        const key = kv[1];
-        const value = kv[3];
-        if (key && value && SECRET_KEY_PATTERN.test(key)) {
-          found({ file, line_number: lineNumber, reason: "key-name", excerpt: maskExcerpt(content, value) }, content);
-          break;
-        }
-      }
-    }
-    for (const { id, pattern } of extraPatterns) {
-      pattern.lastIndex = 0;
-      const m = pattern.exec(content);
-      if (m && m[0].length > 0) {
-        found({
-          file,
-          line_number: lineNumber,
-          reason: "extra-pattern",
-          pattern_id: id,
-          excerpt: maskExcerpt(content, m[0])
-        }, content);
-        break;
-      }
-    }
-  };
-  const hunkLine = (input) => {
-    const raw = input === "" ? " ".repeat(parents) : input;
-    const prefix = raw.slice(0, parents);
-    if (prefix.length !== parents || !/^[ +-]+$/.test(prefix)) return false;
-    const removed = prefix.includes("-");
-    if (!removed) {
-      if (currentFile && !prefix.includes(" ")) scanAddedLine(currentFile, newLineNumber, raw.slice(parents));
-      newLineNumber++;
-      newLeft--;
-    }
-    for (let i2 = 0; i2 < parents; i2++) {
-      if (prefix[i2] === (removed ? "-" : " ")) oldLeft[i2] = (oldLeft[i2] ?? 0) - 1;
-    }
-    return true;
-  };
-  const openHunk = (counts, start2, newCount) => {
-    parents = counts.length;
-    oldLeft = counts;
-    newLineNumber = start2;
-    newLeft = newCount;
-    inHunk = newLeft > 0 || oldLeft.some((n) => n > 0);
-  };
-  const line2 = (input) => {
-    const raw = normalizeDiffLine(input);
-    if (inHunk) {
-      if (!hunkLine(raw) && !raw.startsWith("\\")) inHunk = false;
-      if (inHunk) {
-        if (newLeft <= 0 && oldLeft.every((n) => n <= 0)) inHunk = false;
-        return;
-      }
-    }
-    if (COMMIT_ID_LINE.test(raw)) {
-      currentCommit = raw;
-      currentFile = null;
-      return;
-    }
-    if (raw.startsWith("diff ")) {
-      currentFile = null;
-      return;
-    }
-    const hunk = HUNK_HEADER_REGEX.exec(raw);
-    if (hunk?.[2]) {
-      openHunk([hunk[1] === void 0 ? 1 : parseInt(hunk[1], 10)], parseInt(hunk[2], 10), hunk[3] === void 0 ? 1 : parseInt(hunk[3], 10));
-      return;
-    }
-    const combined = COMBINED_HUNK_HEADER_REGEX.exec(raw);
-    if (combined?.[3]) {
-      const ranges = combined[2].trim().split(" ").map((r) => r.includes(",") ? parseInt(r.slice(r.indexOf(",") + 1), 10) : 1);
-      if (ranges.length === combined[1].length - 1) {
-        openHunk(ranges, parseInt(combined[3], 10), combined[4] === void 0 ? 1 : parseInt(combined[4], 10));
-        return;
-      }
-    }
-    if (raw.startsWith("+++")) currentFile = headerPath(raw);
-  };
-  return { line: line2, findings };
-}
-
-// src/lib/gate-exceptions.ts
-var DIALOG_LIST_SHOWN = 10;
-function writeListReport(projectRoot, tool, kind, title, entries) {
-  const content = [`# ${title}`, "", ...entries.map((e) => `- ${e}`), ""].join("\n");
-  const rel = join(".rsct", "reports", `${tool}-${kind}-${createHash("sha256").update(content).digest("hex").slice(0, 16)}.md`);
-  try {
-    mkdirSync(join(projectRoot, ".rsct", "reports"), { recursive: true });
-    writeFileSync(join(projectRoot, rel), content, "utf8");
-    return rel.replace(/\\/g, "/");
-  } catch {
-    return null;
-  }
-}
-function quoted(text2) {
-  return `"${specLabel(text2)}"`;
-}
-function inlineList(items, limit) {
-  const shown3 = items.slice(0, limit).map(quoted).join(", ");
-  return items.length > limit ? `${shown3} \u2026 and ${items.length - limit} more` : shown3;
-}
-function shownLimit(report) {
-  return report === null ? DIALOG_UNCUT : DIALOG_LIST_SHOWN;
-}
-function findingRule(finding) {
-  return finding.reason === "extra-pattern" ? `extra pattern ${finding.pattern_id ?? "?"}` : finding.reason;
-}
-function findingLabel(finding) {
-  const commit = finding.commit !== void 0 ? ` (commit ${finding.commit.slice(0, 12)})` : "";
-  return `"${finding.file}":${finding.line_number ?? "?"} \u2014 ${findingRule(finding)}${commit}`;
-}
-function findingIdentity(finding) {
-  return JSON.stringify([finding.file, findingRule(finding), findingLineKey(finding) ?? finding.excerpt]);
-}
-function protectedBranchLine(branchLabel, doing) {
-  return `\u26A0 '${specLabel(branchLabel, DIALOG_PATH_LIMIT)}' is a protected branch: ${doing} needs your exception.`;
-}
-function secretFindingLines(projectRoot, tool, findings) {
-  if (findings.length === 0) return [];
-  const lines2 = [`\u26A0 The secrets scan found ${findings.length} line(s) that look like a credential (file:line \u2014 rule; values are never shown):`];
-  const report = findings.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "secrets", `Secret scan findings for one ${tool} approval`, findings.map((f) => `${findingLabel(f)} \u2014 ${f.excerpt}`)) : null;
-  lines2.push(dialogList(findings.map(findingLabel), shownLimit(report)));
-  if (report !== null) lines2.push(`Full list: ${report}`);
-  return lines2;
-}
-function findingActionLines(projectRoot, tool, actions, titleOf) {
-  if (actions.length === 0) return { facts: [], agent: [] };
-  const full = (a, i2) => {
-    const title = titleOf(a.finding_id);
-    return `#${i2 + 1} ${a.finding_id} [${a.action}]${title ? ` ${title}` : ""}${a.note ? ` \u2014 note: ${a.note}` : ""}`;
-  };
-  const report = actions.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "findings", `Findings and the agent's actions for one ${tool} approval`, actions.map(full)) : null;
-  const shown3 = report === null ? actions : actions.slice(0, DIALOG_LIST_SHOWN);
-  const facts = [`Findings and the action the agent proposes for each (${actions.length}):`, ...shown3.map((a, i2) => `#${i2 + 1} [${a.action}]`)];
-  if (shown3.length < actions.length) facts.push(`\u2026 and ${actions.length - shown3.length} more \u2014 full list: ${report}`);
-  const agent = shown3.map((a, i2) => {
-    const title = titleOf(a.finding_id);
-    return `#${i2 + 1} ${specLabel(a.finding_id, 60)}${title ? ` \u2014 ${specLabel(title, 80)}` : ""}${a.note ? ` \u2014 note: ${specLabel(a.note, 80)}` : ""}`;
-  });
-  return { facts, agent: ["What the agent wrote for each finding:", ...agent] };
-}
-function agentReasonLine(what, override) {
-  return override === void 0 ? [] : [`Agent's reason for ${what}: ${quoted(override.reason)}`];
 }
 
 // src/lib/reverse-dep-walk.ts
@@ -31142,7 +32709,7 @@ function listSeeds(seeds) {
 }
 function coverageHints(result) {
   if (result.coverage === "not-run") return [];
-  const lines2 = [];
+  const lines3 = [];
   const uncovered = result.uncovered_seeds;
   if (uncovered.length > 0) {
     const reached = new Set(result.by_seed.filter((s) => s.count > 0).map((s) => s.seed));
@@ -31151,16 +32718,16 @@ function coverageHints(result) {
     const whole = result.coverage === "uncovered" && result.stats.files_scanned > 0 && found.length === 0 ? " No declared path is analyzable here, so the breakage category had no import graph to work from." : "";
     const foundText = found.length > 0 ? ` Importers of ${listSeeds(found)} were still found among the files it reads and are listed: a lower bound, since importers in other file types are not read.` : "";
     const blindText = blind.length === 0 ? "" : found.length === 0 ? " For those paths the importer set is UNAVAILABLE, not empty." : ` For ${listSeeds(blind)} the importer set is UNAVAILABLE, not empty.`;
-    lines2.push(
+    lines3.push(
       `${COVERAGE_HINT_PREFIX} ${uncovered.length} of ${result.declared.length} declared path(s) are not files this walk can key on \u2014 it resolves imports to individual ${DEFAULT_LANG_SUFFIXES} files inside the project root: ${listSeeds(uncovered)}.${foundText}${blindText}${whole}`
     );
   }
   if (result.stats.files_scanned === 0) {
-    lines2.push(
+    lines3.push(
       `${COVERAGE_HINT_PREFIX} 0 files matched the walk's file-type list (${DEFAULT_LANG_SUFFIXES}) under the project root after the default exclusions (node_modules, dist, build, coverage). No import graph was built, so an empty importer set here means UNKNOWN, not clean. Candidate causes: the project is written in another language; its sources sit under an excluded directory; project_root points somewhere unexpected.`
     );
   }
-  return lines2;
+  return lines3;
 }
 
 // src/lib/decision-scope.ts
@@ -31301,26 +32868,26 @@ function decisionsCovering(entries, paths) {
   return hits2;
 }
 function unmatchedGlobs(corpus, files) {
-  const lines2 = [];
+  const lines3 = [];
   for (const entry of corpus.entries) {
     for (const glob of entry.globs) {
       const matcher = globToRegex(glob);
       if (files.some((file) => matcher.test(file))) continue;
       const folder2 = glob.replace(/\/+$/, "");
       const names = !/[*?]/.test(glob) && files.some((file) => file.startsWith(`${folder2}/`));
-      lines2.push(`${entry.label}: ${specLabel(glob, 120)} matches no file${names ? ` (it names a folder: ${specLabel(folder2, 120)}/** covers the files in it)` : ""}`);
+      lines3.push(`${entry.label}: ${specLabel(glob, 120)} matches no file${names ? ` (it names a folder: ${specLabel(folder2, 120)}/** covers the files in it)` : ""}`);
     }
   }
-  return lines2;
+  return lines3;
 }
 function appliesToHints(corpus, files) {
   const hints = [];
-  const lines2 = [...files === null ? [] : unmatchedGlobs(corpus, files), ...corpus.line_issues];
-  if (lines2.length > 0) {
-    const shown3 = lines2.slice(0, ISSUES_SHOWN).join("; ");
-    const more = lines2.length > ISSUES_SHOWN ? ` \u2026 and ${lines2.length - ISSUES_SHOWN} more` : "";
+  const lines3 = [...files === null ? [] : unmatchedGlobs(corpus, files), ...corpus.line_issues];
+  if (lines3.length > 0) {
+    const shown3 = lines3.slice(0, ISSUES_SHOWN).join("; ");
+    const more = lines3.length > ISSUES_SHOWN ? ` \u2026 and ${lines3.length - ISSUES_SHOWN} more` : "";
     hints.push(
-      `"Applies to" problems (${lines2.length}): ${shown3}${more}. A refused glob, or one that matches no file, is not used; an entry left with no usable glob is listed for no change by path, and still applies everywhere, like a decision without the line.`
+      `"Applies to" problems (${lines3.length}): ${shown3}${more}. A refused glob, or one that matches no file, is not used; an entry left with no usable glob is listed for no change by path, and still applies everywhere, like a decision without the line.`
     );
   }
   if (files === null && corpus.entries.length > 0) {
@@ -31343,11 +32910,11 @@ function hitLabels(hits2) {
   return hits2.length > DIALOG_LIST_SHOWN ? `${shown3} \u2026 and ${hits2.length - DIALOG_LIST_SHOWN} more` : shown3;
 }
 function hitDetailLines(hits2) {
-  const lines2 = hits2.slice(0, DETAIL_LINES_SHOWN).map((hit) => `- ${markedLabel(hit)} \u2014 ${specLabel(hit.entry.title, 120)}: ${specLabel(hit.path, 200)} matches ${specLabel(hit.glob, 120)}`);
+  const lines3 = hits2.slice(0, DETAIL_LINES_SHOWN).map((hit) => `- ${markedLabel(hit)} \u2014 ${specLabel(hit.entry.title, 120)}: ${specLabel(hit.path, 200)} matches ${specLabel(hit.glob, 120)}`);
   if (hits2.length > DETAIL_LINES_SHOWN) {
-    lines2.push(`... and ${hits2.length - DETAIL_LINES_SHOWN} more; every id: ${hits2.map(shortLabel).join(", ")}`);
+    lines3.push(`... and ${hits2.length - DETAIL_LINES_SHOWN} more; every id: ${hits2.map(shortLabel).join(", ")}`);
   }
-  return lines2.join("\n");
+  return lines3.join("\n");
 }
 function scopeContext(projectRoot) {
   const repo = openSweepRepo(projectRoot);
@@ -31794,7 +33361,7 @@ var HEADING_REGEX = /^###\s+(INFRA-\d+)\s+[—-]\s+(.+?)\s*$/;
 var FIELD_REGEX = /^\s*-\s+\*\*([^*]+?)\*\*\s*:?\s*(.*)$/;
 var CONTINUATION_REGEX = /^\s{2,}-\s+(.+)$/;
 function extractEntries(body2) {
-  const lines2 = body2.split("\n");
+  const lines3 = body2.split("\n");
   const out2 = [];
   let current = null;
   const flush = () => {
@@ -31806,7 +33373,7 @@ function extractEntries(body2) {
       raw_body: current.bodyLines.join("\n").trim()
     });
   };
-  for (const line2 of lines2) {
+  for (const line2 of lines3) {
     const heading = line2.match(HEADING_REGEX);
     if (heading?.[1] && heading[2]) {
       flush();
@@ -32231,474 +33798,646 @@ async function getUniverseHandler(rawInput) {
   };
 }
 
-// src/tools/get-topology.ts
+// src/tools/universe-sync.ts
 init_esm_shims();
 
-// src/lib/contracts.ts
+// src/lib/gate-dialog.ts
 init_esm_shims();
-var EMPTY_CONTRACT_GRAPH = {
-  available: false,
-  contracts: [],
-  note: null
+function gateDialogFooter(projectRoot, config2) {
+  const notice = config2 === void 0 ? "" : narrowedProtectionNotice(effectiveProtectedList(config2));
+  return `
+
+${repositoryDialogLine(projectRoot)}${notice ? `
+${specLabel(notice, DIALOG_UNCUT)}` : ""}`;
+}
+function anchorHints(projectRoot, auditConfig) {
+  const hints = [];
+  const anchor2 = anchorFor(projectRoot);
+  if (anchor2.detail !== null && anchor2.status !== "not-applicable") {
+    hints.push(`\u2139 ${anchor2.detail}`);
+  }
+  const decision = decideAuditPath(projectRoot, auditConfig);
+  if (decision.escaped !== null) {
+    hints.push(
+      `\u26A0 .rsct.json audit.path ("${decision.escaped.replace(/\\/g, "/")}") resolves OUTSIDE the project and was ignored \u2014 the audit log stays at ${decision.path.replace(/\\/g, "/")}. An audit log outside the repository can be swapped for a blank one without touching the project.`
+    );
+  }
+  if (decision.unusable !== null) {
+    hints.push(
+      `\u26A0 .rsct.json audit.path (${JSON.stringify(decision.unusable.path)}) ${UNUSABLE_AUDIT_PATH[decision.unusable.reason]} and was ignored \u2014 the audit log stays at ${decision.path.replace(/\\/g, "/")}.`
+    );
+  }
+  return hints;
+}
+var UNUSABLE_AUDIT_PATH = {
+  stream: "names a stream inside a file, which no file listing or editor shows,",
+  name: 'holds a character or a name RSCT does not accept for the audit log (a control character, or on Windows < > " | ? *, a reserved device name such as NUL, or a name ending in a dot or a space),',
+  not_a_file: "names a folder, or a path through a file, where no log can be written,"
 };
-var MAX_CONTRACTS_JSON_BYTES = 1e6;
-function readContracts(universeRoot) {
-  if (!universeRoot) return EMPTY_CONTRACT_GRAPH;
-  try {
-    const p = join(universeRoot, "contracts.json");
-    if (!existsSync(p)) return EMPTY_CONTRACT_GRAPH;
-    if (statSync(p).size > MAX_CONTRACTS_JSON_BYTES) {
-      return { available: false, contracts: [], note: `contracts.json exceeds ${MAX_CONTRACTS_JSON_BYTES} bytes` };
-    }
-    return parseContracts(readFileSync(p, "utf8"));
-  } catch (e) {
-    return {
-      available: false,
-      contracts: [],
-      note: `contracts.json unreadable/malformed: ${e instanceof Error ? e.message : String(e)}`
-    };
-  }
+
+// src/lib/os-dialog.ts
+init_esm_shims();
+var DIALOG_TEXT_LIMIT = 32e3;
+var DIALOG_MESSAGE_VARIABLE = "RSCT_DIALOG_MESSAGE";
+var DIALOG_TITLE_VARIABLE = "RSCT_DIALOG_TITLE";
+var MAC_OSASCRIPT = "/usr/bin/osascript";
+var LINUX_ZENITY = "/usr/bin/zenity";
+var VISIBLE_NUL = "\u2400";
+var WINDOWS_NO_DESKTOP = "NoDesktop";
+var WINDOWS_SCRIPT_PREFIX = `$PSModuleAutoLoadingPreference = 'None'; if (-not [Environment]::UserInteractive) { [Console]::Out.Write('${WINDOWS_NO_DESKTOP}'); exit 0 }; `;
+var WINDOWS_SCRIPT = WINDOWS_SCRIPT_PREFIX + `[void][Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $r = [System.Windows.Forms.MessageBox]::Show($env:${DIALOG_MESSAGE_VARIABLE}, $env:${DIALOG_TITLE_VARIABLE}, 'YesNo', 'Question'); [Console]::Out.Write([string]$r)`;
+var LINUX_ZENITY_EXIT_CODES = {
+  ZENITY_OK: "0",
+  ZENITY_CANCEL: "1",
+  ZENITY_ESC: "1",
+  ZENITY_ERROR: "255",
+  ZENITY_TIMEOUT: "5"
+};
+var LINUX_ZENITY_GTK_ENV = {
+  XDG_CONFIG_HOME: "/dev/null/rsct",
+  XDG_CONFIG_DIRS: "/etc/xdg",
+  GTK_MODULES: "",
+  GTK3_MODULES: "",
+  GTK_THEME: ""
+};
+var LINUX_ZENITY_GTK3_THEME = { GTK_THEME: "Adwaita" };
+function zenityMajorVersion(executor) {
+  const exec = executor(LINUX_ZENITY, ["--version"], { ...LINUX_ZENITY_GTK_ENV });
+  if (exec.exitCode !== 0) return null;
+  const major = /^(\d+)\./.exec(exec.stdout.trim())?.[1];
+  return major === void 0 ? null : Number(major);
 }
-function parseContracts(text2) {
-  if (Buffer.byteLength(text2, "utf8") > MAX_CONTRACTS_JSON_BYTES) {
-    return { available: false, contracts: [], note: `contracts.json exceeds ${MAX_CONTRACTS_JSON_BYTES} bytes` };
-  }
-  try {
-    const parsed = JSON.parse(text2);
-    const raw = Array.isArray(parsed.contracts) ? parsed.contracts : [];
-    const contracts = [];
-    let dropped = 0;
-    for (const c of raw) {
-      if (isValidContract(c)) contracts.push(normalizeContract(c));
-      else dropped++;
-    }
-    const emptySurface = contracts.filter((c) => c.surface.length === 0).length;
-    const notes = [];
-    if (dropped > 0) {
-      notes.push(`${dropped} malformed contract ${dropped === 1 ? "entry" : "entries"} skipped`);
-    }
-    if (emptySurface > 0) {
-      notes.push(`${emptySurface} contract(s) have an empty surface and can never gate`);
-    }
-    return { available: true, contracts, note: notes.length > 0 ? notes.join("; ") : null };
-  } catch (e) {
-    return {
-      available: false,
-      contracts: [],
-      note: `contracts.json unreadable/malformed: ${e instanceof Error ? e.message : String(e)}`
-    };
-  }
-}
-function isValidContract(c) {
-  if (!c || typeof c !== "object") return false;
-  const o = c;
-  return typeof o.id === "string" && o.id.length > 0 && typeof o.producer === "string" && o.producer.length > 0 && Array.isArray(o.surface) && o.surface.every((s) => typeof s === "string") && Array.isArray(o.consumers) && o.consumers.every((s) => typeof s === "string");
-}
-function normalizeContract(c) {
-  const out2 = {
-    id: c.id,
-    producer: c.producer,
-    surface: c.surface.filter((s) => s.length > 0),
-    consumers: c.consumers.filter((s) => s.length > 0)
+var MAC_SCRIPT_LINES = [
+  "ObjC.import('Foundation')",
+  "const env = $.NSProcessInfo.processInfo.environment",
+  `const message = ObjC.unwrap(env.objectForKey('${DIALOG_MESSAGE_VARIABLE}'))`,
+  `const title = ObjC.unwrap(env.objectForKey('${DIALOG_TITLE_VARIABLE}'))`,
+  "const app = Application.currentApplication()",
+  "app.includeStandardAdditions = true",
+  "app.displayDialog(message, { withTitle: title, buttons: ['No', 'Yes'], defaultButton: 'Yes' }).buttonReturned"
+];
+async function promptYesNo(options, internal = {}) {
+  const text2 = {
+    title: options.title.replaceAll("\0", VISIBLE_NUL),
+    message: options.message.replaceAll("\0", VISIBLE_NUL)
   };
-  if (typeof c.description === "string" && c.description.length > 0) out2.description = c.description;
-  return out2;
+  const length = text2.title.length + text2.message.length;
+  if (length > DIALOG_TEXT_LIMIT) {
+    return {
+      response: "no-channel",
+      channel: "none",
+      error: `the dialog text is ${length} characters long; the limit is ${DIALOG_TEXT_LIMIT}`,
+      input_fault: true
+    };
+  }
+  const platform = internal.platform ?? process.platform;
+  const executor = internal.executor ?? defaultExecutor;
+  switch (platform) {
+    case "win32":
+      return runWindowsDialog(text2, executor);
+    case "darwin":
+      return runMacDialog(text2, executor);
+    case "linux":
+      return runLinuxDialog(text2, executor);
+    default:
+      return {
+        response: "no-channel",
+        channel: "none",
+        error: `unsupported platform: ${platform}`
+      };
+  }
 }
-function contractsTouchingPaths(graph, app, paths) {
-  if (!app) return [];
-  return graph.contracts.filter(
-    (c) => c.producer === app && paths.some((p) => matchesAnyGlob(p, c.surface).matched)
+function defaultExecutor(cmd, args2, env) {
+  try {
+    const stdout = execFileSync(cmd, args2, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 1024 * 1024,
+      ...env !== void 0 && { env: { ...process.env, ...env } }
+    });
+    return { exitCode: 0, stdout, stderr: "" };
+  } catch (err2) {
+    return normalizeExecError(err2);
+  }
+}
+function normalizeExecError(err2) {
+  if (err2 && typeof err2 === "object") {
+    const e = err2;
+    const result = {
+      exitCode: typeof e.status === "number" ? e.status : -1,
+      stdout: bufferOrStringToString2(e.stdout),
+      stderr: bufferOrStringToString2(e.stderr)
+    };
+    const message = e.message ?? (e.code ? `exec failed: ${e.code}` : void 0);
+    if (message) result.error = message;
+    if (typeof e.code === "string") result.code = e.code;
+    return result;
+  }
+  return { exitCode: -1, stdout: "", stderr: "", error: String(err2) };
+}
+function bufferOrStringToString2(value) {
+  if (value === void 0 || value === null) return "";
+  if (typeof value === "string") return value;
+  return value.toString("utf8");
+}
+function dialogEnvironment(options) {
+  return {
+    [DIALOG_MESSAGE_VARIABLE]: options.message,
+    [DIALOG_TITLE_VARIABLE]: options.title
+  };
+}
+function windowsPowerShellPath(env = process.env) {
+  const systemRoot = env.SystemRoot;
+  const root = systemRoot !== void 0 && win32.isAbsolute(systemRoot) ? systemRoot : "C:\\Windows";
+  return win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+function programMissing(exec) {
+  return exec.code === "ENOENT";
+}
+function failed(channel, error2) {
+  return { response: "failed", channel, error: error2 };
+}
+function runWindowsDialog(options, executor) {
+  const exec = executor(
+    windowsPowerShellPath(),
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_SCRIPT],
+    dialogEnvironment(options)
   );
-}
-function contractsProducedBy(graph, app) {
-  if (!app) return [];
-  return graph.contracts.filter((c) => c.producer === app);
-}
-function contractsConsumedBy(graph, app) {
-  if (!app) return [];
-  return graph.contracts.filter((c) => c.consumers.includes(app));
-}
-function affectedConsumers(contracts) {
-  return [...new Set(contracts.flatMap((c) => c.consumers))].sort((a, b) => a.localeCompare(b));
-}
-function unregisteredNames(names, registered) {
-  const exact = new Set(registered);
-  const byLower = /* @__PURE__ */ new Map();
-  for (const r of registered) {
-    const k = r.toLowerCase();
-    if (!byLower.has(k)) byLower.set(k, r);
+  if (programMissing(exec)) {
+    return { response: "no-channel", channel: "none", error: exec.error ?? "powershell not found" };
   }
-  const issues = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const p of names) {
-    if (seen.has(p)) continue;
-    seen.add(p);
-    if (exact.has(p)) continue;
-    const suggestion = byLower.get(p.toLowerCase());
-    if (suggestion !== void 0) issues.push({ name: p, kind: "case_mismatch", suggestion });
-    else issues.push({ name: p, kind: "unregistered" });
+  if (exec.error !== void 0 || exec.exitCode !== 0) {
+    return failed("windows", exec.error ?? `powershell exit ${exec.exitCode}`);
   }
-  return issues;
+  const stdout = exec.stdout.trim();
+  if (stdout === WINDOWS_NO_DESKTOP) {
+    return { response: "no-channel", channel: "none", error: "this Windows session has no desktop to show a dialog on" };
+  }
+  if (stdout === "Yes") return { response: "yes", channel: "windows" };
+  if (stdout === "No") return { response: "no", channel: "windows" };
+  return failed("windows", `unexpected powershell output: ${stdout}`);
+}
+function runMacDialog(options, executor) {
+  const exec = executor(
+    MAC_OSASCRIPT,
+    ["-l", "JavaScript", ...MAC_SCRIPT_LINES.flatMap((line2) => ["-e", line2])],
+    dialogEnvironment(options)
+  );
+  if (programMissing(exec)) {
+    return { response: "no-channel", channel: "none", error: exec.error ?? "osascript not found" };
+  }
+  if (exec.exitCode !== 0) {
+    if (exec.exitCode > 0 && exec.stderr.includes("(-128)")) return { response: "no", channel: "macos" };
+    return failed("macos", `osascript exit ${exec.exitCode}: ${exec.stderr.trim()}`);
+  }
+  const stdout = exec.stdout.trim();
+  if (stdout === "Yes") return { response: "yes", channel: "macos" };
+  if (stdout === "No") return { response: "no", channel: "macos" };
+  return failed("macos", `unexpected osascript output: ${stdout}`);
+}
+function runLinuxDialog(options, executor) {
+  const exec = executor(
+    LINUX_ZENITY,
+    ["--question", `--title=${options.title}`, `--text=${options.message}`, "--no-wrap", "--no-markup"],
+    {
+      ...LINUX_ZENITY_GTK_ENV,
+      ...zenityMajorVersion(executor) === 3 && LINUX_ZENITY_GTK3_THEME,
+      ...LINUX_ZENITY_EXIT_CODES
+    }
+  );
+  if (programMissing(exec)) {
+    return { response: "no-channel", channel: "none", error: exec.error ?? "zenity not found" };
+  }
+  if (exec.exitCode === 0) return { response: "yes", channel: "linux-zenity" };
+  if (exec.exitCode === 1 && !/open display/i.test(exec.stderr)) return { response: "no", channel: "linux-zenity" };
+  return failed("linux-zenity", `zenity exit ${exec.exitCode}: ${exec.stderr.trim()}`);
 }
 
-// src/lib/contract-facts.ts
+// src/lib/request-gate.ts
 init_esm_shims();
-var UNIVERSE_BASELINE_EVENT = "universe.baseline";
-var FIRST_RECORD_LINE = "Universe contracts: first record of what the contract gate reads.";
-var PIECE = 120;
-var ID_SHOWN = 12;
-var IDS_SHOWN = 400;
-function shortPath(path2) {
-  return specLabel(path2.replace(/\\/g, "/"), PIECE);
-}
-function asObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-function str(value) {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-function configFacts(text2, where, dir, written) {
-  if (text2 === null) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(text2.replace(/^﻿/, ""));
-  } catch {
-    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null };
+async function gateRequest(opts) {
+  const validateOpts = {
+    projectRoot: opts.projectRoot,
+    toolName: opts.toolName
+  };
+  if (opts.approvalModes !== void 0) validateOpts.approvalModes = opts.approvalModes;
+  if (opts.now !== void 0) validateOpts.now = opts.now;
+  if (opts.auditConfig !== void 0) validateOpts.auditConfig = opts.auditConfig;
+  const validation = validateDevApproval(opts.approval, validateOpts);
+  if (validation.status === "rejected") {
+    return {
+      status: "rejected",
+      reason: validation.reason,
+      reject_kind: inferRejectKind(validation.reason),
+      fabrication_signals: validation.fabrication_signals
+    };
   }
-  const o = asObject(parsed);
+  const promptFn = opts.promptFn ?? promptYesNo;
+  const dialog = await promptFn(withFabricationWarning(opts, validation.fabrication_signals, validation.approval.action_scope));
+  if (dialog.input_fault === true) {
+    return {
+      status: "rejected",
+      reason: `the approval dialog could not show this request (${dialog.error ?? "its text was refused"}); shorten what the agent wrote (reasons, notes, message) and call again \u2014 the framework lines cannot be removed, and trust_allowed_for does not apply`,
+      reject_kind: "no_channel",
+      fabrication_signals: validation.fabrication_signals
+    };
+  }
+  if (validation.must_force_dialog || opts.forceDialog === true) {
+    if (dialog.response === "yes") {
+      return {
+        status: "approved",
+        approval: validation.approval,
+        channel: dialog.channel,
+        fabrication_signals: validation.fabrication_signals
+      };
+    }
+    const why = validation.must_force_dialog ? `the approval looked auto-generated (signals: ${validation.fabrication_signals.join(",")})` : opts.forceDialogReason ?? "this call bypasses a phase the tier requires";
+    if (dialog.response === "no") {
+      return {
+        status: "rejected",
+        reason: `dev declined the approval dialog (it was forced because ${why})`,
+        reject_kind: "dialog_no",
+        fabrication_signals: validation.fabrication_signals
+      };
+    }
+    if (dialog.response !== "no-channel") {
+      return dialogFailed(dialog, validation.fabrication_signals, `; ${why} \u2014 the dialog is required`);
+    }
+    return {
+      status: "rejected",
+      reason: `dialog channel unavailable (${dialog.error ?? "no channel"}); ${why} \u2014 the dialog is required and trust_allowed_for is ignored`,
+      reject_kind: "force_dialog_no_channel",
+      fabrication_signals: validation.fabrication_signals
+    };
+  }
+  if (dialog.response === "yes") {
+    return {
+      status: "approved",
+      approval: validation.approval,
+      channel: dialog.channel,
+      fabrication_signals: validation.fabrication_signals
+    };
+  }
+  if (dialog.response === "no") {
+    return {
+      status: "rejected",
+      reason: "dev declined the approval dialog",
+      reject_kind: "dialog_no",
+      fabrication_signals: validation.fabrication_signals
+    };
+  }
+  if (dialog.response !== "no-channel") {
+    return dialogFailed(dialog, validation.fabrication_signals, "");
+  }
+  const trustList = opts.approvalModes?.trust_allowed_for ?? [];
+  if (trustList.includes(opts.toolName)) {
+    return {
+      status: "approved",
+      approval: validation.approval,
+      channel: "trust",
+      fabrication_signals: validation.fabrication_signals
+    };
+  }
   return {
-    where,
-    dir,
-    written,
-    mode: str(asObject(o.topology).mode),
-    app: str(asObject(o.app).name),
-    org: str(asObject(o.app).org),
-    universeName: str(asObject(o.universe).name),
-    universeLocal: str(asObject(o.universe).local)
+    status: "rejected",
+    reason: `dialog channel unavailable (${dialog.error ?? "no channel"}) and '${opts.toolName}' is not listed in approval_modes.trust_allowed_for`,
+    reject_kind: "no_channel",
+    fabrication_signals: validation.fabrication_signals
   };
 }
-function git(executor, cwd2, args2) {
+function signalReason(signal, opts) {
+  switch (signal) {
+    case "reason_too_short":
+      return `its reason is under ${MIN_REASON_LENGTH} characters`;
+    case "implausibly_fast":
+      return `it came less than ${fabricationThresholdMs(opts.approvalModes)} ms after the previous approval was used`;
+    case "approvals_store_corrupt":
+      return "the record of used approvals is unreadable";
+    case "approvals_store_absent":
+      return "the record of used approvals is missing although approvals were used before";
+    case "scope_mismatch":
+      return `its action_scope does not start with ${expectedScopeTokens(opts.toolName).map((t) => `'${t}:'`).join(" or ")}`;
+    case "burst_pattern":
+      return `${BURST_THRESHOLD_PRIOR} or more approvals were used in the last ${BURST_WINDOW_MS / 1e3} seconds`;
+  }
+}
+function withFabricationWarning(opts, signals, actionScope) {
+  if (signals.length === 0) return opts.dialog;
+  const warning = `\u26A0 This approval looks auto-generated: ${signals.map((s) => signalReason(s, opts)).join("; ")}.`;
+  const scope = signals.includes("scope_mismatch") ? `
+
+Agent's action_scope: "${specLabel(actionScope)}"` : "";
+  return { ...opts.dialog, message: `${warning}
+
+${opts.dialog.message}${scope}` };
+}
+function dialogFailed(dialog, signals, tail) {
+  return {
+    status: "rejected",
+    reason: `the approval dialog program ended without a Yes or No answer (${dialog.error ?? "no answer"})${tail}; the request is refused and trust_allowed_for does not apply`,
+    reject_kind: "dialog_failed",
+    fabrication_signals: signals
+  };
+}
+function inferRejectKind(reason) {
+  if (reason.includes("reused")) return "reused";
+  if (reason.includes("skew") || reason.includes("future")) return "expired";
+  return "schema";
+}
+
+// src/lib/universe-copy.ts
+init_esm_shims();
+var READ_TIMEOUT_MS = 6e4;
+var UPDATE_TIMEOUT_MS = 6e5;
+var FILES_SHOWN = 50;
+var COMMITS_SHOWN = 20;
+var DIFF_LINES_SHOWN = 300;
+var DIFF_CHARS_SHOWN = 2e4;
+function one(executor, cwd2, args2) {
   const r = executor(cwd2, args2);
-  return r.ok ? r.stdout : null;
+  const text2 = r.ok ? r.stdout.trim() : "";
+  return text2.length > 0 ? text2 : null;
 }
-function blobAt(executor, cwd2, rev, path2) {
-  const listed2 = executor(cwd2, ["ls-tree", "-z", rev, "--", path2]);
-  if (!listed2.ok) return { state: "failed" };
-  const entry = listed2.stdout.split("\0").find((e) => e.length > 0);
-  if (entry === void 0) return { state: "missing" };
-  const sha = /^\d+ blob ([0-9a-f]{40,64})\t/.exec(entry)?.[1];
-  if (sha === void 0) return { state: "missing" };
-  const blob = executor(cwd2, ["cat-file", "blob", sha]);
-  return blob.ok ? { state: "present", text: blob.stdout } : { state: "failed" };
+function changedFiles(view, hookNames) {
+  const r = runQuietGit(view.top, ["--no-optional-locks", "-c", "status.relativePaths=false", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"], hookNames, READ_TIMEOUT_MS);
+  return r.ok ? r.stdout.split(/\r?\n/).filter((l) => l.length > 0) : null;
 }
-function commitOf(executor, cwd2, rev) {
-  const out2 = git(executor, cwd2, ["rev-parse", "--verify", "-q", `${rev}^{commit}`]);
-  const id = out2?.trim() ?? "";
-  return /^[0-9a-f]{40,64}$/.test(id) ? id : null;
+function hiddenFiles(view, executor) {
+  const r = executor(view.top, ["ls-files", "-v"]);
+  return !r.ok || r.stdout.split("\n").some((l) => /^[a-zS] /.test(l));
 }
-function readConfigSources(projectRoot, config2, executor) {
-  const top = git(executor, projectRoot, ["rev-parse", "--show-toplevel"])?.trim() || null;
-  const root = canonicalPath(resolve(projectRoot));
-  const topDir = top !== null ? canonicalPath(resolve(top)) : root;
-  const dirs = [];
-  let current = root;
-  let written = resolve(projectRoot);
-  for (; ; ) {
-    dirs.push({ dir: current, written });
-    if (rootKey(current) === rootKey(topDir)) break;
-    const up = dirname(current);
-    if (up === current) break;
-    current = up;
-    const writtenUp = dirname(written);
-    written = rootKey(writtenUp) === rootKey(up) ? writtenUp : up;
+function upstreamOf(view, executor) {
+  if (view.branch === null || view.remote === null) return null;
+  const ref = one(executor, view.top, ["for-each-ref", "--format=%(upstream)", `refs/heads/${view.branch}`]);
+  return ref !== null && ref.startsWith(`refs/remotes/${view.remote.name}/`) ? ref : null;
+}
+function advanceUniverse(view, hookNames, executor) {
+  const stay = (reason, more = {}) => ({ advanced: false, commits_behind: null, from: null, to: null, reason, contracts: [], ...more });
+  const upstream = upstreamOf(view, executor);
+  if (upstream === null) return stay("its current branch tracks no branch of that remote");
+  const from = one(executor, view.top, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+  const to = one(executor, view.top, ["rev-parse", "--verify", "-q", `${upstream}^{commit}`]);
+  const counts = from !== null && to !== null ? one(executor, view.top, ["rev-list", "--left-right", "--count", `${from}...${to}`]) : null;
+  const [ahead, behind] = (counts ?? "").split(/\s+/).map(Number);
+  if (from === null || to === null || ahead === void 0 || behind === void 0 || !Number.isInteger(ahead) || !Number.isInteger(behind)) {
+    return stay("git could not compare it with its upstream");
   }
-  const sources = [];
-  for (const { dir, written: writtenDir } of dirs) {
-    const file = join(dir, ".rsct.json");
-    let working = null;
-    try {
-      working = existsSync(file) ? readFileSync(file, "utf8") : null;
-    } catch {
-      working = null;
-    }
-    const fromWorking = configFacts(working, `${shortPath(relative(topDir, file) || ".rsct.json")} (working tree)`, dir, writtenDir);
-    if (fromWorking !== null) sources.push(fromWorking);
-    if (top !== null) {
-      const rel = relative(topDir, file).replace(/\\/g, "/");
-      const blob = blobAt(executor, topDir, "HEAD", rel);
-      if (blob.state === "present") {
-        const fromHead = configFacts(blob.text, `${shortPath(rel)} (HEAD)`, dir, writtenDir);
-        if (fromHead !== null) sources.push(fromHead);
-      }
-    }
+  if (behind === 0) return stay(null, { commits_behind: 0 });
+  const known = { commits_behind: behind, from, to };
+  if (view.nested) return stay("it sits inside this project's folder, so moving it would change the project", known);
+  if (ahead > 0) return stay(`it has ${ahead} commit(s) its upstream does not have`, known);
+  const files = changedFiles(view, hookNames);
+  if (files === null) return stay("git could not read its state", known);
+  if (files.length > 0) return stay("it has local changes", known);
+  if (hiddenFiles(view, executor)) return stay("it has files marked assume-unchanged or skip-worktree, whose local changes git does not report", known);
+  const prefix = executor(view.path, ["rev-parse", "--show-prefix"]).stdout.trim();
+  if (blobAt(executor, view.top, to, `${prefix}.universe.json`).state !== "present") {
+    return stay("the new version has no .universe.json, so the contract gate would lose this universe", known);
   }
-  if (sources.length === 0 && config2 !== null) {
-    sources.push({
-      where: ".rsct.json",
-      dir: root,
-      written: resolve(projectRoot),
-      mode: config2.topology?.mode ?? null,
-      app: config2.app?.name ?? null,
-      org: config2.app?.org ?? null,
-      universeName: config2.universe?.name ?? null,
-      universeLocal: config2.universe?.local ?? null
+  const here = blobAt(executor, view.top, from, `${prefix}contracts.json`);
+  const there = blobAt(executor, view.top, to, `${prefix}contracts.json`);
+  if (here.state === "failed" || there.state === "failed") return stay("git could not read its contracts", known);
+  const next = parseContracts(there.state === "present" ? there.text : "");
+  const lost = [
+    ...contractsNotKept(readContracts(view.path), next),
+    ...here.state === "present" ? contractsNotKept(parseContracts(here.text), next) : []
+  ];
+  if (lost.length > 0) {
+    return stay("the new version drops or changes contracts, and the contract gate would stop reading the current ones; the developer reviews them and updates the copy by hand", { ...known, contracts: [...new Set(lost)].sort() });
+  }
+  const moved = executor(view.top, ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", from, to]);
+  if (!moved.ok) return stay("git could not compare it with its upstream", known);
+  if (/^:(160000 |\d+ 160000 )/m.test(moved.stdout)) return stay("the new version moves a submodule, which RSCT does not update; the developer updates the copy by hand", known);
+  const merged = runQuietGit(view.top, ["-c", "merge.autoStash=false", "merge", "--ff-only", "--no-squash", "--quiet", "--no-stat", "--no-overwrite-ignore", to], hookNames, UPDATE_TIMEOUT_MS);
+  if (one(executor, view.top, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]) !== to) {
+    return stay(`git did not move it (${merged.stderr.trim().split(/\r?\n/)[0] || "no answer"})`, known);
+  }
+  return { advanced: true, ...known, reason: merged.ok ? null : "git moved it but reported an error; the developer checks its state", contracts: [] };
+}
+function localChanges(view, hookNames, executor) {
+  const files = changedFiles(view, hookNames) ?? [];
+  const log = executor(view.top, ["log", "--no-show-signature", "--format=%h %s", "--branches", "HEAD", "--not", "--remotes"]);
+  const commits = log.ok ? log.stdout.split("\n").filter((l) => l.length > 0) : [];
+  if (files.length === 0 && commits.length === 0) return null;
+  const published = upstreamOf(view, executor) ?? UNIVERSE_DEFAULT_REF;
+  const base = one(executor, view.top, ["merge-base", "HEAD", published]) ?? "HEAD";
+  const diff = runQuietGit(view.top, [...UNSTAGED_DIFF_ARGS, "--ignore-submodules=dirty", "--submodule=short", base, "--"], hookNames, READ_TIMEOUT_MS);
+  const whole = diff.ok ? diff.stdout : "";
+  const shown3 = whole.split("\n").slice(0, DIFF_LINES_SHOWN).join("\n").slice(0, DIFF_CHARS_SHOWN);
+  return {
+    files: files.slice(0, FILES_SHOWN),
+    commits: commits.slice(0, COMMITS_SHOWN),
+    diff: shown3,
+    cut: !diff.ok || shown3.length < whole.length || files.length > FILES_SHOWN || commits.length > COMMITS_SHOWN
+  };
+}
+
+// src/tools/universe-sync.ts
+var ROOT_TEXT = "Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent.";
+var APPROVAL_TEXT = "dev_approval payload, needed only when status is approval_needed: the universe's address or a program git would run for it is new or changed. action_scope starts with universe_sync:.";
+var universeSyncInputSchema = external_exports.object({
+  project_root: external_exports.string().optional().describe(ROOT_TEXT),
+  dev_approval: external_exports.unknown().describe(APPROVAL_TEXT)
+}).strict();
+var universeSyncTool = {
+  name: "rsct_universe_sync",
+  description: "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them (for a universe the project moved away from, what was not approved does not run and a hint says so). The fetch runs none of the universe's hooks, has no terminal to ask in (a password needs a credential helper, a passphrase the ssh agent) and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes, no contract is dropped or changed and no submodule moves; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that its remote does not, with the diff: show it to the developer and suggest sending it \u2014 the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      project_root: { type: "string", description: ROOT_TEXT },
+      dev_approval: { type: "object", description: APPROVAL_TEXT }
+    },
+    additionalProperties: false
+  }
+};
+function readPending(views, records, executor) {
+  const pending = [];
+  for (const view of views) {
+    const listed2 = listPrograms(view, executor, "update");
+    if (!listed2.ok) return listed2;
+    const approved = new Set(records.get(view.key)?.approved ?? []);
+    const fresh = listed2.entries.filter((e) => !approved.has(e.identity));
+    if (fresh.length > 0 || view.blocked?.failure === "remote_missing") pending.push({ view, entries: listed2.entries, fresh });
+  }
+  return { ok: true, pending };
+}
+function samePending(a, b) {
+  const key = (p) => JSON.stringify(p.map(({ view, entries }) => [view.key, view.blocked?.failure ?? null, entries.map((e) => e.identity).sort()]));
+  return key(a) === key(b);
+}
+function dialogLines(projectRoot, { view, entries, fresh }, record2, declared) {
+  const head = `Universe: ${specLabel(view.path, DIALOG_UNCUT)}`;
+  if (view.remote === null) {
+    return [head, `\u26A0 ${specLabel(view.blocked?.reason ?? "it has no remote now", DIALOG_UNCUT)}. If you approve, RSCT stops fetching it, and push and merge stop waiting for it.`];
+  }
+  const address = maskUrl(view.remote.url);
+  const isFresh = new Set(fresh.map((e) => e.identity));
+  const ordered = [...fresh.map((e) => `NEW OR CHANGED: ${e.label}`), ...entries.filter((e) => !isFresh.has(e.identity)).map((e) => e.label)];
+  const report = ordered.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, "universe-sync", "git-programs", "Address and programs of one universe sync", ordered) : null;
+  const other = declared.filter((d) => repoIdentity(d) !== repoIdentity(view.remote.url));
+  return [
+    head,
+    ...record2 !== void 0 && record2.address !== null && record2.address !== address ? [`\u26A0 Its address changed: it was ${specLabel(record2.address, DIALOG_UNCUT)}.`] : [],
+    ...declared.length > 0 && other.length === declared.length ? [`\u26A0 .rsct.json names another address: ${other.map((d) => specLabel(maskUrl(d))).join(", ")}.`] : [],
+    `Its address and the programs git runs to fetch and update it: ${entries.length} \u2014 ${fresh.length} new or changed since you last approved them:`,
+    dialogList(ordered, DIALOG_LIST_SHOWN, DIALOG_UNCUT),
+    ...report !== null ? [`Full list: ${report}`] : []
+  ];
+}
+function entryHints(entry) {
+  const hints = [];
+  if (entry.status === "not_synced") hints.push(`${syncLine(entry)} ${syncWayOut([entry])}`);
+  const note = syncNote(entry);
+  if (note !== null) hints.push(note);
+  if (entry.update?.advanced) hints.push(`Universe ${entry.path}: the local copy moved forward ${entry.update.commits_behind} commit(s) \u2014 re-read its governance with rsct_get_universe.`);
+  if (entry.update !== null && entry.update.reason !== null) {
+    const behind = entry.update.commits_behind !== null ? `${entry.update.commits_behind} commit(s) behind and ` : "";
+    const lost = entry.update.contracts.length > 0 ? ` (${entry.update.contracts.join(", ")})` : "";
+    hints.push(`\u26A0 Universe ${entry.path}: the local copy is ${behind}not updated: ${entry.update.reason}${lost}. The contract gate reads both versions.`);
+  }
+  if (entry.local_changes !== null) {
+    hints.push(
+      `\u26A0 Universe ${entry.path}: ${entry.local_changes.files.length} changed file(s) not committed and ${entry.local_changes.commits.length} commit(s) that are in no branch of its remote (never sent, or a branch already merged by squash). What was not sent, nobody else on the team sees. Show the developer local_changes and recommend that they review and push the universe themselves; the agent never pushes it.`
+    );
+  }
+  return hints;
+}
+async function universeSyncHandler(rawInput, internal = {}) {
+  const input = universeSyncInputSchema.parse(rawInput ?? {});
+  const resolution = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution.root;
+  const config2 = resolution.config;
+  const executor = internal.gitExecutor ?? defaultGitExecutor;
+  const appendAudit = internal.auditWriter ?? appendAuditEntry;
+  const now = internal.now ?? /* @__PURE__ */ new Date();
+  const context = {
+    projectRoot,
+    config: config2,
+    executor,
+    auditWriter: appendAudit,
+    now,
+    fetcher: internal.fetcher,
+    home: internal.home
+  };
+  let records = readSyncRecords(projectRoot, config2?.audit);
+  const notes = [];
+  const { views, declared } = viewUniverses(context, records);
+  const done = (status2, more = {}) => ({
+    rsct_installed: resolution.rsct_installed,
+    status: status2,
+    reject_kind: null,
+    reason: null,
+    fabrication_signals: [],
+    universes: [],
+    audit_path: null,
+    audit_error: null,
+    hints: [],
+    ...more
+  });
+  const reject2 = (kind, reason, signals = []) => {
+    const audit2 = appendAudit(projectRoot, { event: "universe_sync.rejected", tool: "rsct_universe_sync", reject_kind: kind, reason, fabrication_signals: signals }, config2?.audit);
+    return done("rejected", { reject_kind: kind, reason, fabrication_signals: signals, ...auditFields(audit2), hints: [`Nothing was fetched: ${reason}`] });
+  };
+  if (views.length === 0) return done("no_universe", { hints: ["No universe is linked to this project, so there is nothing to sync."] });
+  const read = readPending(views, records, executor);
+  if (!read.ok) return reject2("programs_unreadable", read.reason);
+  if (read.pending.length > 0 && (input.dev_approval !== void 0 || read.pending.some((p) => p.view.required))) {
+    const shown3 = read.pending.flatMap((p) => dialogLines(projectRoot, p, records.get(p.view.key), declared));
+    if (input.dev_approval === void 0) {
+      return done("approval_needed", {
+        reason: shown3.join("\n"),
+        hints: ["Nothing was fetched. Tell the developer what is new or changed (reason), then call rsct_universe_sync again with dev_approval; the OS dialog asks for the approval."]
+      });
+    }
+    const gate = await gateRequest({
+      toolName: "rsct_universe_sync",
+      approval: input.dev_approval,
+      forceDialog: true,
+      forceDialogReason: "the address of the universe and the programs git runs to fetch it need the developer in the OS dialog; with no dialog channel, the developer fetches it by hand in their own terminal",
+      dialog: {
+        title: "RSCT \u2014 universe sync approval",
+        message: [
+          "Approve what RSCT runs to fetch the universe repository?",
+          ...shown3,
+          "After this, the session start and every commit, push and merge fetch it with no dialog, for as long as this list stays the same."
+        ].join("\n") + gateDialogFooter(projectRoot, config2 ?? void 0)
+      },
+      projectRoot,
+      ...config2?.approval_modes !== void 0 && { approvalModes: config2.approval_modes },
+      auditConfig: config2?.audit,
+      promptFn: internal.promptFn ?? promptYesNo,
+      now
+    });
+    if (gate.status === "rejected") return reject2(gate.reject_kind, gate.reason, gate.fabrication_signals);
+    const again = readPending(viewUniverses(context, records).views, records, executor);
+    if (!again.ok) return reject2("programs_unreadable", again.reason, gate.fabrication_signals);
+    if (!samePending(read.pending, again.pending)) {
+      return reject2("programs_moved", "the address or the programs changed while the dialog was open, so the developer did not see what would run \u2014 ask again", gate.fabrication_signals);
+    }
+    const approved = /* @__PURE__ */ new Map();
+    for (const { view, entries } of read.pending) {
+      const { remote } = view;
+      approved.set(view.key, (now2) => {
+        if (view.absent) return now2 === void 0 ? null : { ...now2, projects: withoutProject(now2, projectRoot) };
+        const address = remote === null ? null : maskUrl(remote.url);
+        return {
+          path: view.path,
+          address,
+          approved: entries.map((e) => e.identity),
+          projects: withProjects(now2, view.namedBy),
+          last_good: now2 !== void 0 && now2.address === address ? now2.last_good : null,
+          last_result: "approved"
+        };
+      });
+      if (remote === null) view.blocked = null;
+    }
+    (internal.approvalRecorder ?? recordConsumedApproval)(gate.approval, { projectRoot, now, auditConfig: config2?.audit });
+    const saved = saveSync(context, approved);
+    records = saved.records;
+    if (saved.error !== null) notes.push(`\u26A0 The approval could not be written to the audit log (${saved.error}), so the next commit, push or merge asks for it again.`);
+  }
+  const universes = [];
+  const changes = /* @__PURE__ */ new Map();
+  for (const view of views) {
+    const { report, change } = syncUniverse(view, records.get(view.key), context);
+    if (change !== null) changes.set(view.key, change);
+    const usable = view.remote !== null && view.blocked === null;
+    const programs = usable ? listPrograms(view, executor, "update") : null;
+    const approved = new Set(records.get(view.key)?.approved ?? []);
+    const cleared = programs?.ok === true && programs.entries.every((e) => approved.has(e.identity));
+    const hookNames = programs?.ok ? programs.hookNames : [];
+    if (report.status === "synced" && !cleared) {
+      notes.push(`\u26A0 Universe ${view.path}: a program git would run there is new or changed since the last approval, so its local copy was not read or moved. Call rsct_universe_sync with dev_approval: it shows the developer which one.`);
+    }
+    universes.push({
+      ...report,
+      update: report.status === "synced" && cleared ? advanceUniverse(view, hookNames, executor) : null,
+      local_changes: cleared ? localChanges(view, hookNames, executor) : null
     });
   }
-  return sources;
-}
-function readRoot(path2, executor) {
-  const facts = { path: path2, branch: null, head: null, upstreamRef: null, upstream: null, notes: [], graphs: [] };
-  facts.graphs.push({ source: "working tree", graph: readContracts(path2) });
-  const locate3 = executor(path2, ["rev-parse", "--show-toplevel", "--show-prefix"]);
-  if (!locate3.ok) {
-    const why = (locate3.stderr || locate3.error || "").trim().split(/\r?\n/)[0] ?? "";
-    facts.notes.push(`not a git repository, or git refused to read it${why.length > 0 ? ` (${specLabel(why, PIECE)})` : ""}, so only its working tree is read`);
-    return facts;
-  }
-  const [top, prefix = ""] = locate3.stdout.split(/\r?\n/);
-  const gitTop = top && top.length > 0 ? top : path2;
-  const file = `${prefix}contracts.json`;
-  const symbolic = git(executor, path2, ["symbolic-ref", "-q", "HEAD"])?.trim() ?? "";
-  facts.branch = symbolic.startsWith("refs/heads/") ? symbolic : null;
-  if (facts.branch === null) facts.notes.push("detached HEAD");
-  facts.head = commitOf(executor, path2, "HEAD");
-  const head = blobAt(executor, gitTop, "HEAD", file);
-  if (head.state === "present") facts.graphs.push({ source: "HEAD", graph: parseContracts(head.text) });
-  else if (head.state === "failed" && facts.head !== null) facts.notes.push("its HEAD could not be read");
-  if (facts.branch !== null) {
-    const upstream = git(executor, path2, ["for-each-ref", "--format=%(upstream)", facts.branch])?.trim() ?? "";
-    if (upstream.length === 0) {
-      facts.notes.push("no upstream");
-    } else {
-      facts.upstreamRef = upstream;
-      facts.upstream = commitOf(executor, path2, upstream);
-      if (facts.upstream === null) facts.notes.push(`upstream ${shortPath(upstream)} not fetched`);
-      else {
-        const up = blobAt(executor, gitTop, facts.upstream, file);
-        if (up.state === "present") facts.graphs.push({ source: "upstream", graph: parseContracts(up.text) });
-        else if (up.state === "failed") facts.notes.push("its upstream could not be read");
-      }
-    }
-  }
-  return facts;
-}
-var CASE_BLIND = process.platform === "win32" || process.platform === "darwin";
-function rootKey(path2) {
-  const key = canonicalPath(path2).replace(/\\/g, "/").replace(/\/+$/, "");
-  return CASE_BLIND ? key.toLowerCase() : key;
-}
-function scopeRecord(value) {
-  const o = asObject(value);
-  if (typeof o.mode !== "boolean" || !Array.isArray(o.apps) || !Array.isArray(o.roots)) return null;
-  const apps = o.apps.filter((a) => typeof a === "string");
-  const roots = [];
-  for (const r of o.roots) {
-    const root = asObject(r);
-    if (typeof root.path !== "string") return null;
-    const id = (v) => typeof v === "string" ? v : null;
-    const contracts = {};
-    for (const [k, v] of Object.entries(asObject(root.contracts))) if (typeof v === "string") contracts[k] = v;
-    roots.push({ path: root.path, branch: id(root.branch), head: id(root.head), upstream_ref: id(root.upstream_ref), upstream: id(root.upstream), contracts });
-  }
-  return { mode: o.mode, apps, roots };
-}
-function contentHash(contract) {
-  const ordered = { id: contract.id, producer: contract.producer, surface: [...contract.surface].sort(), consumers: [...contract.consumers].sort() };
-  return createHash("sha256").update(JSON.stringify(ordered)).digest("hex").slice(0, 16);
-}
-function readBaseline(projectRoot, auditConfig) {
-  let raw = "";
-  try {
-    const path2 = decideAuditPath(projectRoot, auditConfig).path;
-    if (existsSync(path2)) raw = readFileSync(path2, "utf8");
-  } catch {
-    raw = "";
-  }
-  let newest = { scopes: {}, at: null };
-  for (const line2 of raw.split("\n")) {
-    if (!line2.includes(UNIVERSE_BASELINE_EVENT)) continue;
-    try {
-      const entry = JSON.parse(line2.replace(/\r$/, ""));
-      if (entry.event !== UNIVERSE_BASELINE_EVENT) continue;
-      const scopes = {};
-      for (const [key, value] of Object.entries(asObject(entry.scopes))) {
-        const scope = scopeRecord(value);
-        if (scope !== null) scopes[key] = scope;
-      }
-      newest = { scopes, at: typeof entry.ts === "string" ? entry.ts : null };
-    } catch {
-      continue;
-    }
-  }
-  return newest;
-}
-function isAncestor(executor, cwd2, older, newer) {
-  const r = executor(cwd2, ["merge-base", "--is-ancestor", older, newer]);
-  if (r.ok) return "yes";
-  return r.exitCode === 1 ? "no" : "unknown";
-}
-function disagreement(sources, field, label) {
-  const seen = /* @__PURE__ */ new Map();
-  for (const s of sources) {
-    const value = s[field] ?? "(not set)";
-    seen.set(value, [...seen.get(value) ?? [], s.where]);
-  }
-  if (seen.size < 2) return null;
-  const parts2 = [...seen.entries()].map(([value, where]) => `${specLabel(value, PIECE)} in ${where.join(", ")}`);
-  return `\u26A0 The .rsct.json files the contract gate reads disagree on ${label}: ${parts2.join("; ")}. The gate uses the strictest reading.`;
-}
-function gatherContractFacts(args2) {
-  const { projectRoot, executor } = args2;
-  const scopeKey = rootKey(projectRoot);
-  const sources = readConfigSources(projectRoot, args2.config, executor);
-  const multiRepo = sources.some((s) => s.mode === "multi-repo");
-  const apps = [...new Set(sources.map((s) => s.app).filter((a) => a !== null))].sort();
-  const baseline = readBaseline(projectRoot, args2.auditConfig);
-  const recorded = baseline.scopes[scopeKey];
-  const since = baseline.at !== null ? ` since ${baseline.at.slice(0, 10)}` : "";
-  const lines2 = [];
-  const changes = [];
-  const change = (line2) => {
-    lines2.push(line2);
-    changes.push(line2);
-  };
-  for (const [field, label] of [["mode", "topology.mode"], ["app", "app.name"], ["universeLocal", "universe.local"]]) {
-    const line2 = disagreement(sources, field, label);
-    if (line2 !== null) lines2.push(line2);
-  }
-  if (recorded !== void 0 && recorded.mode && !multiRepo) change(`\u26A0 The contract gate was on (multi-repo)${since}, and no .rsct.json says multi-repo now.`);
-  if (recorded !== void 0 && recorded.apps.join("\n") !== apps.join("\n")) {
-    change(`\u26A0 The app name the contract gate matches changed${since}: ${specLabel(recorded.apps.join(", ") || "(none)", PIECE)} \u2192 ${specLabel(apps.join(", ") || "(none)", PIECE)}.`);
-  }
-  const empty = () => ({
-    multiRepo,
-    recordBaseline: recorded !== void 0,
-    apps,
-    note: null,
-    ids: [],
-    consumers: [],
-    hits: [],
-    contracts: [],
-    universeLinked: false,
-    inactive: false,
-    lines: lines2,
-    changes,
-    record: [],
-    baseline: baselineEntry(baseline.scopes, scopeKey, { mode: multiRepo, apps, roots: [] })
+  saveSync(context, changes);
+  const status = universes.some((u) => u.status === "not_synced" && u.required) ? "not_synced" : universes.some((u) => u.status === "synced") ? "synced" : "not_needed";
+  const audit = appendAudit(
+    projectRoot,
+    {
+      event: "universe_sync.done",
+      tool: "rsct_universe_sync",
+      status,
+      universes: universes.map((u) => ({ path: u.path, address: u.address, status: u.status, failure: u.failure, advanced: u.update?.advanced ?? false, from: u.update?.from ?? null, to: u.update?.to ?? null }))
+    },
+    config2?.audit
+  );
+  return done(status, {
+    universes,
+    reason: universes.find((u) => u.status === "not_synced" && u.required)?.reason ?? null,
+    ...auditFields(audit),
+    hints: [...notes, ...status === "not_needed" ? ["The linked universe has no remote of its own, so there is nothing to fetch."] : universes.flatMap(entryHints)]
   });
-  if (!multiRepo && args2.always !== true) return empty();
-  const paths = args2.readPaths();
-  if (paths === null) return null;
-  const roots = /* @__PURE__ */ new Map();
-  const fromReal = /* @__PURE__ */ new Map();
-  const fromWritten = /* @__PURE__ */ new Map();
-  for (const s of sources) {
-    const mini = { app: { name: s.app ?? "", org: s.org ?? "" }, universe: { name: s.universeName ?? void 0, local: s.universeLocal ?? void 0 } };
-    for (const [dir, into] of [[s.dir, fromReal], [s.written, fromWritten]]) {
-      const found = resolveUniverseRoot(mini, dir, args2.home !== void 0 ? { home: args2.home } : {});
-      if (found.kind !== "found") continue;
-      roots.set(rootKey(found.path), found.path);
-      into.set(rootKey(found.path), found.path);
-    }
-  }
-  if ([...fromWritten.keys()].some((k) => !fromReal.has(k)) || [...fromReal.keys()].some((k) => !fromWritten.has(k))) {
-    const list = (m) => [...m.values()].map(shortPath).join(", ") || "(none)";
-    lines2.push(`\u26A0 The project folder is reached through a link, and its universe resolves differently from the folder as written (${list(fromWritten)}) and from its real folder (${list(fromReal)}); the contract gate reads both.`);
-  }
-  for (const r of recorded?.roots ?? []) {
-    if (!roots.has(rootKey(r.path)) && isUniverseDir(r.path)) roots.set(rootKey(r.path), r.path);
-  }
-  for (const r of recorded?.roots ?? []) {
-    if (!roots.has(rootKey(r.path))) change(`\u26A0 The universe at ${shortPath(r.path)}, read by the contract gate${since}, is no longer found.`);
-  }
-  for (const [key, path2] of roots) {
-    if (recorded !== void 0 && !recorded.roots.some((r) => rootKey(r.path) === key)) {
-      change(`\u26A0 The contract gate now also reads the universe at ${shortPath(path2)}, which it did not read${since}.`);
-    }
-  }
-  const facts = [...roots.values()].map((path2) => readRoot(path2, executor));
-  const all = [];
-  const hits2 = [];
-  const hitKeys = /* @__PURE__ */ new Set();
-  let readable = false;
-  for (const root of facts) {
-    for (const note of root.notes) lines2.push(`Universe ${shortPath(root.path)}: ${note}.`);
-    for (const { graph } of root.graphs) {
-      if (!graph.available) continue;
-      readable = true;
-      all.push(...graph.contracts);
-      for (const app of apps) {
-        for (const hit of contractsTouchingPaths(graph, app, paths)) {
-          const k = `${hit.id}\0${contentHash(hit)}`;
-          if (!hitKeys.has(k)) {
-            hitKeys.add(k);
-            hits2.push(hit);
-          }
-        }
-      }
-    }
-    const old = recorded?.roots.find((r) => rootKey(r.path) === rootKey(root.path));
-    if (old !== void 0) {
-      if (old.branch !== root.branch) {
-        change(`\u26A0 The universe at ${shortPath(root.path)} is on another branch${since}: ${specLabel(old.branch ?? "(none)", PIECE)} \u2192 ${specLabel(root.branch ?? "(none)", PIECE)}.`);
-      }
-      for (const [label, was, now] of [["HEAD", old.head, root.head], ["upstream", old.upstream, root.upstream]]) {
-        if (was === null || was === now) continue;
-        if (now === null) {
-          change(`\u26A0 The universe ${label} at ${shortPath(root.path)} no longer resolves${since} (it was ${was.slice(0, ID_SHOWN)}).`);
-          continue;
-        }
-        const verdict = isAncestor(executor, root.path, was, now);
-        if (verdict !== "yes") {
-          change(`\u26A0 The universe ${label} at ${shortPath(root.path)} moved backwards or to an unknown commit${since} (${was.slice(0, ID_SHOWN)} \u2192 ${now.slice(0, ID_SHOWN)}).`);
-        }
-      }
-      const nowIds = /* @__PURE__ */ new Map();
-      for (const { graph } of root.graphs) {
-        if (!graph.available) continue;
-        for (const c of graph.contracts) nowIds.set(c.id, /* @__PURE__ */ new Set([...nowIds.get(c.id) ?? [], contentHash(c)]));
-      }
-      const anyReadable = root.graphs.some((g) => g.graph.available);
-      if (anyReadable) {
-        const gone = Object.keys(old.contracts).filter((id) => !nowIds.has(id)).sort();
-        const changed = Object.entries(old.contracts).filter(([id, hash]) => nowIds.has(id) && !nowIds.get(id).has(hash)).map(([id]) => id).sort();
-        if (gone.length > 0) change(`\u26A0 Contracts gone from the universe at ${shortPath(root.path)}${since}: ${specLabel(gone.join(", "), IDS_SHOWN)}.`);
-        if (changed.length > 0) change(`\u26A0 Contracts changed in the universe at ${shortPath(root.path)}${since}: ${specLabel(changed.join(", "), IDS_SHOWN)}.`);
-      } else if (Object.keys(old.contracts).length > 0) {
-        change(`\u26A0 No contracts.json of the universe at ${shortPath(root.path)} can be read now; it held ${specLabel(Object.keys(old.contracts).sort().join(", "), IDS_SHOWN)}${since}.`);
-      }
-    }
-  }
-  if (recorded === void 0 && multiRepo) change(FIRST_RECORD_LINE);
-  const record2 = facts.map((r) => ({ root: r.path.replace(/\\/g, "/"), head: r.head, upstream: r.upstream }));
-  const rootRecords = facts.map((r) => {
-    const contracts = {};
-    for (const { graph } of r.graphs) if (graph.available) for (const c of graph.contracts) contracts[c.id] ??= contentHash(c);
-    return { path: r.path, branch: r.branch, head: r.head, upstream_ref: r.upstreamRef, upstream: r.upstream, contracts };
-  });
-  return {
-    multiRepo,
-    recordBaseline: multiRepo || recorded !== void 0,
-    apps,
-    note: readable ? null : facts.flatMap((r) => r.graphs.map((g) => g.graph.note)).find((n) => n !== null) ?? null,
-    ids: [...new Set(hits2.map((h) => h.id))].sort(),
-    consumers: affectedConsumers(hits2),
-    hits: hits2,
-    contracts: all,
-    universeLinked: roots.size > 0,
-    inactive: !readable,
-    lines: lines2,
-    changes,
-    record: record2,
-    baseline: baselineEntry(baseline.scopes, scopeKey, { mode: multiRepo, apps, roots: rootRecords })
-  };
 }
-function baselineEntry(scopes, key, scope) {
-  return { event: UNIVERSE_BASELINE_EVENT, scopes: { ...scopes, [key]: scope } };
-}
-function universeFactsChanged(facts) {
-  return facts.changes.length > 0;
-}
+
+// src/tools/get-topology.ts
+init_esm_shims();
 
 // src/lib/impact-scope.ts
 init_esm_shims();
@@ -32839,19 +34578,19 @@ function impactMark(doc) {
   return "";
 }
 function impactMatchLines(hit) {
-  const lines2 = hit.matches.map((match) => `- ${specLabel(match.path, 200)} (${specLabel(match.via, 140)})`);
-  if (hit.total > hit.matches.length) lines2.push(`... and ${hit.total - hit.matches.length} more`);
-  return lines2.join("\n");
+  const lines3 = hit.matches.map((match) => `- ${specLabel(match.path, 200)} (${specLabel(match.via, 140)})`);
+  if (hit.total > hit.matches.length) lines3.push(`... and ${hit.total - hit.matches.length} more`);
+  return lines3.join("\n");
 }
 function impactHints(corpus, files) {
   const hints = [];
   const entries = corpus.docs.map((doc) => ({ label: doc.path, globs: doc.globs }));
-  const lines2 = [...files === null ? [] : unmatchedGlobs({ entries }, files), ...corpus.line_issues];
-  if (lines2.length > 0) {
-    const shown3 = lines2.slice(0, ISSUES_SHOWN2).join("; ");
-    const more = lines2.length > ISSUES_SHOWN2 ? ` \u2026 and ${lines2.length - ISSUES_SHOWN2} more` : "";
+  const lines3 = [...files === null ? [] : unmatchedGlobs({ entries }, files), ...corpus.line_issues];
+  if (lines3.length > 0) {
+    const shown3 = lines3.slice(0, ISSUES_SHOWN2).join("; ");
+    const more = lines3.length > ISSUES_SHOWN2 ? ` \u2026 and ${lines3.length - ISSUES_SHOWN2} more` : "";
     hints.push(
-      `"Applies to" problems in ${IMPACT_DIR} (${lines2.length}): ${shown3}${more}. A refused glob, or one that matches no file, is not used; the impact doc is still matched by its file name.`
+      `"Applies to" problems in ${IMPACT_DIR} (${lines3.length}): ${shown3}${more}. A refused glob, or one that matches no file, is not used; the impact doc is still matched by its file name.`
     );
   }
   if (files === null && corpus.docs.some((doc) => doc.globs.length > 0)) {
@@ -32885,7 +34624,7 @@ function declaredImpactCoverage(projectRoot, declared, context) {
 // src/tools/get-topology.ts
 var IMPORTERS_PER_PATH = 10;
 var IMPORTERS_LISTED_MAX = 200;
-var PATHS_DESCRIPTION = "Optional files you plan to change, relative to the project root or absolute. The answer (paths_check) lists the contracts whose surface they touch and the declared consumers, read the way V and the commit gate read them: every .rsct.json app name, and in each linked universe its working tree, HEAD and fetched upstream. It never records the universe baseline. With impact: true the answer (paths_impact) also lists the importers of each file and the impact docs bound to the paths. A folder and a path outside the project root are reported as such, never as untouched.";
+var PATHS_DESCRIPTION = "Optional files you plan to change, relative to the project root or absolute. The answer (paths_check) lists the contracts whose surface they touch and the declared consumers, read the way V and the commit gate read them: every .rsct.json app name, and in each linked universe its working tree, HEAD, fetched upstream and the fetched default branch. It never records the universe baseline. With impact: true the answer (paths_impact) also lists the importers of each file and the impact docs bound to the paths. A folder and a path outside the project root are reported as such, never as untouched.";
 var IMPACT_DESCRIPTION = 'Optional, used with paths. When true, paths_impact lists, for each file, the files that import it (the V-phase import walk, depth 2: first 10 per file, at most 200 in total, the rest counted) and the impact docs (documentation/impact/*.md, at HEAD and in the working tree) matched by file name or by their "Applies to" line, folders included (first 20 matched paths per doc, match_count has them all; truncated is true when any list was cut). It reads every source file of the project, so it is off by default. Nothing is written.';
 var getTopologyInputSchema = external_exports.object({
   project_root: external_exports.string().optional().describe("Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."),
@@ -33065,16 +34804,16 @@ function impactOfPaths(root, paths) {
   };
 }
 function impactCoverageLine(uncovered, declared, scanned) {
-  const lines2 = [];
+  const lines3 = [];
   if (uncovered.length > 0) {
-    lines2.push(
+    lines3.push(
       `${uncovered.length} of ${declared} file(s) are not files the import walk can key on (it reads ${DEFAULT_LANG_SUFFIXES} files inside the project root): ${uncovered.slice(0, 10).join(", ")}${uncovered.length > 10 ? `, and ${uncovered.length - 10} more` : ""}. Their importers in other file types are not read: a listed set is a lower bound, an empty one is UNKNOWN.`
     );
   }
   if (declared > 0 && scanned === 0) {
-    lines2.push("0 source files matched the import walk under the project root, so no import graph was built: an empty importer set here means UNKNOWN, not none.");
+    lines3.push("0 source files matched the import walk under the project root, so no import graph was built: an empty importer set here means UNKNOWN, not none.");
   }
-  return lines2;
+  return lines3;
 }
 function describePathsImpact(impact) {
   const listed2 = impact.importers.reduce((sum, entry) => sum + entry.listed.length, 0);
@@ -42426,7 +44165,7 @@ var SHEBANG_INTERPRETERS = [
   [/^(ruby|perl|lua|pwsh)$/, { bucket: "unsupported", language: "script" }]
 ];
 function extensionOf(path2) {
-  const base = posix.basename(path2.replace(/\\/g, "/")).toLowerCase();
+  const base = posix$1.basename(path2.replace(/\\/g, "/")).toLowerCase();
   if (base.endsWith(".d.ts")) return ".ts";
   const dot = base.lastIndexOf(".");
   return dot <= 0 ? "" : base.slice(dot);
@@ -42435,7 +44174,7 @@ function shebangBucket(firstLine2) {
   const line2 = firstLine2.replace(/^﻿/, "").replace(/\r$/, "");
   if (!line2.startsWith("#!")) return null;
   const parts2 = line2.slice(2).trim().split(/\s+/);
-  let interpreter = posix.basename(parts2[0] ?? "");
+  let interpreter = posix$1.basename(parts2[0] ?? "");
   if (interpreter === "env") {
     const next = parts2.slice(1).find((p) => !p.startsWith("-"));
     interpreter = next ?? "";
@@ -42446,7 +44185,7 @@ function shebangBucket(firstLine2) {
   return { bucket: "unsupported", language: interpreter || "unknown" };
 }
 function classifyPath(path2, firstLine2) {
-  const base = posix.basename(path2.replace(/\\/g, "/")).toLowerCase();
+  const base = posix$1.basename(path2.replace(/\\/g, "/")).toLowerCase();
   if (NOT_CODE_BASENAMES.has(base)) return { bucket: "not_code" };
   const ext = extensionOf(path2);
   const supported = SUPPORTED_EXTENSIONS[ext];
@@ -44674,8 +46413,8 @@ var Module2 = (() => {
     var moduleRtn;
     var Module = moduleArg;
     var readyPromiseResolve, readyPromiseReject;
-    var readyPromise = new Promise((resolve14, reject2) => {
-      readyPromiseResolve = resolve14;
+    var readyPromise = new Promise((resolve15, reject2) => {
+      readyPromiseResolve = resolve15;
       readyPromiseReject = reject2;
     });
     var ENVIRONMENT_IS_WEB = typeof window == "object";
@@ -44757,13 +46496,13 @@ var Module2 = (() => {
         }
         readAsync = /* @__PURE__ */ __name(async (url) => {
           if (isFileURI(url)) {
-            return new Promise((resolve14, reject2) => {
+            return new Promise((resolve15, reject2) => {
               var xhr = new XMLHttpRequest();
               xhr.open("GET", url, true);
               xhr.responseType = "arraybuffer";
               xhr.onload = () => {
                 if (xhr.status == 200 || xhr.status == 0 && xhr.response) {
-                  resolve14(xhr.response);
+                  resolve15(xhr.response);
                   return;
                 }
                 reject2(xhr.status);
@@ -44986,10 +46725,10 @@ var Module2 = (() => {
       __name(receiveInstantiationResult, "receiveInstantiationResult");
       var info2 = getWasmImports();
       if (Module["instantiateWasm"]) {
-        return new Promise((resolve14, reject2) => {
+        return new Promise((resolve15, reject2) => {
           Module["instantiateWasm"](info2, (mod, inst) => {
             receiveInstance(mod, inst);
-            resolve14(mod.exports);
+            resolve15(mod.exports);
           });
         });
       }
@@ -47421,9 +49160,9 @@ function licenceGroup(source, spans, starts) {
     }
   }
   const last = spans[members2[members2.length - 1]];
-  const lines2 = lineAt(starts, last.end) - lineAt(starts, first.start) + 1;
+  const lines3 = lineAt(starts, last.end) - lineAt(starts, first.start) + 1;
   const groupText = source.slice(first.start, last.end);
-  if (lines2 > LICENCE_MAX_LINES || !isLicenceText(groupText)) return allowed;
+  if (lines3 > LICENCE_MAX_LINES || !isLicenceText(groupText)) return allowed;
   for (const m of members2) allowed.add(m);
   return allowed;
 }
@@ -48253,7 +49992,7 @@ function createModuleResolver(args2) {
     }
     return [...files];
   };
-  const resolve14 = (fromRel, specifier) => {
+  const resolve15 = (fromRel, specifier) => {
     const { path: path2, query } = splitQuery(specifier);
     if (path2.startsWith(".")) {
       const files = filesAt(fromRel, path2);
@@ -48339,7 +50078,7 @@ function createModuleResolver(args2) {
     const source = settingsFor(fromRel)?.jsxImportSource;
     return source ? [`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`] : [];
   };
-  return { resolve: resolve14, prefixFiles, jsxFactories, jsxRuntimes };
+  return { resolve: resolve15, prefixFiles, jsxFactories, jsxRuntimes };
 }
 
 // src/lib/dead-code/references.ts
@@ -49414,7 +51153,7 @@ var LOOK_BACKS = 5;
 var LOOK_BACK_WAIT_MS = 20;
 var MAX_LOG_BYTES = 512 * 1024 * 1024;
 var NEWLINE = 10;
-var CASE_BLIND2 = process.platform === "win32" || process.platform === "darwin";
+var CASE_BLIND3 = process.platform === "win32" || process.platform === "darwin";
 var PLAN9_VOLUME = 16914839;
 var STRICT_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 var PRUNED_MARK = Buffer.from(`"event":"${AUDIT_PRUNED_EVENT}"`, "utf8");
@@ -49447,6 +51186,7 @@ var NEWEST_ONLY_EVENTS = /* @__PURE__ */ new Set([
   "settings.drift_detected",
   "git_programs.baseline",
   "universe.baseline",
+  "universe.sync",
   AUDIT_PRUNED_EVENT
 ]);
 var PINNED_NAME_PARTS = ["override", "skip", "degraded", "bypass"];
@@ -49555,7 +51295,7 @@ function sameFile2(a, b) {
   }
 }
 function sameSpelling(a, b) {
-  return a === b || CASE_BLIND2 && a.toLowerCase() === b.toLowerCase();
+  return a === b || CASE_BLIND3 && a.toLowerCase() === b.toLowerCase();
 }
 function readRange(path2, from, to) {
   const length = Math.max(0, to - from);
@@ -49901,8 +51641,8 @@ function forecastFor(log, paths, nowMs, seams) {
     return 0;
   }
 }
-function countOf(lines2) {
-  return lines2 === 1 ? "1 line" : `${lines2} lines`;
+function countOf(lines3) {
+  return lines3 === 1 ? "1 line" : `${lines3} lines`;
 }
 function retentionDialogLine(due) {
   if (due <= 0) return null;
@@ -50033,362 +51773,18 @@ function resolveCommitMessageMaxLines(config2) {
 }
 function checkCommitMessage(message, config2) {
   const limit = resolveCommitMessageMaxLines(config2);
-  const lines2 = countNonEmptyLines(message);
-  if (lines2 <= limit) return { ok: true, lines: lines2, limit, reason: null };
+  const lines3 = countNonEmptyLines(message);
+  if (lines3 <= limit) return { ok: true, lines: lines3, limit, reason: null };
   return {
     ok: false,
-    lines: lines2,
+    lines: lines3,
     limit,
-    reason: `commit message has ${lines2} non-empty lines; the limit is ${limit}. Say what changed and why \u2014 the diff already shows the file-by-file detail. Blank lines are not counted. Raise the cap with "commit_message_max_lines" in .rsct.json if this project wants longer messages.`
+    reason: `commit message has ${lines3} non-empty lines; the limit is ${limit}. Say what changed and why \u2014 the diff already shows the file-by-file detail. Blank lines are not counted. Raise the cap with "commit_message_max_lines" in .rsct.json if this project wants longer messages.`
   };
-}
-
-// src/lib/os-dialog.ts
-init_esm_shims();
-var DIALOG_TEXT_LIMIT = 32e3;
-var DIALOG_MESSAGE_VARIABLE = "RSCT_DIALOG_MESSAGE";
-var DIALOG_TITLE_VARIABLE = "RSCT_DIALOG_TITLE";
-var MAC_OSASCRIPT = "/usr/bin/osascript";
-var LINUX_ZENITY = "/usr/bin/zenity";
-var VISIBLE_NUL = "\u2400";
-var WINDOWS_NO_DESKTOP = "NoDesktop";
-var WINDOWS_SCRIPT_PREFIX = `$PSModuleAutoLoadingPreference = 'None'; if (-not [Environment]::UserInteractive) { [Console]::Out.Write('${WINDOWS_NO_DESKTOP}'); exit 0 }; `;
-var WINDOWS_SCRIPT = WINDOWS_SCRIPT_PREFIX + `[void][Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $r = [System.Windows.Forms.MessageBox]::Show($env:${DIALOG_MESSAGE_VARIABLE}, $env:${DIALOG_TITLE_VARIABLE}, 'YesNo', 'Question'); [Console]::Out.Write([string]$r)`;
-var LINUX_ZENITY_EXIT_CODES = {
-  ZENITY_OK: "0",
-  ZENITY_CANCEL: "1",
-  ZENITY_ESC: "1",
-  ZENITY_ERROR: "255",
-  ZENITY_TIMEOUT: "5"
-};
-var LINUX_ZENITY_GTK_ENV = {
-  XDG_CONFIG_HOME: "/dev/null/rsct",
-  XDG_CONFIG_DIRS: "/etc/xdg",
-  GTK_MODULES: "",
-  GTK3_MODULES: "",
-  GTK_THEME: ""
-};
-var LINUX_ZENITY_GTK3_THEME = { GTK_THEME: "Adwaita" };
-function zenityMajorVersion(executor) {
-  const exec = executor(LINUX_ZENITY, ["--version"], { ...LINUX_ZENITY_GTK_ENV });
-  if (exec.exitCode !== 0) return null;
-  const major = /^(\d+)\./.exec(exec.stdout.trim())?.[1];
-  return major === void 0 ? null : Number(major);
-}
-var MAC_SCRIPT_LINES = [
-  "ObjC.import('Foundation')",
-  "const env = $.NSProcessInfo.processInfo.environment",
-  `const message = ObjC.unwrap(env.objectForKey('${DIALOG_MESSAGE_VARIABLE}'))`,
-  `const title = ObjC.unwrap(env.objectForKey('${DIALOG_TITLE_VARIABLE}'))`,
-  "const app = Application.currentApplication()",
-  "app.includeStandardAdditions = true",
-  "app.displayDialog(message, { withTitle: title, buttons: ['No', 'Yes'], defaultButton: 'Yes' }).buttonReturned"
-];
-async function promptYesNo(options, internal = {}) {
-  const text2 = {
-    title: options.title.replaceAll("\0", VISIBLE_NUL),
-    message: options.message.replaceAll("\0", VISIBLE_NUL)
-  };
-  const length = text2.title.length + text2.message.length;
-  if (length > DIALOG_TEXT_LIMIT) {
-    return {
-      response: "no-channel",
-      channel: "none",
-      error: `the dialog text is ${length} characters long; the limit is ${DIALOG_TEXT_LIMIT}`,
-      input_fault: true
-    };
-  }
-  const platform = internal.platform ?? process.platform;
-  const executor = internal.executor ?? defaultExecutor;
-  switch (platform) {
-    case "win32":
-      return runWindowsDialog(text2, executor);
-    case "darwin":
-      return runMacDialog(text2, executor);
-    case "linux":
-      return runLinuxDialog(text2, executor);
-    default:
-      return {
-        response: "no-channel",
-        channel: "none",
-        error: `unsupported platform: ${platform}`
-      };
-  }
-}
-function defaultExecutor(cmd, args2, env) {
-  try {
-    const stdout = execFileSync(cmd, args2, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 1024 * 1024,
-      ...env !== void 0 && { env: { ...process.env, ...env } }
-    });
-    return { exitCode: 0, stdout, stderr: "" };
-  } catch (err2) {
-    return normalizeExecError(err2);
-  }
-}
-function normalizeExecError(err2) {
-  if (err2 && typeof err2 === "object") {
-    const e = err2;
-    const result = {
-      exitCode: typeof e.status === "number" ? e.status : -1,
-      stdout: bufferOrStringToString2(e.stdout),
-      stderr: bufferOrStringToString2(e.stderr)
-    };
-    const message = e.message ?? (e.code ? `exec failed: ${e.code}` : void 0);
-    if (message) result.error = message;
-    if (typeof e.code === "string") result.code = e.code;
-    return result;
-  }
-  return { exitCode: -1, stdout: "", stderr: "", error: String(err2) };
-}
-function bufferOrStringToString2(value) {
-  if (value === void 0 || value === null) return "";
-  if (typeof value === "string") return value;
-  return value.toString("utf8");
-}
-function dialogEnvironment(options) {
-  return {
-    [DIALOG_MESSAGE_VARIABLE]: options.message,
-    [DIALOG_TITLE_VARIABLE]: options.title
-  };
-}
-function windowsPowerShellPath(env = process.env) {
-  const systemRoot = env.SystemRoot;
-  const root = systemRoot !== void 0 && win32.isAbsolute(systemRoot) ? systemRoot : "C:\\Windows";
-  return win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-}
-function programMissing(exec) {
-  return exec.code === "ENOENT";
-}
-function failed(channel, error2) {
-  return { response: "failed", channel, error: error2 };
-}
-function runWindowsDialog(options, executor) {
-  const exec = executor(
-    windowsPowerShellPath(),
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_SCRIPT],
-    dialogEnvironment(options)
-  );
-  if (programMissing(exec)) {
-    return { response: "no-channel", channel: "none", error: exec.error ?? "powershell not found" };
-  }
-  if (exec.error !== void 0 || exec.exitCode !== 0) {
-    return failed("windows", exec.error ?? `powershell exit ${exec.exitCode}`);
-  }
-  const stdout = exec.stdout.trim();
-  if (stdout === WINDOWS_NO_DESKTOP) {
-    return { response: "no-channel", channel: "none", error: "this Windows session has no desktop to show a dialog on" };
-  }
-  if (stdout === "Yes") return { response: "yes", channel: "windows" };
-  if (stdout === "No") return { response: "no", channel: "windows" };
-  return failed("windows", `unexpected powershell output: ${stdout}`);
-}
-function runMacDialog(options, executor) {
-  const exec = executor(
-    MAC_OSASCRIPT,
-    ["-l", "JavaScript", ...MAC_SCRIPT_LINES.flatMap((line2) => ["-e", line2])],
-    dialogEnvironment(options)
-  );
-  if (programMissing(exec)) {
-    return { response: "no-channel", channel: "none", error: exec.error ?? "osascript not found" };
-  }
-  if (exec.exitCode !== 0) {
-    if (exec.exitCode > 0 && exec.stderr.includes("(-128)")) return { response: "no", channel: "macos" };
-    return failed("macos", `osascript exit ${exec.exitCode}: ${exec.stderr.trim()}`);
-  }
-  const stdout = exec.stdout.trim();
-  if (stdout === "Yes") return { response: "yes", channel: "macos" };
-  if (stdout === "No") return { response: "no", channel: "macos" };
-  return failed("macos", `unexpected osascript output: ${stdout}`);
-}
-function runLinuxDialog(options, executor) {
-  const exec = executor(
-    LINUX_ZENITY,
-    ["--question", `--title=${options.title}`, `--text=${options.message}`, "--no-wrap", "--no-markup"],
-    {
-      ...LINUX_ZENITY_GTK_ENV,
-      ...zenityMajorVersion(executor) === 3 && LINUX_ZENITY_GTK3_THEME,
-      ...LINUX_ZENITY_EXIT_CODES
-    }
-  );
-  if (programMissing(exec)) {
-    return { response: "no-channel", channel: "none", error: exec.error ?? "zenity not found" };
-  }
-  if (exec.exitCode === 0) return { response: "yes", channel: "linux-zenity" };
-  if (exec.exitCode === 1 && !/open display/i.test(exec.stderr)) return { response: "no", channel: "linux-zenity" };
-  return failed("linux-zenity", `zenity exit ${exec.exitCode}: ${exec.stderr.trim()}`);
-}
-
-// src/lib/request-gate.ts
-init_esm_shims();
-async function gateRequest(opts) {
-  const validateOpts = {
-    projectRoot: opts.projectRoot,
-    toolName: opts.toolName
-  };
-  if (opts.approvalModes !== void 0) validateOpts.approvalModes = opts.approvalModes;
-  if (opts.now !== void 0) validateOpts.now = opts.now;
-  if (opts.auditConfig !== void 0) validateOpts.auditConfig = opts.auditConfig;
-  const validation = validateDevApproval(opts.approval, validateOpts);
-  if (validation.status === "rejected") {
-    return {
-      status: "rejected",
-      reason: validation.reason,
-      reject_kind: inferRejectKind(validation.reason),
-      fabrication_signals: validation.fabrication_signals
-    };
-  }
-  const promptFn = opts.promptFn ?? promptYesNo;
-  const dialog = await promptFn(withFabricationWarning(opts, validation.fabrication_signals, validation.approval.action_scope));
-  if (dialog.input_fault === true) {
-    return {
-      status: "rejected",
-      reason: `the approval dialog could not show this request (${dialog.error ?? "its text was refused"}); shorten what the agent wrote (reasons, notes, message) and call again \u2014 the framework lines cannot be removed, and trust_allowed_for does not apply`,
-      reject_kind: "no_channel",
-      fabrication_signals: validation.fabrication_signals
-    };
-  }
-  if (validation.must_force_dialog || opts.forceDialog === true) {
-    if (dialog.response === "yes") {
-      return {
-        status: "approved",
-        approval: validation.approval,
-        channel: dialog.channel,
-        fabrication_signals: validation.fabrication_signals
-      };
-    }
-    const why = validation.must_force_dialog ? `the approval looked auto-generated (signals: ${validation.fabrication_signals.join(",")})` : opts.forceDialogReason ?? "this call bypasses a phase the tier requires";
-    if (dialog.response === "no") {
-      return {
-        status: "rejected",
-        reason: `dev declined the approval dialog (it was forced because ${why})`,
-        reject_kind: "dialog_no",
-        fabrication_signals: validation.fabrication_signals
-      };
-    }
-    if (dialog.response !== "no-channel") {
-      return dialogFailed(dialog, validation.fabrication_signals, `; ${why} \u2014 the dialog is required`);
-    }
-    return {
-      status: "rejected",
-      reason: `dialog channel unavailable (${dialog.error ?? "no channel"}); ${why} \u2014 the dialog is required and trust_allowed_for is ignored`,
-      reject_kind: "force_dialog_no_channel",
-      fabrication_signals: validation.fabrication_signals
-    };
-  }
-  if (dialog.response === "yes") {
-    return {
-      status: "approved",
-      approval: validation.approval,
-      channel: dialog.channel,
-      fabrication_signals: validation.fabrication_signals
-    };
-  }
-  if (dialog.response === "no") {
-    return {
-      status: "rejected",
-      reason: "dev declined the approval dialog",
-      reject_kind: "dialog_no",
-      fabrication_signals: validation.fabrication_signals
-    };
-  }
-  if (dialog.response !== "no-channel") {
-    return dialogFailed(dialog, validation.fabrication_signals, "");
-  }
-  const trustList = opts.approvalModes?.trust_allowed_for ?? [];
-  if (trustList.includes(opts.toolName)) {
-    return {
-      status: "approved",
-      approval: validation.approval,
-      channel: "trust",
-      fabrication_signals: validation.fabrication_signals
-    };
-  }
-  return {
-    status: "rejected",
-    reason: `dialog channel unavailable (${dialog.error ?? "no channel"}) and '${opts.toolName}' is not listed in approval_modes.trust_allowed_for`,
-    reject_kind: "no_channel",
-    fabrication_signals: validation.fabrication_signals
-  };
-}
-function signalReason(signal, opts) {
-  switch (signal) {
-    case "reason_too_short":
-      return `its reason is under ${MIN_REASON_LENGTH} characters`;
-    case "implausibly_fast":
-      return `it came less than ${fabricationThresholdMs(opts.approvalModes)} ms after the previous approval was used`;
-    case "approvals_store_corrupt":
-      return "the record of used approvals is unreadable";
-    case "approvals_store_absent":
-      return "the record of used approvals is missing although approvals were used before";
-    case "scope_mismatch":
-      return `its action_scope does not start with ${expectedScopeTokens(opts.toolName).map((t) => `'${t}:'`).join(" or ")}`;
-    case "burst_pattern":
-      return `${BURST_THRESHOLD_PRIOR} or more approvals were used in the last ${BURST_WINDOW_MS / 1e3} seconds`;
-  }
-}
-function withFabricationWarning(opts, signals, actionScope) {
-  if (signals.length === 0) return opts.dialog;
-  const warning = `\u26A0 This approval looks auto-generated: ${signals.map((s) => signalReason(s, opts)).join("; ")}.`;
-  const scope = signals.includes("scope_mismatch") ? `
-
-Agent's action_scope: "${specLabel(actionScope)}"` : "";
-  return { ...opts.dialog, message: `${warning}
-
-${opts.dialog.message}${scope}` };
-}
-function dialogFailed(dialog, signals, tail) {
-  return {
-    status: "rejected",
-    reason: `the approval dialog program ended without a Yes or No answer (${dialog.error ?? "no answer"})${tail}; the request is refused and trust_allowed_for does not apply`,
-    reject_kind: "dialog_failed",
-    fabrication_signals: signals
-  };
-}
-function inferRejectKind(reason) {
-  if (reason.includes("reused")) return "reused";
-  if (reason.includes("skew") || reason.includes("future")) return "expired";
-  return "schema";
 }
 
 // src/lib/run-alone.ts
 init_esm_shims();
-
-// src/lib/gate-dialog.ts
-init_esm_shims();
-function gateDialogFooter(projectRoot, config2) {
-  const notice = config2 === void 0 ? "" : narrowedProtectionNotice(effectiveProtectedList(config2));
-  return `
-
-${repositoryDialogLine(projectRoot)}${notice ? `
-${specLabel(notice, DIALOG_UNCUT)}` : ""}`;
-}
-function anchorHints(projectRoot, auditConfig) {
-  const hints = [];
-  const anchor2 = anchorFor(projectRoot);
-  if (anchor2.detail !== null && anchor2.status !== "not-applicable") {
-    hints.push(`\u2139 ${anchor2.detail}`);
-  }
-  const decision = decideAuditPath(projectRoot, auditConfig);
-  if (decision.escaped !== null) {
-    hints.push(
-      `\u26A0 .rsct.json audit.path ("${decision.escaped.replace(/\\/g, "/")}") resolves OUTSIDE the project and was ignored \u2014 the audit log stays at ${decision.path.replace(/\\/g, "/")}. An audit log outside the repository can be swapped for a blank one without touching the project.`
-    );
-  }
-  if (decision.unusable !== null) {
-    hints.push(
-      `\u26A0 .rsct.json audit.path (${JSON.stringify(decision.unusable.path)}) ${UNUSABLE_AUDIT_PATH[decision.unusable.reason]} and was ignored \u2014 the audit log stays at ${decision.path.replace(/\\/g, "/")}.`
-    );
-  }
-  return hints;
-}
-var UNUSABLE_AUDIT_PATH = {
-  stream: "names a stream inside a file, which no file listing or editor shows,",
-  name: 'holds a character or a name RSCT does not accept for the audit log (a control character, or on Windows < > " | ? *, a reserved device name such as NUL, or a name ending in a dot or a space),',
-  not_a_file: "names a folder, or a path through a file, where no log can be written,"
-};
 
 // src/lib/phase-machine.ts
 init_esm_shims();
@@ -51221,576 +52617,24 @@ function resolveMaxActions(input, configDefault) {
   );
 }
 
-// src/lib/git-programs.ts
-init_esm_shims();
-
-// src/lib/git-url.ts
-init_esm_shims();
-var NATIVE_SCHEMES = /* @__PURE__ */ new Set(["ssh", "git", "http", "https", "ftp", "ftps", "file", "git+ssh", "ssh+git"]);
-function helperUrl(value) {
-  if (value.includes("::")) return true;
-  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(value);
-  return scheme !== null && !NATIVE_SCHEMES.has(scheme[1].toLowerCase());
-}
-
-// src/lib/protected-paths.ts
-init_esm_shims();
-function exists(path2, kind) {
-  try {
-    const st = statSync(path2);
-    return kind === "file" ? st.isFile() : st.isDirectory();
-  } catch {
-    return false;
-  }
-}
-function holdsGitRepository(dir) {
-  return exists(join(dir, "HEAD"), "file") && exists(join(dir, "objects"), "dir") && exists(join(dir, "refs"), "dir");
-}
-
-// src/lib/git-programs.ts
-var GIT_PROGRAMS_BASELINE_EVENT = "git_programs.baseline";
-var VALUE_SHOWN = 200;
-var LABEL_SHOWN = 600;
-var HASH_SHOWN = 12;
-var CORE_PROGRAM_KEYS = /* @__PURE__ */ new Set(["sshcommand", "askpass", "gitproxy", "alternaterefscommand"]);
-var FILTER_KEYS = /* @__PURE__ */ new Set(["clean", "smudge", "process"]);
-var REMOTE_PROGRAM_KEYS = /* @__PURE__ */ new Set(["receivepack", "uploadpack", "vcs"]);
-var TRUE_WORDS = /* @__PURE__ */ new Set(["true", "yes", "on", "1"]);
-var BOOLEAN_WORDS = /* @__PURE__ */ new Set(["true", "false", "yes", "no", "on", "off", "1", "0", ""]);
-var CASE_BLIND3 = process.platform === "win32" || process.platform === "darwin";
-var PROGRAMS_MOVED_REASON = "the hooks or configured programs git would run changed after the approval was asked for, so the developer did not see what would run \u2014 ask again";
-function digest(...parts2) {
-  return createHash("sha256").update(parts2.join("\0")).digest("hex");
-}
-function maskCredentials(text2) {
-  return text2.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, "$1***@").replace(/^([^\s/@:]+)@([^\s/:]+:)/, "***@$2");
-}
-function shown(text2) {
-  const masked = maskCredentials(text2);
-  return masked.length > VALUE_SHOWN ? `${masked.slice(0, VALUE_SHOWN)}\u2026` : masked;
-}
-function credentialShown(value) {
-  const trimmed = value.trimStart();
-  return trimmed.startsWith("!") ? `!\u2026 (shell code, ${trimmed.length} characters)` : shown(value);
-}
-function posix2(path2) {
-  return path2.replace(/\\/g, "/");
-}
-function parseConfigList(raw) {
-  const fields = raw.split("\0");
-  const entries = [];
-  for (let i2 = 0; i2 + 1 < fields.length; i2 += 2) {
-    const origin = fields[i2];
-    const record2 = fields[i2 + 1];
-    const nl = record2.indexOf("\n");
-    entries.push(nl === -1 ? { origin, key: record2, value: null } : { origin, key: record2.slice(0, nl), value: record2.slice(nl + 1) });
-  }
-  return entries;
-}
-function splitKey(key) {
-  const first = key.indexOf(".");
-  const last = key.lastIndexOf(".");
-  if (first === -1) return { section: key.toLowerCase(), subsection: null, name: "" };
-  return {
-    section: key.slice(0, first).toLowerCase(),
-    subsection: first === last ? null : key.slice(first + 1, last),
-    name: key.slice(last + 1).toLowerCase()
-  };
-}
-function isProgramKey(key, value, scope) {
-  const { section, subsection, name: name2 } = splitKey(key);
-  const v = value ?? "";
-  switch (section) {
-    case "core":
-      if (name2 === "fsmonitor") return scope === "remote" && !BOOLEAN_WORDS.has(v.trim().toLowerCase());
-      return CORE_PROGRAM_KEYS.has(name2);
-    case "filter":
-      return FILTER_KEYS.has(name2);
-    case "merge":
-      return name2 === "driver";
-    case "gpg":
-      return name2 === "program" || subsection?.toLowerCase() === "ssh" && name2 === "defaultkeycommand";
-    case "commit":
-    case "push":
-      return name2 === "gpgsign" && (value === null || TRUE_WORDS.has(v.trim().toLowerCase()));
-    case "credential":
-      return name2 === "helper";
-    case "remote":
-      return REMOTE_PROGRAM_KEYS.has(name2) || (name2 === "url" || name2 === "pushurl") && helperUrl(v);
-    case "hook":
-      return true;
-    case "gc":
-      return name2 === "recentobjectshook";
-    default:
-      return false;
-  }
-}
-function configEntry(entry, scope, scopeKey) {
-  const { section } = splitKey(entry.key);
-  const value = entry.value ?? "";
-  const valueShown = section === "credential" ? credentialShown(value) : shown(value);
-  const where = scope === "remote" ? "local remote " : "";
-  return {
-    scopeKey,
-    identity: digest("config", scope, entry.key.toLowerCase(), value),
-    label: `${where}config ${shown(entry.key)} = ${specLabel(`"${valueShown}"`)} (${specLabel(entry.origin)})`
-  };
-}
-function hookEntries2(hooksDir, scope, scopeKey) {
-  let names;
-  try {
-    names = readdirSync(hooksDir);
-  } catch (err2) {
-    const code = err2.code;
-    return code === "ENOENT" || code === "ENOTDIR" ? [] : null;
-  }
-  const where = scope === "remote" ? "local remote " : "";
-  const entries = [];
-  for (const name2 of names.sort()) {
-    if (name2.endsWith(".sample")) continue;
-    const path2 = join(hooksDir, name2);
-    try {
-      if (lstatSync(path2).isSymbolicLink() && !existsSync(path2)) {
-        const target = readlinkSync(path2);
-        entries.push({
-          scopeKey,
-          identity: digest("hook", scope, name2, "dangling", target),
-          label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix2(path2))}, a link to the missing ${specLabel(posix2(target))})`
-        });
-        continue;
-      }
-      const st = statSync(path2);
-      if (!st.isFile()) continue;
-      const executable = process.platform === "win32" || (st.mode & 73) !== 0;
-      const hash = createHash("sha256").update(readFileSync(path2)).digest("hex");
-      entries.push({
-        scopeKey,
-        identity: digest("hook", scope, name2, hash, executable ? "executable" : "not executable"),
-        label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix2(path2))}, sha256 ${hash.slice(0, HASH_SHOWN)}${executable ? "" : ", not executable"})`
-      });
-    } catch {
-      return null;
-    }
-  }
-  return entries;
-}
-function scopeKeyOf(gitDir) {
-  const canonical = posix2(canonicalPath(gitDir)).replace(/\/+$/, "");
-  return CASE_BLIND3 ? canonical.toLowerCase() : canonical;
-}
-function readRepository(cwd2, executor, scope, gitDir) {
-  const where = specLabel(posix2(gitDir ?? cwd2));
-  const pin = gitDir !== void 0 ? ["--git-dir", gitDir] : [];
-  const rev = executor(cwd2, [...pin, "rev-parse", "--git-dir", "--git-path", "hooks"]);
-  const lines2 = rev.ok ? rev.stdout.split(/\r?\n/).filter((l) => l.length > 0) : [];
-  if (!rev.ok || lines2.length !== 2) return { ok: false, reason: `git could not read the repository at ${where} (${(rev.stderr || rev.error || "no answer").trim().slice(0, VALUE_SHOWN)})` };
-  const config2 = executor(cwd2, [...pin, "config", "--show-origin", "-z", "--list"]);
-  if (!config2.ok) return { ok: false, reason: `git could not read the configuration at ${where}` };
-  const realCwd = canonicalPath(cwd2);
-  const gitFolder = isAbsolute(lines2[0]) ? lines2[0] : resolve(realCwd, lines2[0]);
-  const scopeKey = scopeKeyOf(gitFolder);
-  const hooksDir = isAbsolute(lines2[1]) ? lines2[1] : resolve(scope === "remote" ? gitFolder : realCwd, lines2[1]);
-  const hooks = hookEntries2(hooksDir, scope, scopeKey);
-  if (hooks === null) return { ok: false, reason: `the hooks folder ${specLabel(posix2(hooksDir))} or a file in it could not be read` };
-  const entries = [
-    ...hooks,
-    ...parseConfigList(config2.stdout).filter((e) => isProgramKey(e.key, e.value, scope)).map((e) => configEntry(e, scope, scopeKey))
-  ];
-  return { ok: true, scopeKey, gitFolder, hooksDir, entries };
-}
-function localPathRemote(url, cwd2, home = homedir()) {
-  const file = /^file:\/\/(.*)$/i.exec(url);
-  if (file) return resolve(file[1].replace(/^\/([A-Za-z]:)/, "$1"));
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url) || url.includes("::")) return null;
-  if (url === "~" || url.startsWith("~/") || url.startsWith("~\\")) return resolve(home, url.slice(2));
-  if (process.platform === "win32" && /^[A-Za-z]:/.test(url)) return resolve(cwd2, url);
-  if (/^[A-Za-z]:[\\/]/.test(url) || url.startsWith("/") || url.startsWith("\\") || url.startsWith(".")) return resolve(cwd2, url);
-  if (/^[^/\\]*:/.test(url)) return null;
-  return resolve(cwd2, url);
-}
-function gitDirOfLocal(path2) {
-  for (const candidate of [join(path2, ".git"), path2, join(`${path2}.git`, ".git"), `${path2}.git`]) {
-    let st;
-    try {
-      st = statSync(candidate);
-    } catch {
-      continue;
-    }
-    if (st.isFile()) {
-      try {
-        const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(candidate, "utf8"))?.[1];
-        return pointer === void 0 ? null : resolve(dirname(candidate), pointer);
-      } catch {
-        return null;
-      }
-    }
-    if (st.isDirectory() && holdsGitRepository(candidate)) return resolve(candidate);
-  }
-  return null;
-}
-function unresolvedLocal(url) {
-  const file = /^file:\/\/(.*)$/i.exec(url);
-  if (file) return !/^(\/|[A-Za-z]:)/.test(file[1]);
-  return /^~[^/\\]/.test(url);
-}
-var ABSENT = "-";
-function within(parent, child) {
-  const rel = relative(parent, child);
-  return rel === "" || rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-}
-function treeRecords(stdout) {
-  const records = [];
-  for (const record2 of stdout.split("\0")) {
-    const tab = record2.indexOf("	");
-    if (tab === -1) continue;
-    const [mode, type, oid] = record2.slice(0, tab).split(" ");
-    records.push({ mode, type, oid, name: record2.slice(tab + 1) });
-  }
-  return records;
-}
-function folder(caseBlind) {
-  return (s) => caseBlind ? s.toLowerCase() : s;
-}
-function hookTree(executor, top, rev, rels, caseBlind) {
-  const fold = folder(caseBlind);
-  const hooks = /* @__PURE__ */ new Map();
-  const links = [];
-  for (const rel of rels) {
-    let trees = [`${rev}^{tree}`];
-    for (const part of rel === "" ? [] : rel.split("/")) {
-      const next = [];
-      for (const tree of trees) {
-        const listed2 = executor(top, ["ls-tree", "-z", tree]);
-        if (!listed2.ok) return null;
-        for (const r of treeRecords(listed2.stdout)) {
-          if (fold(r.name) !== fold(part)) continue;
-          if (r.type === "tree") next.push(r.oid);
-          else links.push(`${rel}:${r.name} ${r.mode} ${r.oid}`);
-        }
-      }
-      trees = next;
-    }
-    for (const tree of trees) {
-      const listed2 = executor(top, ["ls-tree", "-z", tree]);
-      if (!listed2.ok) return null;
-      for (const r of treeRecords(listed2.stdout)) {
-        if (r.type !== "blob" || fold(r.name).endsWith(".sample")) continue;
-        const key = fold(r.name);
-        const blob = `${r.mode} ${r.oid}`;
-        const had = hooks.get(key);
-        hooks.set(key, had === void 0 || had === blob ? blob : [.../* @__PURE__ */ new Set([...had.split("|"), blob])].sort().join("|"));
-      }
-    }
-  }
-  return { hooks, links: links.sort().join("\n") };
-}
-function childOf(path2, rel) {
-  if (rel === "") return path2.includes("/") ? null : path2;
-  if (!path2.startsWith(`${rel}/`)) return null;
-  const rest = path2.slice(rel.length + 1);
-  return rest.includes("/") ? null : rest;
-}
-function parentOf(path2) {
-  return path2.includes("/") ? path2.slice(0, path2.lastIndexOf("/")) : "";
-}
-function sideChanges(executor, top, from, to, caseBlind) {
-  const r = executor(top, ["diff", "-z", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", from, to, "--"]);
-  if (!r.ok) return null;
-  const fold = folder(caseBlind);
-  const fields = r.stdout.split("\0");
-  const changes = { added: /* @__PURE__ */ new Set(), deleted: /* @__PURE__ */ new Set(), changed: /* @__PURE__ */ new Set() };
-  for (let i2 = 0; i2 + 1 < fields.length; i2 += 2) {
-    const path2 = fold(fields[i2 + 1]);
-    if (fields[i2] === "A") changes.added.add(path2);
-    if (fields[i2] === "D") changes.deleted.add(path2);
-    changes.changed.add(path2);
-  }
-  return changes;
-}
-function movedIn(side, other, rels) {
-  const added = [...side.added].flatMap((p) => rels.map((rel) => childOf(p, rel)).filter((n) => n !== null));
-  if (added.length === 0) return [];
-  const names = /* @__PURE__ */ new Set();
-  if ([...side.deleted].some((p) => other.changed.has(p))) for (const name2 of added) names.add(name2);
-  const emptied = new Set([...side.deleted].map(parentOf));
-  for (const p of other.added) if (emptied.has(parentOf(p))) names.add(p.slice(p.lastIndexOf("/") + 1));
-  return [...names];
-}
-function loggedVersions(executor, top, range, pathspecs, rels, caseBlind) {
-  const r = executor(top, ["log", "--raw", "-z", "--no-renames", "--no-abbrev", "--format=commit %H", range, "--", ...pathspecs]);
-  if (!r.ok) return null;
-  const fold = folder(caseBlind);
-  const versions = [];
-  let commit = "";
-  const fields = r.stdout.split("\0");
-  for (let i2 = 0; i2 < fields.length; i2++) {
-    const field = fields[i2].replace(/^\n/, "");
-    if (field.startsWith("commit ")) {
-      commit = field.slice("commit ".length).trim();
-      continue;
-    }
-    if (!field.startsWith(":")) continue;
-    const [, newMode, , newOid] = field.slice(1).split(" ");
-    const path2 = fold(fields[++i2] ?? "");
-    for (const rel of rels) {
-      const name2 = childOf(path2, rel);
-      if (name2 !== null) versions.push({ commit, name: name2, blob: /^0+$/.test(newOid ?? "") ? ABSENT : `${newMode} ${newOid}` });
-    }
-  }
-  return versions;
-}
-function mergeBases(executor, top, tip) {
-  const r = executor(top, ["merge-base", "--all", "HEAD", tip]);
-  if (r.ok) return r.stdout.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
-  return r.exitCode === 1 ? [] : null;
-}
-function revList(executor, top, args2) {
-  const r = executor(top, ["rev-list", ...args2]);
-  return r.ok ? r.stdout.split("\n").map((s) => s.trim()).filter((s) => s.length > 0) : null;
-}
-function configTrue(executor, top, key) {
-  const r = executor(top, ["config", "--bool", "--get", key]);
-  return r.ok && r.stdout.trim() === "true";
-}
-function blobShown(blob) {
-  if (blob === ABSENT) return "none";
-  if (blob.includes("|")) return "several, differing in letter case";
-  return blob.split(" ")[1].slice(0, HASH_SHOWN);
-}
-function incomingHooks(executor, projectRoot, repo, incoming) {
-  const { tip, operation } = incoming;
-  const hooksDir = canonicalPath(repo.hooksDir);
-  if (within(canonicalPath(repo.gitFolder), hooksDir)) return [];
-  const toplevel = executor(projectRoot, ["rev-parse", "--show-toplevel"]);
-  const head = executor(projectRoot, ["rev-parse", "--verify", "-q", "HEAD"]);
-  if (!toplevel.ok || !head.ok) return null;
-  const headOid = head.stdout.trim();
-  const top = canonicalPath(toplevel.stdout.trim());
-  const real = posix2(relative(top, hooksDir));
-  const configured = posix2(relative(top, repo.hooksDir));
-  const rels = [.../* @__PURE__ */ new Set([...within(top, hooksDir) ? [real] : [], ...within(top, repo.hooksDir) && !configured.startsWith("..") ? [configured] : []])];
-  if (rels.length === 0) return [];
-  const rel = rels[0];
-  const caseBlind = CASE_BLIND3 || configTrue(executor, top, "core.ignorecase");
-  const fold = folder(caseBlind);
-  const foldedRels = rels.map(fold);
-  const pathspecs = rels.map((r) => `:(${caseBlind ? "icase," : ""}literal)${r === "" ? "." : r}`);
-  const bases = mergeBases(executor, top, tip);
-  if (bases === null) return null;
-  const replayed = operation === "rebase" ? loggedVersions(executor, top, `${tip}..HEAD`, pathspecs, foldedRels, caseBlind) : [];
-  const upstream = operation === "rebase" ? loggedVersions(executor, top, `HEAD..${tip}`, pathspecs, foldedRels, caseBlind) : [];
-  const merges = operation === "rebase" ? revList(executor, top, ["--merges", "--max-count=1", `${tip}..HEAD`]) : [];
-  if (replayed === null || upstream === null || merges === null) return null;
-  const read = (rev) => hookTree(executor, top, rev, rels, caseBlind);
-  const now = read("HEAD");
-  const then = read(tip);
-  const baseTrees = bases.map(read);
-  if (now === null || then === null || baseTrees.some((t) => t === null)) return null;
-  const moved = /* @__PURE__ */ new Set();
-  for (const base of bases) {
-    const ours = sideChanges(executor, top, base, "HEAD", caseBlind);
-    const theirs = sideChanges(executor, top, base, tip, caseBlind);
-    if (ours === null || theirs === null) return null;
-    for (const name2 of [...movedIn(ours, theirs, foldedRels), ...movedIn(theirs, ours, foldedRels)]) moved.add(name2);
-  }
-  const entries = [];
-  const seenIds = /* @__PURE__ */ new Set();
-  const push = (entry) => {
-    if (seenIds.has(entry.identity)) return;
-    seenIds.add(entry.identity);
-    entries.push(entry);
-  };
-  const baseLinks = bases.length === 0 ? [""] : baseTrees.map((t) => t.links);
-  if (then.links !== now.links && baseLinks.some((l) => l !== then.links)) {
-    push({
-      scopeKey: repo.scopeKey,
-      identity: digest("hooks-folder", ...rels, tip, then.links),
-      label: `the hooks folder ${specLabel(`"${rels.join('", "')}"`)} changes at ${tip.slice(0, HASH_SHOWN)}: git may run hooks from a place this list cannot read`
-    });
-  }
-  const upstreamTouched = new Set(upstream.map((v) => v.name));
-  const names = /* @__PURE__ */ new Set([...then.hooks.keys(), ...now.hooks.keys(), ...baseTrees.flatMap((t) => [...t.hooks.keys()]), ...replayed.map((v) => v.name), ...upstreamTouched, ...moved]);
-  for (const name2 of [...names].sort((a, b) => a.localeCompare(b))) {
-    const where = specLabel(rel === "" ? name2 : `${rel}/${name2}`);
-    const tipBlob = then.hooks.get(name2) ?? ABSENT;
-    const headBlob = now.hooks.get(name2) ?? ABSENT;
-    const baseBlobs = bases.length === 0 ? [ABSENT] : baseTrees.map((t) => t.hooks.get(name2) ?? ABSENT);
-    const distinctBases = [...new Set(baseBlobs)].sort();
-    const base = distinctBases[0];
-    const merged = (why) => {
-      push({
-        scopeKey: repo.scopeKey,
-        identity: digest("merged-hook", operation, name2, headOid, tip),
-        label: `hook ${specLabel(`"${name2}"`)} ${why}, so the content git runs is not known before it runs (${where}: HEAD blob ${blobShown(headBlob)}, ${tip.slice(0, HASH_SHOWN)} blob ${blobShown(tipBlob)})`
-      });
-    };
-    const exact = (blob, at, how) => {
-      push({
-        scopeKey: repo.scopeKey,
-        identity: digest("incoming-hook", name2, blob),
-        label: `hook ${specLabel(`"${name2}"`)} as ${how} (${where} at ${at.slice(0, HASH_SHOWN)}, blob ${blobShown(blob)})`
-      });
-    };
-    if (moved.has(name2)) {
-      merged(operation === "rebase" ? "is merged during the rebase with content another file or folder may move into it" : "may receive content git moves in from another file or folder while it merges");
-      continue;
-    }
-    if (operation === "merge") {
-      if (tipBlob === headBlob) continue;
-      if (distinctBases.length > 1) merged("differs between the merge bases: git merges the versions while it runs");
-      else if (tipBlob === base) continue;
-      else if (headBlob === base) {
-        if (tipBlob !== ABSENT) exact(tipBlob, tip, "this operation brings it");
-      } else merged("changed on both sides: git merges the two versions while it runs");
-      continue;
-    }
-    if (tipBlob !== ABSENT && tipBlob !== headBlob) exact(tipBlob, tip, "this operation brings it");
-    const carried = replayed.filter((v) => v.name === name2);
-    if (distinctBases.length > 1 || carried.length > 0 && (merges.length > 0 || upstreamTouched.has(name2))) {
-      merged("is merged during the rebase");
-      continue;
-    }
-    const seen = /* @__PURE__ */ new Set([headBlob, tipBlob, ABSENT]);
-    for (const v of carried) {
-      if (seen.has(v.blob)) continue;
-      seen.add(v.blob);
-      exact(v.blob, v.commit, "a replayed commit brings it");
-    }
-  }
-  if (configTrue(executor, top, operation === "rebase" ? "rebase.autoStash" : "merge.autoStash")) {
-    for (const [name2, blob] of [...now.hooks].sort(([a], [b]) => a.localeCompare(b))) {
-      push({
-        scopeKey: repo.scopeKey,
-        identity: digest("incoming-hook", name2, blob),
-        label: `hook ${specLabel(`"${name2}"`)} as committed at HEAD, which git runs when ${operation === "rebase" ? "rebase" : "merge"}.autoStash puts local changes aside (${specLabel(rel === "" ? name2 : `${rel}/${name2}`)} at ${headOid.slice(0, HASH_SHOWN)}, blob ${blobShown(blob)})`
-      });
-    }
-  }
-  return entries;
-}
-function readGitPrograms(projectRoot, executor, targets) {
-  const repo = readRepository(projectRoot, executor, "repository");
-  if (!repo.ok) return repo;
-  const entries = [...repo.entries];
-  if (targets?.incoming !== void 0) {
-    const brought = incomingHooks(executor, projectRoot, repo, targets.incoming);
-    if (brought === null) return { ok: false, reason: `git could not read the hooks this operation brings from ${specLabel(targets.incoming.tip.slice(0, HASH_SHOWN))}` };
-    entries.push(...brought);
-  }
-  const scopeKeys = /* @__PURE__ */ new Set([repo.scopeKey]);
-  for (const url of targets?.urls ?? []) {
-    if (helperUrl(url)) {
-      entries.push({ scopeKey: repo.scopeKey, identity: digest("push-url", url), label: `push URL run by a transport helper ${specLabel(`"${shown(url)}"`)}` });
-    }
-    const local = localPathRemote(url, projectRoot);
-    if (local === null) continue;
-    if (unresolvedLocal(url)) return { ok: false, reason: `the push URL names a local path RSCT does not resolve, another user's home or a relative file:// URL (${specLabel(`"${shown(url)}"`)})` };
-    const gitDir = gitDirOfLocal(local);
-    if (gitDir === null) return { ok: false, reason: `the push URL names a local path git cannot read as a repository (${specLabel(posix2(local))})` };
-    const remote = readRepository(projectRoot, executor, "remote", gitDir);
-    if (!remote.ok) return remote;
-    scopeKeys.add(remote.scopeKey);
-    entries.push(...remote.entries);
-  }
-  return { ok: true, scopeKey: repo.scopeKey, scopeKeys: [...scopeKeys], entries };
-}
-function readProgramsBaseline(projectRoot, auditConfig) {
-  let raw;
-  try {
-    const path2 = decideAuditPath(projectRoot, auditConfig).path;
-    if (!existsSync(path2)) return null;
-    raw = readFileSync(path2, "utf8");
-  } catch {
-    return null;
-  }
-  let newest = null;
-  for (const line2 of raw.split("\n")) {
-    if (!line2.includes(GIT_PROGRAMS_BASELINE_EVENT)) continue;
-    try {
-      const entry = JSON.parse(line2.replace(/\r$/, ""));
-      if (entry.event !== GIT_PROGRAMS_BASELINE_EVENT) continue;
-      const scopes = entry.scopes;
-      if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) continue;
-      const map = /* @__PURE__ */ new Map();
-      for (const [key, ids] of Object.entries(scopes)) {
-        if (Array.isArray(ids)) map.set(key, new Set(ids.filter((x) => typeof x === "string")));
-      }
-      newest = map;
-    } catch {
-      continue;
-    }
-  }
-  return newest;
-}
-function newProgramEntries(read, baseline) {
-  return read.entries.filter((e) => !(baseline?.get(e.scopeKey)?.has(e.identity) ?? false));
-}
-function listKey(read) {
-  return [...read.scopeKeys.map((k) => `scope:${k}`), ...read.entries.map((e) => `${e.scopeKey}\0${e.identity}`)].sort();
-}
-function sameProgramList(a, b) {
-  const left = listKey(a);
-  const right = listKey(b);
-  return left.length === right.length && left.every((id, i2) => id === right[i2]);
-}
-function baselineEntry2(read, baseline) {
-  const scopes = {};
-  for (const [key, ids] of baseline ?? /* @__PURE__ */ new Map()) scopes[key] = [...ids].sort();
-  for (const key of read.scopeKeys) scopes[key] = read.entries.filter((e) => e.scopeKey === key).map((e) => e.identity).sort();
-  return { event: GIT_PROGRAMS_BASELINE_EVENT, scopes };
-}
-function programsDialogLines(projectRoot, tool, action, read, fresh) {
-  if (read.entries.length === 0) return [];
-  const freshIds = new Set(fresh.map((e) => `${e.scopeKey}\0${e.identity}`));
-  const isFresh = (e) => freshIds.has(`${e.scopeKey}\0${e.identity}`);
-  const ordered = [
-    ...read.entries.filter(isFresh).map((e) => `NEW OR CHANGED: ${e.label}`),
-    ...read.entries.filter((e) => !isFresh(e)).map((e) => e.label)
-  ];
-  const head = `${fresh.length > 0 ? "\u26A0 " : ""}Programs git runs inside this ${action}: ${read.entries.length} \u2014 ${fresh.length} new or changed since your last approved call (hook entry files only):`;
-  const report = ordered.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, tool, "git-programs", `Programs git runs inside one ${tool} call`, ordered) : null;
-  return [head, dialogList(ordered, DIALOG_LIST_SHOWN, LABEL_SHOWN), ...report !== null ? [`Full list: ${report}`] : []];
-}
-function checkGitPrograms(projectRoot, executor, auditConfig, targets) {
-  const read = readGitPrograms(projectRoot, executor, targets);
-  if (!read.ok) return read;
-  const baseline = readProgramsBaseline(projectRoot, auditConfig);
-  return { ok: true, read, baseline, fresh: newProgramEntries(read, baseline) };
-}
-function programsStillSame(check, projectRoot, executor, targets) {
-  const now = readGitPrograms(projectRoot, executor, targets);
-  if (!now.ok) return { ok: false, kind: "programs_unreadable", reason: now.reason };
-  return sameProgramList(check.read, now) ? { ok: true } : { ok: false, kind: "programs_moved", reason: PROGRAMS_MOVED_REASON };
-}
-
 // src/tools/request-commit.ts
 var STAGED_PATHS_UNREADABLE = "git could not list the files this commit carries, so the commit is refused rather than let through unchecked \u2014 retry, or the developer commits this by hand in their own terminal";
 var STAGED_STATE_UNREADABLE = "git could not record what is staged for this commit, so it is refused rather than committed unchecked \u2014 retry, or the developer commits this by hand in their own terminal";
 var BRANCH_MOVED = "the branch changed while this commit was being prepared, so the branch checked and shown is not the one git would commit on \u2014 look at git status and ask again";
 function commitExceptionLines(projectRoot, facts) {
-  const lines2 = [];
-  if (facts.branchProtected) lines2.push(protectedBranchLine(facts.branchLabel, "committing here"));
-  lines2.push(...secretFindingLines(projectRoot, "commit", facts.findings));
-  if (facts.contract.ids.length > 0) {
-    const { ids, consumers } = facts.contract;
-    const cut = ids.length > DIALOG_LIST_SHOWN || consumers.length > DIALOG_LIST_SHOWN;
-    const report = cut ? writeListReport(projectRoot, "commit", "contracts", "Contract surfaces for one commit approval", [
-      ...ids.map((id) => `surface ${JSON.stringify(id)}`),
-      ...consumers.map((c) => `consumer ${JSON.stringify(c)}`)
-    ]) : null;
-    const limit = shownLimit(report);
-    lines2.push(`\u26A0 This commit changes contract surface ${inlineList(ids, limit)}; declared consumers: ${consumers.length > 0 ? inlineList(consumers, limit) : "none listed"}.`);
-    if (report !== null) lines2.push(`Full list: ${report}`);
-  }
+  const lines3 = [];
+  if (facts.branchProtected) lines3.push(protectedBranchLine(facts.branchLabel, "committing here"));
+  lines3.push(...secretFindingLines(projectRoot, "commit", facts.findings));
+  lines3.push(...contractSurfaceLines(projectRoot, "commit", "This commit changes", facts.contract.ids, facts.contract.consumers));
   if (facts.contract.inactive) {
-    lines2.push("\u26A0 The contract gate is inactive: no readable contracts.json for this universe, so cross-repo impact is not checked.");
+    lines3.push(CONTRACT_GATE_INACTIVE_LINE);
   }
   const reasons = [
     ...agentReasonLine("the protected branch", facts.branchProtected ? facts.overrides.branch : void 0),
     ...agentReasonLine("the secret findings", facts.findings.length > 0 ? facts.overrides.secrets : void 0),
     ...agentReasonLine("the contract surface", facts.contract.ids.length > 0 ? facts.overrides.contract : void 0)
   ];
-  return { facts: lines2, reasons };
+  return { facts: lines3, reasons };
 }
 var requestCommitInputSchema = external_exports.object({
   project_root: external_exports.string().optional().describe("Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."),
@@ -51809,7 +52653,7 @@ function runRetention(prune, projectRoot, config2, now) {
 }
 var requestCommitTool = {
   name: "rsct_request_commit",
-  description: "\xA7C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index \u2014 never the working tree \u2014 for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog \u2014 trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused \u2014 OR \u2014 when dev_approval is omitted \u2014 an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD and fetched upstream; the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed \u2014 dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down \u2014 a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.",
+  description: "\xA7C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index \u2014 never the working tree \u2014 for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog \u2014 trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused \u2014 OR \u2014 when dev_approval is omitted \u2014 an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD, fetched upstream and the fetched default branch; in a multi-repo project the universe is fetched first, with no dialog, and when that fails the commit goes on and the dialog and hints say so (rsct_universe_sync); the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed \u2014 dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down \u2014 a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.",
   inputSchema: {
     type: "object",
     properties: {
@@ -52133,6 +52977,8 @@ async function requestCommitHandler(rawInput, internal = {}) {
     );
   }
   const findings = scan.findings;
+  const sync = syncForGate({ projectRoot, config: config2 ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, "a commit");
+  advisories.push(...sync.lines);
   const universe = gatherContractFacts({
     projectRoot,
     config: config2 ?? null,
@@ -52246,6 +53092,7 @@ async function requestCommitHandler(rawInput, internal = {}) {
           ...retentionLine ? [retentionLine] : [],
           ...exceptions.facts,
           ...programsDialogLines(projectRoot, "commit", "commit", programs.read, freshPrograms),
+          ...sync.lines,
           ...universe.lines
         ].join("\n") + gateDialogFooter(projectRoot, config2) + (exceptions.reasons.length > 0 ? `
 
@@ -52725,7 +53572,7 @@ ${commitMessageView(input.message)}`
       sha_before: commit.sha_before,
       sha_after: commit.sha_after,
       fabrication_signals: fabricationSignals,
-      ...universe.multiRepo && { universe: universe.record },
+      ...universe.multiRepo && { universe: universe.record, universe_sync: sync.reports.map((r) => ({ path: r.path, status: r.status, failure: r.failure, last_good: r.last_good })) },
       ...tokenSummary !== null && {
         plan_slug: tokenSummary.plan_slug,
         plan_token_actions_used: tokenSummary.actions_used,
@@ -52853,57 +53700,6 @@ function planCleanupReport(projectRoot, slug, config2, executor = defaultGitExec
   return { slug, artifacts, completion, can_suggest_delete, hint };
 }
 
-// src/lib/push-probe.ts
-init_esm_shims();
-var PUSH_PROBE_TIMEOUT_MS = 2e4;
-var LINE = /^([ +\-*!=])\t([^\t]*)\t(.*)$/;
-var RANGE = /^([0-9a-f]{4,64})\.{2,3}([0-9a-f]{4,64})/i;
-function parsePushPorcelain(stdout) {
-  const refs = [];
-  let url = null;
-  for (const raw of stdout.replace(/\r\n?/g, "\n").split("\n")) {
-    if (raw.startsWith("To ")) {
-      url = raw.slice(3);
-      continue;
-    }
-    if (url === null) continue;
-    const m = LINE.exec(raw);
-    if (!m) continue;
-    const colon = m[2].lastIndexOf(":");
-    if (colon < 0) continue;
-    const range = RANGE.exec(m[3].trim());
-    refs.push({
-      url,
-      flag: m[1],
-      to: m[2].slice(colon + 1),
-      old: range ? range[1] : null,
-      next: range ? range[2] : null
-    });
-  }
-  return refs.length > 0 ? { status: "parsed", refs } : { status: "unavailable" };
-}
-function probeEnv(base) {
-  const env = { ...base, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" };
-  delete env.GIT_ASKPASS;
-  delete env.SSH_ASKPASS;
-  return env;
-}
-var PROBE_GIT_OPTIONS = ["-c", "core.askPass=", "-c", "credential.helper=", "-c", "credential.interactive=never"];
-var defaultPushProbe = (projectRoot, remote, refspec) => {
-  const r = spawnGitSync([...PROBE_GIT_OPTIONS, "push", "--dry-run", "--porcelain", "--no-verify", "--recurse-submodules=no", "--", remote, refspec], {
-    cwd: projectRoot,
-    env: probeEnv(process.env),
-    encoding: "utf8",
-    timeout: PUSH_PROBE_TIMEOUT_MS,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 4 * 1024 * 1024
-  });
-  if (r.error || typeof r.stdout !== "string") return { status: "unavailable" };
-  if (r.status !== 0 && r.status !== 1) return { status: "unavailable" };
-  return parsePushPorcelain(r.stdout);
-};
-
 // src/lib/pre-merge-ack.ts
 init_esm_shims();
 var preMergeAckSchema = external_exports.object({
@@ -53002,74 +53798,6 @@ function preMergeAckHint(decision) {
     return 'Pre-integration hygiene checklist (pre_merge_ack) is required before this integration. Supply pre_merge_ack: { plan_complete, adr_confirmed, issues_resolved, hygiene_swept, files_swept } \u2014 set each boolean true ONLY after confirming it with the dev (they are self-attestations, not machine-checked). When adr_confirmed, issues_resolved or hygiene_swept is true, add a non-empty `note` stating WHAT (e.g. "ADR-012 recorded; issue #7 closed; swept 4 files"). files_swept must list every path this integration carries that you swept for dead code \u2014 get it from `git diff --name-only <base>...<head>`. No OS dialog was shown \u2014 nothing ran.';
   }
   return `Pre-integration hygiene checklist (pre_merge_ack) is incomplete \u2014 you declared/omitted: ${(decision.failing ?? []).join(", ")}. Resolve each item (finish the work, record pending ADRs via \xA7H, close associated issues, sweep the carried files for dead code) and re-attest. Booleans you mark false mean "not ready" and are honored as a stop. Paths are compared case-sensitively after normalizing separators and Unicode form, so copy them back exactly as listed.`;
-}
-
-// src/lib/push-target.ts
-init_esm_shims();
-var SCHEME_URL = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)(.*)$/i;
-var SCP_LIKE = /^(?:([^@/:]+)@)?([^/:]+):(.*)$/;
-var WINDOWS_DRIVE = /^[A-Za-z]$/;
-function maskUrl(url) {
-  const scheme = SCHEME_URL.exec(url);
-  if (scheme) {
-    const authority = scheme[2];
-    const at = authority.lastIndexOf("@");
-    return at === -1 ? url : `${scheme[1]}://***@${authority.slice(at + 1)}${scheme[3]}`;
-  }
-  const scp = SCP_LIKE.exec(url);
-  if (scp && scp[1] !== void 0 && !WINDOWS_DRIVE.test(scp[2])) return `***@${scp[2]}:${scp[3]}`;
-  return url;
-}
-function trimRepoPath(path2) {
-  return path2.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
-}
-function repoIdentity(url) {
-  const scheme = SCHEME_URL.exec(url);
-  if (scheme) {
-    if (scheme[1].toLowerCase() === "file") return `local:${scheme[2]}${scheme[3]}`;
-    const authority = scheme[2];
-    const host = authority.slice(authority.lastIndexOf("@") + 1);
-    return `${host}/${trimRepoPath(scheme[3].replace(/^\/+/, ""))}`;
-  }
-  const scp = SCP_LIKE.exec(url);
-  if (scp && !WINDOWS_DRIVE.test(scp[2])) return `${scp[2]}/${trimRepoPath(scp[3])}`;
-  return `local:${url}`;
-}
-function sameRepository(fetchUrl, pushUrls) {
-  const fetched = repoIdentity(fetchUrl);
-  return pushUrls.length > 0 && pushUrls.every((u) => repoIdentity(u) === fetched);
-}
-function lines(text2) {
-  return text2.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
-}
-function readPushUrls(projectRoot, remote, executor) {
-  const r = executor(projectRoot, ["remote", "get-url", "--push", "--all", remote]);
-  const urls = r.ok ? lines(r.stdout) : [];
-  return urls.length > 0 ? { ok: true, value: urls } : { ok: false, reason: `git could not say where '${remote}' pushes (git remote get-url --push --all needs git 2.7 or newer)` };
-}
-function readFetchUrl(projectRoot, remote, executor) {
-  const r = executor(projectRoot, ["remote", "get-url", remote]);
-  return r.ok ? lines(r.stdout)[0] ?? null : null;
-}
-function readPushOptions(projectRoot, executor) {
-  const r = executor(projectRoot, ["config", "-z", "--get-all", "push.pushOption"]);
-  if (!r.ok) return r.exitCode === 1 ? { ok: true, value: [] } : { ok: false, reason: "git could not read push.pushOption" };
-  const values = r.stdout.split("\0");
-  if (values.at(-1) === "") values.pop();
-  const reset = values.lastIndexOf("");
-  return { ok: true, value: values.slice(reset + 1) };
-}
-var SKIPS_SUBMODULES = /* @__PURE__ */ new Set(["no", "false"]);
-function readSubmoduleMode(projectRoot, executor) {
-  const push = executor(projectRoot, ["config", "--get", "push.recurseSubmodules"]);
-  if (push.ok) {
-    const value = push.stdout.trim().toLowerCase();
-    return SKIPS_SUBMODULES.has(value) ? "no" : "check";
-  }
-  if (push.exitCode !== 1) return "check";
-  const recurse = executor(projectRoot, ["config", "--bool", "--get", "submodule.recurse"]);
-  if (recurse.ok) return recurse.stdout.trim() === "false" ? "no" : "check";
-  return recurse.exitCode === 1 ? "no" : "check";
 }
 
 // src/lib/roadmap-check.ts
@@ -53377,7 +54105,7 @@ function shownList(label, items) {
 }
 var requestPushTool = {
   name: "rsct_request_push",
-  description: "\xA7C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/\u2026', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). On rejection the approval is NOT consumed.",
+  description: "\xA7C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/\u2026', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). In a multi-repo project the linked universe is fetched before the dialog and the push is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the pushed commits touch. A push of the universe itself is refused (universe_push): the developer sends it. On rejection the approval is NOT consumed.",
   inputSchema: {
     type: "object",
     properties: {
@@ -53541,7 +54269,7 @@ async function requestPushHandler(rawInput, internal = {}) {
           { protected: true, audit: { programs_new: beforeProbe?.ok === true ? beforeProbe.fresh.length : null } }
         );
       }
-      const carried = carriedByProbe({
+      const carried2 = carriedByProbe({
         projectRoot,
         destinationRef,
         head: sourceSha ?? rangeHead,
@@ -53549,8 +54277,8 @@ async function requestPushHandler(rawInput, internal = {}) {
         treeReader: internal.treeReader ?? getTreePaths,
         rangeReader
       });
-      range = carried.range;
-      probeParsed = carried.parsed;
+      range = carried2.range;
+      probeParsed = carried2.parsed;
     }
     crossCheck = describeCrossCheck(range);
     if (range.status === "ok" && range.paths.length > MAX_FILES_SWEPT) {
@@ -53608,6 +54336,10 @@ async function requestPushHandler(rawInput, internal = {}) {
   const urls = readPushUrls(projectRoot, remote, gitExecutor);
   if (!urls.ok) return reject2("push_url_unreadable", `${urls.reason}, so the dialog cannot show where this push goes \u2014 nothing was pushed.`, { protected: branchProtected });
   pushUrls = urls.value;
+  const own2 = pushedUniverse(projectRoot, config2 ?? null, pushUrls, sourceSha, gitExecutor);
+  if (own2 !== null) {
+    return reject2("universe_push", `this push would send the universe at ${specLabel(own2, DIALOG_PATH_LIMIT)}, the repository the whole organization reads its contracts from \u2014 the agent never sends it. The developer reviews the change and pushes it in their own terminal. Nothing was pushed and no dialog was shown.`, { protected: branchProtected });
+  }
   const programs = checkGitPrograms(projectRoot, gitExecutor, config2?.audit, { urls: pushUrls });
   if (!programs.ok) {
     return reject2("programs_unreadable", `${programs.reason}, so the hooks and programs git would run inside this push cannot be listed \u2014 nothing was pushed and no dialog was shown.`, { protected: branchProtected });
@@ -53621,6 +54353,7 @@ async function requestPushHandler(rawInput, internal = {}) {
   if (!options.ok) return reject2("push_options_unreadable", `${options.reason}, so the dialog cannot show what this push sends \u2014 nothing was pushed.`, { protected: branchProtected });
   const submodules = readSubmoduleMode(projectRoot, gitExecutor);
   let roadmap = { facts: [], note: [] };
+  let carried = null;
   let pushedCommit = null;
   if (!deleting) {
     const sent = sourceSha ?? (refspec.ok ? refspec.source : branch);
@@ -53655,6 +54388,7 @@ async function requestPushHandler(rawInput, internal = {}) {
       }
     }
     const range = scanRange({ remote, tip, fetchUrl: readFetchUrl(projectRoot, remote, gitExecutor), pushUrls, remotes: remoteNames });
+    carried = range;
     const extras = compileExtraPatterns(config2?.secrets_extra_patterns ?? []).compiled;
     const scan = await (internal.commitScanner ?? scanCommits)(projectRoot, range, extras, internal.secretsScanTimeoutMs, gitExecutor);
     if (!scan.ok) {
@@ -53674,6 +54408,17 @@ async function requestPushHandler(rawInput, internal = {}) {
       { protected: branchProtected, audit: { findings_count: findings.length } }
     );
   }
+  const sync = syncForGate({ projectRoot, config: config2 ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, "a push");
+  if (sync.refusal !== null) {
+    return reject2("universe_not_synced", `${sync.refusal} Nothing was pushed and no dialog was shown.`, { protected: branchProtected, audit: { universe_sync: sync.reports } });
+  }
+  const contracts = carriedContractLines(projectRoot, "push", gatherContractFacts({
+    projectRoot,
+    config: config2 ?? null,
+    readPaths: () => carried === null ? [] : listCommitPaths(projectRoot, carried, gitExecutor),
+    executor: gitExecutor,
+    ...config2?.audit !== void 0 && { auditConfig: config2.audit }
+  }));
   const ack = branchProtected ? ackDialogLines(input.pre_merge_ack) : { facts: [], note: [] };
   const shownDestination = destinationRef ?? destinationLabel ?? branchLabel;
   const facts = [
@@ -53689,6 +54434,8 @@ async function requestPushHandler(rawInput, internal = {}) {
     ...ack.facts,
     ...roadmap.facts,
     ...shownList("Push option sent", options.value),
+    ...sync.lines,
+    ...contracts,
     ...programsDialogLines(projectRoot, "push", "push", programs.read, programs.fresh),
     ...submodules === "check" ? ["Submodules: checked, never pushed."] : [],
     ...branchProtected && crossCheck === "degraded" ? [
@@ -53921,7 +54668,7 @@ var requestMergeInputSchema = external_exports.object({
 }).strict();
 var requestMergeTool = {
   name: "rsct_request_merge",
-  description: "\xA7C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
+  description: "\xA7C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). In a multi-repo project the linked universe is fetched before the dialog and the merge is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the merged commits touch.",
   inputSchema: {
     type: "object",
     properties: {
@@ -54105,6 +54852,17 @@ async function requestMergeHandler(rawInput, internal = {}) {
       audit: { findings_count: findings.length }
     });
   }
+  const sync = syncForGate({ projectRoot, config: config2 ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, "a merge");
+  if (sync.refusal !== null) {
+    return reject2("universe_not_synced", `${sync.refusal} Nothing was merged and no dialog was shown.`, { protected: targetProtected, audit: { universe_sync: sync.reports } });
+  }
+  const contracts = carriedContractLines(projectRoot, "merge", gatherContractFacts({
+    projectRoot,
+    config: config2 ?? null,
+    readPaths: () => listCommitPaths(projectRoot, { tips: [pinned], exclude: [head] }, gitExecutor),
+    executor: gitExecutor,
+    ...config2?.audit !== void 0 && { auditConfig: config2.audit }
+  }));
   const programs = checkGitPrograms(projectRoot, gitExecutor, config2?.audit, { incoming: { tip: pinned, operation: "merge" } });
   if (!programs.ok) {
     return reject2("programs_unreadable", `${programs.reason}, so the hooks and programs git would run inside this merge cannot be listed \u2014 nothing was merged and no dialog was shown.`, { protected: targetProtected });
@@ -54118,6 +54876,8 @@ async function requestMergeHandler(rawInput, internal = {}) {
     ...allow_unrelated_histories ? ["\u26A0 --allow-unrelated-histories joins two histories with no common commit; it needs your exception."] : [],
     ...findings.length === 0 ? [`Secrets scan: ${commitsScanned} commit(s) read, nothing found.`] : [],
     ...secretFindingLines(projectRoot, "merge", findings),
+    ...sync.lines,
+    ...contracts,
     ...programsDialogLines(projectRoot, "merge", "merge", programs.read, programs.fresh),
     ...ack.facts,
     ...roadmap.facts
@@ -55686,7 +56446,7 @@ var phaseVerificationStartInputSchema = external_exports.object({
 }).strict();
 var phaseVerificationStartTool = {
   name: "rsct_phase_verification_start",
-  description: 'Start the V (Verification) phase between spec-approval and code-edit. Runs the reverse-dependency walk over declared_paths, executes the checklist (gap / breakage / redundancy / forgotten) against the project decisions + knowledge + architecture + impact docs, writes the verification block into .rsct/phase-state.json, and emits one audit event per finding. For spec_tier=trivial|small the phase is skipped (audit-only). Refuses with phase_already_active if a DIFFERENT phase is already active \u2014 close or abandon it first. The severity on each finding is a RECOMMENDATION, but answering is not optional: the dev sets an action on EVERY finding via rsct_phase_verification_complete, and leaving any unanswered rejects completion. Echo the returned findings_run_id back on that call. Note the checklist can only see what it is given \u2014 omitting spec_claims or existing_project_files shrinks the baseline it can raise. The contract check reads what the commit gate reads: every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest) and, in each linked universe, its working tree, HEAD and fetched upstream; what changed since the last approved commit comes back in hints. Decisions and anti-decisions whose optional "Applies to" line (read at HEAD and in the working tree) matches a declared path, or a file under a declared folder or glob, come back as ONE gap finding listing their ids; "Applies to" globs that match no file and lines that bind nothing come back in hints. Each declared path lists every importer the walk reaches from it, even one shared with another declared path. Impact docs (documentation/impact/*.md) are read at HEAD and in the working tree: one matched by file name raises a finding as before, and one matched only through its optional "Applies to" line, or present only at HEAD, raises its own impact-doc finding at the end, marked when it was added, deleted, changed or is unreadable. Imports that reach a file only when letter case is ignored are counted (walk_stats.case_inexact_specifiers) and named in hints, the same on every system.',
+  description: 'Start the V (Verification) phase between spec-approval and code-edit. Runs the reverse-dependency walk over declared_paths, executes the checklist (gap / breakage / redundancy / forgotten) against the project decisions + knowledge + architecture + impact docs, writes the verification block into .rsct/phase-state.json, and emits one audit event per finding. For spec_tier=trivial|small the phase is skipped (audit-only). Refuses with phase_already_active if a DIFFERENT phase is already active \u2014 close or abandon it first. The severity on each finding is a RECOMMENDATION, but answering is not optional: the dev sets an action on EVERY finding via rsct_phase_verification_complete, and leaving any unanswered rejects completion. Echo the returned findings_run_id back on that call. Note the checklist can only see what it is given \u2014 omitting spec_claims or existing_project_files shrinks the baseline it can raise. The contract check reads what the commit gate reads: every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest) and, in each linked universe, its working tree, HEAD, fetched upstream and the fetched default branch; what changed since the last approved commit comes back in hints. Decisions and anti-decisions whose optional "Applies to" line (read at HEAD and in the working tree) matches a declared path, or a file under a declared folder or glob, come back as ONE gap finding listing their ids; "Applies to" globs that match no file and lines that bind nothing come back in hints. Each declared path lists every importer the walk reaches from it, even one shared with another declared path. Impact docs (documentation/impact/*.md) are read at HEAD and in the working tree: one matched by file name raises a finding as before, and one matched only through its optional "Applies to" line, or present only at HEAD, raises its own impact-doc finding at the end, marked when it was added, deleted, changed or is unreadable. Imports that reach a file only when letter case is ignored are counted (walk_stats.case_inexact_specifiers) and named in hints, the same on every system.',
   inputSchema: {
     type: "object",
     required: ["spec_ref"],
@@ -58471,27 +59231,27 @@ function processLine(projectRoot, config2, specRef) {
 }
 function writeReport(projectRoot, specRef, files, dispositions, deadCode) {
   const byId = new Map(dispositions.map((d) => [d.comment_id, d]));
-  const lines2 = [`# REVIEW sweep \u2014 ${specRef}`, ""];
+  const lines3 = [`# REVIEW sweep \u2014 ${specRef}`, ""];
   if (deadCode.kept.length > 0) {
-    lines2.push("## Dead code kept at the developer request");
-    for (const k of deadCode.kept) lines2.push(`- ${k.path}:${k.name} \u2014 ${k.note}`);
-    lines2.push("");
+    lines3.push("## Dead code kept at the developer request");
+    for (const k of deadCode.kept) lines3.push(`- ${k.path}:${k.name} \u2014 ${k.note}`);
+    lines3.push("");
   }
   if (deadCode.exempted.length > 0) {
-    lines2.push("## Exports nothing here uses, exempted by public_api");
-    for (const e of deadCode.exempted) lines2.push(`- ${e.path}:${e.name}`);
-    lines2.push("");
+    lines3.push("## Exports nothing here uses, exempted by public_api");
+    for (const e of deadCode.exempted) lines3.push(`- ${e.path}:${e.name}`);
+    lines3.push("");
   }
   for (const f of files) {
-    lines2.push(`## ${f.path} (${f.kind}${f.reason ? `: ${f.reason}` : ""})`);
+    lines3.push(`## ${f.path} (${f.kind}${f.reason ? `: ${f.reason}` : ""})`);
     for (const c of f.removed) {
       const d = byId.get(c.id);
-      lines2.push(`- HEAD line ${c.line} \u2014 ${d ? d.action === "migrated" ? `migrated to ${d.destination}` : "discarded" : "no disposition"}: ${c.body}`);
+      lines3.push(`- HEAD line ${c.line} \u2014 ${d ? d.action === "migrated" ? `migrated to ${d.destination}` : "discarded" : "no disposition"}: ${c.body}`);
     }
-    for (const c of f.allowlist_changes) lines2.push(`- allowlisted, line ${c.line}: ${c.body}`);
-    lines2.push("");
+    for (const c of f.allowlist_changes) lines3.push(`- allowlisted, line ${c.line}: ${c.body}`);
+    lines3.push("");
   }
-  const content = `${lines2.join("\n")}
+  const content = `${lines3.join("\n")}
 `;
   const sha256 = createHash("sha256").update(content).digest("hex");
   const rel = join(".rsct", "reports", `review-comments-${sha256.slice(0, 16)}.md`);
@@ -60866,6 +61626,7 @@ var TOOLS = [
   getEnvironmentsTool,
   getArchitectureTool,
   getUniverseTool,
+  universeSyncTool,
   getTopologyTool,
   detectOnboardingTool,
   checkPremiseTool,
@@ -60908,6 +61669,7 @@ var HANDLERS = {
   rsct_get_environments: getEnvironmentsHandler,
   rsct_get_architecture: getArchitectureHandler,
   rsct_get_universe: getUniverseHandler,
+  rsct_universe_sync: universeSyncHandler,
   rsct_get_topology: getTopologyHandler,
   rsct_detect_onboarding: detectOnboardingHandler,
   rsct_check_premise: checkPremiseHandler,

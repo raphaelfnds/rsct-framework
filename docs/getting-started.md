@@ -89,7 +89,9 @@ sections between markers and leaves your text where it is.
 
 ### One thing that leaves your machine
 
-Setup prints a short notice about it, and it is the only network call RSCT makes:
+Setup prints a short notice about it, and it is the only request RSCT sends by itself
+(git also reaches the remotes you configured, the [universe](multi-repo.md#keeping-the-universe-up-to-date)'s
+included, and `gh` reaches GitHub when you ask for an issue):
 once a day, at session start, it asks GitHub for the **latest release tag** so it can
 tell you a new version — a security patch, say — exists. Unauthenticated, cached,
 suggestion-only: nothing is downloaded or installed for you.

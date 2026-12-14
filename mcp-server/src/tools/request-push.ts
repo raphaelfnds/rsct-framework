@@ -11,6 +11,7 @@ import {
   defaultGitExecutor,
   getRangePaths,
   getTreePaths,
+  listCommitPaths,
   gitPush,
   readGitState,
   resolveCommit,
@@ -67,6 +68,8 @@ import {
 import { gateDialogFooter, anchorHints } from '../lib/gate-dialog.js'
 import { DIALOG_PATH_LIMIT, DIALOG_UNCUT, dialogList, specLabel } from '../lib/dialog-text.js'
 import { agentReasonLine, protectedBranchLine, secretFindingLines } from '../lib/gate-exceptions.js'
+import { carriedContractLines, gatherContractFacts } from '../lib/contract-facts.js'
+import { pushedUniverse, syncForGate, type UniverseFetcher } from '../lib/universe-sync.js'
 import { baselineEntry, checkGitPrograms, programsDialogLines, programsStillSame } from '../lib/git-programs.js'
 import { ackDialogLines, driftRefusal, readDriftLock, resolvePinned } from '../lib/integration-gate.js'
 import { maskUrl, readFetchUrl, readPushOptions, readPushUrls, readSubmoduleMode, sameRepository } from '../lib/push-target.js'
@@ -133,6 +136,8 @@ export type RequestPushRejectKind =
   | 'secrets'
   | 'secrets_unreadable'
   | 'push_url_changed'
+  | 'universe_push'
+  | 'universe_not_synced'
   | 'programs_unreadable'
   | 'programs_changed'
   | 'programs_moved'
@@ -167,6 +172,7 @@ export interface RequestPushOutput {
 
 export interface RequestPushInternal {
   gitExecutor?: GitExecutor
+  universeFetcher?: UniverseFetcher
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
   now?: Date
   gitStateOverride?: GitState
@@ -224,7 +230,7 @@ function shownList(label: string, items: readonly string[]): string[] {
 export const requestPushTool: Tool = {
   name: 'rsct_request_push',
   description:
-    "§C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/…', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). On rejection the approval is NOT consumed.",
+    "§C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/…', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). In a multi-repo project the linked universe is fetched before the dialog and the push is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the pushed commits touch. A push of the universe itself is refused (universe_push): the developer sends it. On rejection the approval is NOT consumed.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -505,6 +511,10 @@ export async function requestPushHandler(
   const urls = readPushUrls(projectRoot, remote, gitExecutor)
   if (!urls.ok) return reject('push_url_unreadable', `${urls.reason}, so the dialog cannot show where this push goes — nothing was pushed.`, { protected: branchProtected })
   pushUrls = urls.value
+  const own = pushedUniverse(projectRoot, config ?? null, pushUrls, sourceSha, gitExecutor)
+  if (own !== null) {
+    return reject('universe_push', `this push would send the universe at ${specLabel(own, DIALOG_PATH_LIMIT)}, the repository the whole organization reads its contracts from — the agent never sends it. The developer reviews the change and pushes it in their own terminal. Nothing was pushed and no dialog was shown.`, { protected: branchProtected })
+  }
   const programs = checkGitPrograms(projectRoot, gitExecutor, config?.audit, { urls: pushUrls })
   if (!programs.ok) {
     return reject('programs_unreadable', `${programs.reason}, so the hooks and programs git would run inside this push cannot be listed — nothing was pushed and no dialog was shown.`, { protected: branchProtected })
@@ -521,6 +531,7 @@ export async function requestPushHandler(
   const submodules = readSubmoduleMode(projectRoot, gitExecutor)
 
   let roadmap: { facts: string[]; note: string[] } = { facts: [], note: [] }
+  let carried: CommitRange | null = null
   let pushedCommit: string | null = null
   if (!deleting) {
     const sent = sourceSha ?? (refspec.ok ? refspec.source : branch)
@@ -555,6 +566,7 @@ export async function requestPushHandler(
       }
     }
     const range = scanRange({ remote, tip, fetchUrl: readFetchUrl(projectRoot, remote, gitExecutor), pushUrls, remotes: remoteNames })
+    carried = range
     const extras = compileExtraPatterns(config?.secrets_extra_patterns ?? []).compiled
     const scan = await (internal.commitScanner ?? scanCommits)(projectRoot, range, extras, internal.secretsScanTimeoutMs, gitExecutor)
     if (!scan.ok) {
@@ -575,6 +587,18 @@ export async function requestPushHandler(
     )
   }
 
+  const sync = syncForGate({ projectRoot, config: config ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, 'a push')
+  if (sync.refusal !== null) {
+    return reject('universe_not_synced', `${sync.refusal} Nothing was pushed and no dialog was shown.`, { protected: branchProtected, audit: { universe_sync: sync.reports } })
+  }
+  const contracts = carriedContractLines(projectRoot, 'push', gatherContractFacts({
+    projectRoot,
+    config: config ?? null,
+    readPaths: () => (carried === null ? [] : listCommitPaths(projectRoot, carried, gitExecutor)),
+    executor: gitExecutor,
+    ...(config?.audit !== undefined && { auditConfig: config.audit }),
+  }))
+
   const ack = branchProtected ? ackDialogLines(input.pre_merge_ack) : { facts: [], note: [] }
   const shownDestination = destinationRef ?? destinationLabel ?? branchLabel
   const facts = [
@@ -592,6 +616,8 @@ export async function requestPushHandler(
     ...ack.facts,
     ...roadmap.facts,
     ...shownList('Push option sent', options.value),
+    ...sync.lines,
+    ...contracts,
     ...programsDialogLines(projectRoot, 'push', 'push', programs.read, programs.fresh),
     ...(submodules === 'check' ? ['Submodules: checked, never pushed.'] : []),
     ...(branchProtected && crossCheck === 'degraded'

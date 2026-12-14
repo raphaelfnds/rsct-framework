@@ -92,6 +92,19 @@ export function listCommits(projectRoot: string, range: CommitRange, executor: G
   return { ok: true, commits }
 }
 
+export function listCommitPaths(projectRoot: string, range: CommitRange, executor: GitExecutor = defaultGitExecutor): string[] | null {
+  const commits = listCommits(projectRoot, range, executor)
+  if (!commits.ok) return null
+  if (commits.commits.length === 0) return []
+  const not = [...range.exclude, ...(range.excludeRemote !== undefined ? [`--remotes=${range.excludeRemote}`] : [])]
+  const out = executor(projectRoot, [
+    '-c', 'diff.relative=false', '-c', 'log.showRoot=true',
+    'log', '--no-show-signature', '--format=', '--cc', '--name-only', '-z', '--no-renames', '--ignore-submodules=none',
+    ...range.tips, ...(not.length > 0 ? ['--not', ...not] : []), '--',
+  ])
+  return out.ok ? [...new Set(out.stdout.split('\0').map((p) => p.replace(/^\n+/, '')).filter((p) => p.length > 0))] : null
+}
+
 export type GitStreamResult = { ok: true } | { ok: false; reason: string }
 
 const GIT_SCAN_TIMEOUT_MS = 120_000

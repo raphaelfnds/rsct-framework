@@ -32,7 +32,7 @@ newest one (`mcp-server/README.md`, "Audit log").
 
 ## Network behaviour
 
-RSCT makes **one** kind of outbound request, and only from the update check:
+RSCT itself sends **one** kind of request, and only from the update check:
 
 ```
 GET https://api.github.com/repos/raphaelfnds/rsct-framework/releases/latest
@@ -50,6 +50,14 @@ in the environment (this also applies before any session exists — CI, headless
 by asking Claude to call `rsct_status` with `update_check:"off"`, or by writing
 `"consent": "no"` into `~/.rsct/update-check.json`. See
 [README § Update check](README.md#update-check-what-leaves-your-machine-and-how-to-turn-it-off).
+
+The other connections are made by git, to remotes you configured, and by the GitHub CLI. Since v2.30.0, in a project linked to an
+organization universe that has a remote, RSCT runs `git fetch` in the universe's folder: at session start and,
+in a `multi-repo` project, before each commit, push and merge. None runs before you approve that address in an
+OS dialog, and it only reads (ADR-055). `rsct_request_push` reaches the remote it was asked
+to push to: a `git push --dry-run` before its dialog, and the push after your Yes. `rsct_capture_issue` in `create`
+mode runs `gh`: it reads the repository's labels and issue types before its dialog, and creates the issue
+after your Yes.
 
 Nothing else in the framework opens a network connection. The install-drift check
 (`lib/version-drift.ts`) is a purely local comparison and is deliberately kept in a

@@ -18,6 +18,7 @@ const WITH_ENTRY = [
   'rsct_get_environments',
   'rsct_get_architecture',
   'rsct_get_universe',
+  'rsct_universe_sync',
   'rsct_get_topology',
   'rsct_detect_onboarding',
   'rsct_check_premise',
