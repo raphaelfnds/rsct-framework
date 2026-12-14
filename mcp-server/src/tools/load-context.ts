@@ -168,7 +168,7 @@ function roadmapHints(roadmap: RoadmapSnapshot): string[] {
   if (roadmap.state === 'wrong_case') return [`${renameAdvice(roadmap.found_as, ROADMAP_FILE)}. Until then the roadmap block is empty.`]
   if (roadmap.state === 'ids_unparsed') {
     return [
-      `${ROADMAP_FILE} mentions RM ids but no item could be parsed — treat items_total of 0 as UNKNOWN, not as "none". An item heading is '### RM-NNN', a separator (one of — – - :) and a title.`,
+      `${ROADMAP_FILE} mentions RM ids but no item could be parsed — treat items_total of 0 as UNKNOWN, not as "none". An item heading is '### RM-NNN' (one to twelve digits), a separator (one of — – - :) and a title.`,
     ]
   }
   const unread = roadmap.items.filter((item) => item.status === null).map((item) => item.id)

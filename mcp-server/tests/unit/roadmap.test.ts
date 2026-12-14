@@ -158,6 +158,14 @@ describe('readPlanRoadmapLine', () => {
     expect(readPlanRoadmapLine(plan(section))).toEqual({ ok: false, problem })
   })
 
+  it('reads an id of twelve digits and no longer one, in the plan and in the roadmap', () => {
+    const id = `RM-${'9'.repeat(12)}`
+    expect(readPlanRoadmapLine(plan(`${id} — advances`))).toEqual({ ok: true, line: { relation: 'advances', item: id } })
+    expect(readPlanRoadmapLine(plan(`${id}9 — advances`))).toEqual({ ok: false, problem: 'malformed' })
+    expect(parseRoadmap(`### ${id} — Long\n`).items).toHaveLength(1)
+    expect(parseRoadmap(`### ${id}9 — Longer\n`)).toMatchObject({ items: [], ids_unparsed: true })
+  })
+
   it('does not take a line from another section', () => {
     expect(readPlanRoadmapLine('# Plan\n\n## Goal\n\nRM-001 — advances\n')).toEqual({ ok: false, problem: 'section_missing' })
   })

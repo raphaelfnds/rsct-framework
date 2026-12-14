@@ -81,6 +81,22 @@ describe('rsct_phase_spec_complete — the plan on disk', () => {
     expect(reason).toContain('plan_slug')
   })
 
+  it.each(['plan_feat-x.md', './plan_feat-x.md', '/some/where/plan_feat-x.md', 'C:\\work\\plan_feat-x.md'])(
+    'reads the plan at the root when spec_ref is its path (%s)',
+    async (path) => {
+      put('.rsct/phase-state.json', JSON.stringify({ phase: 'spec', spec_slug: path }))
+      plan(`outside the roadmap: ${REASON}`)
+      expect((await complete({ spec_ref: path })).status).toBe('completed')
+      expect(dialogs[0]?.message).toContain('Plan: plan_feat-x.md')
+    },
+  )
+
+  it('takes the slug only from the path of a plan file, not from any other path', async () => {
+    put('.rsct/phase-state.json', JSON.stringify({ phase: 'spec', spec_slug: 'docs/feat-x' }))
+    plan(`outside the roadmap: ${REASON}`)
+    expect(await refused('plan_not_found', { spec_ref: 'docs/feat-x' })).toContain("'docs/feat-x' cannot name a plan file")
+  })
+
   it('never reads outside the project root through plan_slug', async () => {
     put('documentation/plan_y.md', '## Roadmap item\n\noutside the roadmap: not this file here\n')
     const reason = await refused('plan_not_found', { plan_slug: 'x/../documentation/plan_y' })
@@ -111,6 +127,7 @@ describe('rsct_phase_spec_complete — the roadmap line', () => {
     ['<TODO: one line>', 'empty "## Roadmap item" section'],
     ['RM-001 — advances\nRM-002 — completes', 'keep the main one'],
     ['RM-001 — touches', 'could not be read'],
+    ['RM-20261213103000 — advances', 'an item id is RM- and one to twelve digits'],
     ['outside the roadmap: hotfix', 'without a reason of at least 10 characters'],
   ])('refuses %j and shows the forms it accepts', async (line, why) => {
     roadmap(item('RM-001', 'planned') + item('RM-002', 'planned'))
@@ -140,7 +157,7 @@ describe('rsct_phase_spec_complete — the item in roadmap.md', () => {
     expect(await refused('roadmap_item_unknown')).toContain("git mv 'documentation/ROADMAP.md'")
     rmSync(join(root, 'documentation'), { recursive: true })
     roadmap('#### RM-001 Login\n')
-    expect(await refused('roadmap_item_unknown')).toContain('an item heading is')
+    expect(await refused('roadmap_item_unknown')).toContain("an item heading is '### RM-NNN' (one to twelve digits)")
     rmSync(join(root, 'documentation/roadmap.md'))
     mkdirSync(join(root, 'documentation/roadmap.md'))
     expect(await refused('roadmap_unreadable')).toContain('could not be read')
@@ -151,6 +168,17 @@ describe('rsct_phase_spec_complete — the item in roadmap.md', () => {
     const reason = await refused('roadmap_item_unknown')
     expect(reason).toContain('open items: RM-002, RM-004)')
     expect(reason).toContain('`outside the roadmap: <reason>`')
+  })
+
+  it('lists ten open ids at most, and counts the rest', async () => {
+    roadmap(Array.from({ length: 12 }, (_, i) => item(`RM-${100 + i}`, 'planned')).join(''))
+    expect(await refused('roadmap_item_unknown')).toContain('RM-108, RM-109, and 2 more)')
+  })
+
+  it('shows a title cleaned and cut, never as it is in the file', async () => {
+    roadmap(`### RM-001 — ${'A\u202e'.repeat(300)}\n**Status**: planned\n`)
+    expect((await complete()).status).toBe('completed')
+    expect(dialogs[0]?.message).toContain(`Roadmap: advances RM-001 "${'A'.repeat(79)}…" (now planned).`)
   })
 
   it('refuses an id that appears twice, and one with no readable status', async () => {

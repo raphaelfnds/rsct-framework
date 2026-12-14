@@ -55,12 +55,12 @@ const FENCE = /^\s*(```|~~~)/
 const RULE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/
 const BULLET = /^\s*[-*+]\s+/
 const TODO = /^<TODO\b[^>]*>$/i
-const ITEM_HEADING = new RegExp(String.raw`^#{2,3}\s+(RM-\d+)` + ENTRY_HEADING_SEPARATOR + String.raw`(.+?)\s*$`)
+const ITEM_HEADING = new RegExp(String.raw`^#{2,3}\s+(RM-\d{1,12})` + ENTRY_HEADING_SEPARATOR + String.raw`(.+?)\s*$`)
 const ITEM_ID = /\bRM-\d+\b/
 const FIELD = /^\s*(?:[-*+]\s+)?\*\*(Status|Horizon)(?:\*\*\s*:|:\*\*)\s*(.*?)\s*$/i
 const STATUS = /^(planned|in[ -]progress|done|dropped)(?:\s*[—–:-]\s*(.*)|\s*\((.*)\)\s*)?$/i
 const STARTS_A_LINE = /^(?:[-*+]\s+|RM-\d|outside the roadmap\b)/i
-const ITEM_LINE = /^(RM-\d+)\s*[—–:-]\s*([A-Za-z]+)\.?$/
+const ITEM_LINE = /^(RM-\d{1,12})\s*[—–:-]\s*([A-Za-z]+)\.?$/
 const OUTSIDE_LINE = /^outside the roadmap\b\s*(?:[—–:-]\s*)?(.*)$/i
 const VISION_CHARS = 600
 

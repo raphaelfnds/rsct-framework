@@ -4242,7 +4242,8 @@ knew a roadmap. MEASURED (2026-12-13, main 537960c, Linux):
    refuse (`roadmap_not_updated`, `roadmap_line_invalid`) when a completed item is not `done` there, an
    advanced one is not `in progress` (or `done` since before this change), or an item is dropped with no
    reason. An item that goes back or disappears is listed in the dialog, which those calls always show:
-   the developer's Yes is the approval. Old and new are the merge base and the tip.
+   the developer's Yes is the approval. Old and new are the merge base and the tip; for a forced push,
+   what goes back is read against the last fetched copy of the commit it replaces.
 5. A push to any other branch only shows, in its dialog, whether the two agree.
 6. With no plan file for the branch the line is not checked and the dialog says so; what goes back is
    still listed. When git cannot read a side, the dialog says what was not checked and
@@ -4270,7 +4271,8 @@ reaches an installed project before `/rsct-setup` runs there again: each refusal
 integration. A merge done on GitHub is not seen. The plan line can change after S: the integration dialog
 shows the line as it is then. A plan with no `Branch` row, or a merge of `origin/x` or of a commit id, is
 not matched to its plan. A plan names one item. A conflict in the roadmap solved by hand is not checked
-again. The form does not prove the substance: that is the developer's, and #166's.
+again. Merging a `main` where someone dropped an item with no reason is refused until the reason is
+committed there; a rebase onto it passes. The form does not prove the substance: that is the developer's, and #166's.
 
 **Consequences**: `src/lib/roadmap.ts`, `roadmap-anchor.ts`, `roadmap-check.ts`; `tests/unit/roadmap*.test.ts`,
 `tests/unit/phase-spec-roadmap.test.ts`, `tests/bash/setup-canonical-docs.test.ts`, which runs the setup

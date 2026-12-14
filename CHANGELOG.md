@@ -16,9 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **A roadmap and a requirements document in every project** (#163, ADR-054). `/rsct-setup` creates
   `documentation/roadmap.md` (vision, out of scope, items `RM-NNN`) and
-  `documentation/requirements.md` (`RF-NN`, `RNF-NN`, each with its verification). An edited file is
-  never overwritten or removed. `rsct_load_context` returns the vision, the out-of-scope list and the
-  items in progress or due now; `rsct_status` names a document that is missing or still the template.
+  `documentation/requirements.md` (`RF-NN`, `RNF-NN`, each with its verification). Setup never
+  overwrites an edited file, and uninstall asks before it touches one. `rsct_load_context` returns
+  the vision, the out-of-scope list and the items in progress or due now; `rsct_status` names a
+  document that is missing or still the template.
 
 ### Changed
 

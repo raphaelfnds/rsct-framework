@@ -10,7 +10,7 @@ import {
   type CompletePhaseInternal,
   type CompletePhaseResult,
 } from '../lib/phase-machine.js'
-import { anchorAudit, anchorDialog, anchorPlan } from '../lib/roadmap-anchor.js'
+import { anchorAudit, anchorDialog, anchorPlan, planSlugOf } from '../lib/roadmap-anchor.js'
 import { detectRemovedOptions, type RemovedOptionsRejection } from '../lib/removed-options.js'
 
 export const PHASE_SPEC_COMPLETE_REMOVED_OPTIONS = ['include_review'] as const
@@ -41,7 +41,7 @@ export const phaseSpecCompleteTool: Tool = {
       spec_ref: { type: 'string' },
       plan_slug: {
         type: 'string',
-        description: 'Slug of plan_<slug>.md at the project root. Defaults to spec_ref; pass it when they differ, as in a plan of several phases.',
+        description: 'Slug of plan_<slug>.md at the project root. Defaults to spec_ref (or the <slug> in it, when spec_ref is the path of plan_<slug>.md); pass it when they differ, as in a plan of several phases.',
       },
       dev_approval: { type: 'object' },
     },
@@ -67,7 +67,7 @@ export async function phaseSpecCompleteHandler(
   if (precheck) return precheck
 
   const appendAudit = internal.auditWriter ?? appendAuditEntry
-  const anchored = anchorPlan(resolution.root, input.plan_slug ?? input.spec_ref)
+  const anchored = anchorPlan(resolution.root, input.plan_slug ?? planSlugOf(input.spec_ref))
   if (!anchored.ok) {
     const audit = appendAudit(
       resolution.root,

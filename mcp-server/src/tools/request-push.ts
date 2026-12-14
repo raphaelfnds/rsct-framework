@@ -538,7 +538,7 @@ export async function requestPushHandler(
     if (planBranch !== null && destinationRef?.startsWith('refs/heads/')) {
       const roadmapArgs = { projectRoot, branch: planBranch, tip, executor: gitExecutor }
       if (branchProtected) {
-        const checked = checkRoadmap({ ...roadmapArgs, since: rangeBase })
+        const checked = checkRoadmap({ ...roadmapArgs, since: rangeBase, replaces: refspec.ok && refspec.forced })
         if (checked.refusal) {
           return reject(checked.refusal.kind, `${checked.refusal.reason} Nothing was pushed and no dialog was shown.`, { protected: true })
         }

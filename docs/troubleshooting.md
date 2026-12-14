@@ -604,7 +604,9 @@ message says what to write; nothing was approved and no dialog was shown.
   twice, has no readable status, or is already done or dropped.
 - **`roadmap_not_updated`** (merge, rebase, squash, push to a protected branch) — commit
   `documentation/roadmap.md` with the item the plan completes as `done`, or the one it
-  advances as `in progress`. An item that is `dropped` needs its reason on the same line.
+  advances as `in progress`. An item that is `dropped` needs its reason on the same line,
+  in the branch that comes in: when you are only bringing `main` into your branch and the
+  item was dropped there, correct it on `main`, or rebase onto it instead.
 
 No roadmap yet? `/rsct-setup` creates it, and until then "outside the roadmap" with a
 reason always passes.

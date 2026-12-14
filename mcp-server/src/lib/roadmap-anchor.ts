@@ -48,7 +48,7 @@ const PROBLEM: Record<RoadmapLineProblem, string> = {
   section_missing: 'has no "## Roadmap item" section',
   line_missing: 'has an empty "## Roadmap item" section',
   several_lines: 'names more than one thing under "## Roadmap item" — keep the main one',
-  malformed: 'has a line under "## Roadmap item" that could not be read',
+  malformed: 'has a line under "## Roadmap item" that could not be read (an item id is RM- and one to twelve digits)',
   reason_too_short: `says it is outside the roadmap without a reason of at least ${MIN_REASON_LENGTH} characters`,
 }
 
@@ -64,12 +64,17 @@ function unknownItemReason(id: string, roadmap: RoadmapSnapshot): string {
   if (roadmap.state === 'absent') return `the plan names ${id} and ${ROADMAP_FILE} does not exist — /rsct-setup creates it. ${WAYS_OUT}`
   if (roadmap.state === 'wrong_case') return `the plan names ${id} and ${ROADMAP_FILE} is not there: ${renameAdvice(roadmap.found_as, ROADMAP_FILE)}. ${WAYS_OUT}`
   if (roadmap.state === 'ids_unparsed') {
-    return `the plan names ${id} and no item of ${ROADMAP_FILE} could be read — an item heading is '### RM-NNN', a separator (one of — – - :) and a title. ${WAYS_OUT}`
+    return `the plan names ${id} and no item of ${ROADMAP_FILE} could be read — an item heading is '### RM-NNN' (one to twelve digits), a separator (one of — – - :) and a title. ${WAYS_OUT}`
   }
   const open = roadmap.items.filter((item) => item.status === 'planned' || item.status === 'in progress').map((item) => item.id)
   const listed = open.slice(0, IDS_LISTED).join(', ')
   const rest = open.length > IDS_LISTED ? `, and ${open.length - IDS_LISTED} more` : ''
   return `${id} is not an item of ${ROADMAP_FILE} (${open.length === 0 ? 'no open item there' : `open items: ${listed}${rest}`}). ${WAYS_OUT}`
+}
+
+export function planSlugOf(specRef: string): string {
+  const file = specRef.split(/[\\/]/).at(-1) ?? specRef
+  return /^plan_(.+)\.md$/.exec(file)?.[1] ?? specRef
 }
 
 export function anchorPlan(projectRoot: string, planSlug: string): RoadmapAnchorResult {

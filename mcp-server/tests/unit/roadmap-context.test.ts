@@ -58,6 +58,27 @@ describe('rsct_load_context — the roadmap block', () => {
     expect(block.items_total).toBe(25)
   })
 
+  it('cuts a long title and a long out-of-scope line at two hundred characters', async () => {
+    roadmap(`## Out of scope\n\n- ${'b'.repeat(500)}\n\n## Items\n\n### RM-001 — ${'a'.repeat(500)}\n**Status**: planned\n**Horizon**: now\n`)
+    const { roadmap: block } = await loadContextHandler({ project_root: root })
+    expect(block.out_of_scope[0]?.length).toBeLessThanOrEqual(201)
+    expect(block.current_items[0]?.title.length).toBeLessThanOrEqual(201)
+    expect(block.current_items[0]?.title).toMatch(/^a{190}/)
+  })
+
+  it('says how to leave a wrong letter case and a file that cannot be read', async () => {
+    writeFileSync(join(root, 'documentation', 'ROADMAP.md'), `## Items\n\n${item(1, 'planned', 'now')}`)
+    const cased = await loadContextHandler({ project_root: root })
+    expect(cased.roadmap.state).toBe('wrong_case')
+    expect(cased.next_action_hints.join('\n')).toContain("git mv 'documentation/ROADMAP.md'")
+
+    rmSync(join(root, 'documentation', 'ROADMAP.md'))
+    mkdirSync(join(root, 'documentation', 'roadmap.md'))
+    const unread = await loadContextHandler({ project_root: root })
+    expect(unread.roadmap.state).toBe('unreadable')
+    expect(unread.next_action_hints.join('\n')).toContain('treat the empty roadmap block as UNKNOWN')
+  })
+
   it('an empty block is never presented as "none" when the file was not understood', async () => {
     roadmap('# Roadmap\n\nRM-001 Login\n')
     const unparsed = await loadContextHandler({ project_root: root })
@@ -67,6 +88,13 @@ describe('rsct_load_context — the roadmap block', () => {
     roadmap(`## Items\n\n${item(1, 'WIP', 'now')}${item(2, 'planned', 'now')}`)
     const unread = await loadContextHandler({ project_root: root })
     expect(unread.next_action_hints.join('\n')).toContain('no readable **Status** in RM-001 ')
+  })
+
+  it('gives no roadmap hint in a project RSCT does not manage', async () => {
+    roadmap('# Roadmap\n\nRM-001 Login\n')
+    rmSync(join(root, '.rsct.json'))
+    const out = await loadContextHandler({ project_root: root })
+    expect(out.next_action_hints.join('\n')).not.toContain('roadmap.md')
   })
 
   it('without the file the block is there, empty, and says so', async () => {

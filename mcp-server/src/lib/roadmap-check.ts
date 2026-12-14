@@ -29,6 +29,7 @@ export interface RoadmapCheckArgs {
   branch: string
   tip: string
   since: string | null
+  replaces?: boolean
   executor: GitExecutor
 }
 
@@ -60,7 +61,7 @@ function checkLine(line: Exclude<RoadmapLine, { relation: 'outside' }>, tip: Ite
     facts: [],
   })
   const says = `the plan ${line.relation} ${line.item}`
-  if (tip.state === 'missing') return refuse(`${says} and ${ROADMAP_FILE} is not in ${at}`, 'Commit it, then ask again.')
+  if (tip.state === 'missing') return refuse(`${says} and ${ROADMAP_FILE} is not in ${at}`, 'Commit it, then ask again; if git keeps it under another letter case, rename it there with git mv.')
   const matches = listOf(tip).filter((item) => item.id === line.item)
   const item = matches[0]
   if (item === undefined || matches.length > 1) {
@@ -83,20 +84,36 @@ function checkLine(line: Exclude<RoadmapLine, { relation: 'outside' }>, tip: Ite
       `A plan that advances an item leaves it in progress in ${ROADMAP_FILE}; one that finishes it says \`${line.item} — completes\`.`,
     )
   }
+  if (line.relation === 'advances' && item.status === 'done' && before.state === 'failed') {
+    return {
+      refusal: null,
+      facts: [`⚠ Roadmap: advances ${shown(item)}, already done at this commit. If this change finished it, the plan line is \`${line.item} — completes\`.`],
+    }
+  }
   return { refusal: null, facts: [`Roadmap: ${line.relation} ${shown(item)}, ${status} at this commit.`] }
 }
 
-function checkMoves(tip: Items, before: Items): { refusal: RoadmapRefusal | null; facts: string[] } {
+function checkMoves(tip: Items, before: Items, common: Items, at: string): { refusal: RoadmapRefusal | null; facts: string[] } {
   if (tip.state === 'missing') {
     return { refusal: null, facts: before.state === 'read' ? [`⚠ Roadmap: this change removes ${ROADMAP_FILE}.`] : [] }
   }
   const now = new Map(listOf(tip).map((item) => [item.id, item]))
   const old = new Map(listOf(before).map((item) => [item.id, item]))
-  for (const item of now.values()) {
-    if (item.status !== 'dropped' || old.get(item.id)?.status === 'dropped' || reasonHolds(item.status_note)) continue
-    const what = `${item.id} is dropped in ${ROADMAP_FILE} with no reason`
-    return { refusal: { kind: 'roadmap_not_updated', what, reason: `${what}. Write it on the same line: **Status**: dropped — <reason, at least ten characters>.` }, facts: [] }
+  const droppedBefore = new Set(listOf(common.state === 'failed' ? before : common).filter((item) => item.status === 'dropped').map((item) => item.id))
+  for (const item of listOf(tip)) {
+    if (item.status !== 'dropped' || droppedBefore.has(item.id) || reasonHolds(item.status_note)) continue
+    const what = `${item.id} is dropped with no reason in ${ROADMAP_FILE} at ${at}`
+    const how = `Write it on the same line — **Status**: dropped — <reason, at least ten characters> — and commit it there.`
+    return { refusal: { kind: 'roadmap_not_updated', what, reason: `${what}. ${how}` }, facts: [] }
   }
+  const seen = new Set<string>()
+  const repeated = new Set<string>()
+  for (const { id } of listOf(tip)) {
+    if (seen.has(id)) repeated.add(id)
+    seen.add(id)
+  }
+  const twice = [...repeated]
+  const more = twice.length > MOVES_SHOWN ? `, and ${twice.length - MOVES_SHOWN} more` : ''
   const back: string[] = []
   for (const was of old.values()) {
     const is = now.get(was.id)
@@ -105,7 +122,13 @@ function checkMoves(tip: Items, before: Items): { refusal: RoadmapRefusal | null
       back.push(`${shown(is)}: ${was.status} → ${is.status ?? 'no readable status'}`)
     }
   }
-  return { refusal: null, facts: back.length === 0 ? [] : ['⚠ Roadmap items that go BACK with this change:', dialogList(back, MOVES_SHOWN)] }
+  return {
+    refusal: null,
+    facts: [
+      ...(twice.length === 0 ? [] : [`⚠ Roadmap ids written more than once at this commit, so a change of status may be missing here: ${twice.slice(0, MOVES_SHOWN).join(', ')}${more}.`]),
+      ...(back.length === 0 ? [] : ['⚠ Roadmap items that go BACK with this change:', dialogList(back, MOVES_SHOWN)]),
+    ],
+  }
 }
 
 function readPlanLine(args: RoadmapCheckArgs): { file: string; text: string | null } | null {
@@ -138,17 +161,19 @@ export function checkRoadmap(args: RoadmapCheckArgs): RoadmapCheck {
 
   const tip = itemsAt(args, args.tip)
   if (tip.state === 'failed') unread.push(`git could not read ${ROADMAP_FILE} at ${at}`)
-  const before = itemsBefore(args)
-  if (before.state === 'failed') unread.push(`git could not read ${ROADMAP_FILE} from before this change`)
+  const common = itemsBefore(args)
+  const replaced = args.replaces && args.since !== null ? itemsAt(args, args.since) : common
+  const before = replaced.state === 'failed' ? common : replaced
+  if (common.state === 'failed' || replaced.state === 'failed') unread.push(`git could not read ${ROADMAP_FILE} from before this change`)
 
   if (tip.state !== 'failed') {
     if (read?.ok && read.line.relation !== 'outside') {
-      const line = checkLine(read.line, tip, before, at)
+      const line = checkLine(read.line, tip, common, at)
       if (line.refusal) return { refusal: line.refusal, facts, note, degraded: null }
       facts.push(...line.facts)
     }
     if (before.state !== 'failed') {
-      const moves = checkMoves(tip, before)
+      const moves = checkMoves(tip, before, common, at)
       if (moves.refusal) return { refusal: moves.refusal, facts, note, degraded: null }
       facts.push(...moves.facts)
     }
@@ -158,7 +183,7 @@ export function checkRoadmap(args: RoadmapCheckArgs): RoadmapCheck {
   return { refusal: null, facts, note, degraded }
 }
 
-export function roadmapPushNotice(args: Omit<RoadmapCheckArgs, 'since'>): { facts: string[]; note: string[] } {
+export function roadmapPushNotice(args: Omit<RoadmapCheckArgs, 'since' | 'replaces'>): { facts: string[]; note: string[] } {
   const full: RoadmapCheckArgs = { ...args, since: null }
   const plan = readPlanLine(full)
   if (plan === null || plan.text === null) return { facts: [], note: [] }

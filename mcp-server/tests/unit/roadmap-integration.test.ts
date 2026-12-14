@@ -67,8 +67,12 @@ const internal = (gitExecutor?: GitExecutor) => ({
 })
 const merge = async (extra: Record<string, unknown> = {}, executor?: GitExecutor): Promise<RequestMergeOutput> =>
   (await requestMergeHandler({ ...common(), source_branch: 'feat/x', ...extra }, internal(executor))) as RequestMergeOutput
-const rebase = async (mode: 'rebase' | 'squash', ref: string): Promise<RequestRebaseOutput> =>
-  (await requestRebaseHandler({ ...common(), mode, ref }, internal())) as RequestRebaseOutput
+const rebase = async (mode: 'rebase' | 'squash', ref: string, executor?: GitExecutor): Promise<RequestRebaseOutput> =>
+  (await requestRebaseHandler({ ...common(), mode, ref }, internal(executor))) as RequestRebaseOutput
+const failing =
+  (command: string): GitExecutor =>
+  (cwd, args) =>
+    args[0] === command ? { ok: false, stdout: '', stderr: 'broken', exitCode: 128 } : defaultGitExecutor(cwd, args)
 const push = async (branch: string, executor?: GitExecutor): Promise<RequestPushOutput> =>
   (await requestPushHandler({ ...common(), branch }, internal(executor))) as RequestPushOutput
 
@@ -153,6 +157,7 @@ describe('merge — the plan line against the roadmap the branch brings', () => 
     commit('more')
     git('checkout', '-q', 'integ')
     expect((await merge({ source_branch: 'feat/y' })).status).toBe('merged')
+    expect(shown[1]).toContain('Roadmap: advances RM-003 "Title RM-003", done at this commit.')
   })
 
   it('refuses when the roadmap is not committed, or the id is missing or repeated there', async () => {
@@ -172,6 +177,7 @@ describe('merge — the plan line against the roadmap the branch brings', () => 
     commit('gone')
     git('checkout', '-q', 'integ')
     refused(await merge(), 'roadmap_not_updated', 'documentation/roadmap.md is not in')
+    expect((await merge()).reason).toContain('another letter case')
   })
 
   it('refuses a plan with no valid line, and says what to write', async () => {
@@ -233,7 +239,8 @@ describe('merge — what moves in the roadmap, with or without a plan', () => {
     roadmap(['RM-001', 'dropped'], ['RM-002', 'planned'], ['RM-003', 'done'])
     commit('drop')
     git('checkout', '-q', 'integ')
-    refused(await merge(), 'roadmap_not_updated', 'RM-001 is dropped in documentation/roadmap.md with no reason')
+    refused(await merge(), 'roadmap_not_updated', `RM-001 is dropped with no reason in documentation/roadmap.md at ${git('rev-parse', 'feat/x').slice(0, 12)}`)
+    expect((await merge()).reason).toContain('at least ten characters> — and commit it there.')
 
     git('checkout', '-q', 'feat/x')
     roadmap(['RM-001', 'dropped — replaced by the partner product'], ['RM-002', 'planned'], ['RM-003', 'done'])
@@ -262,6 +269,57 @@ describe('merge — what moves in the roadmap, with or without a plan', () => {
     expect(shown[0]).not.toContain('go BACK')
   })
 
+  it('lists five items that go back and counts the rest, and a status that can no longer be read is one of them', async () => {
+    const ids = Array.from({ length: 7 }, (_, i) => `RM-10${i}`)
+    roadmap(...ids.map((id): [string, string] => [id, 'done']))
+    commit('seven done')
+    git('checkout', '-q', '-B', 'integ')
+    git('checkout', '-q', '-b', 'feat/back')
+    roadmap(...ids.map((id): [string, string] => [id, 'WIP']))
+    commit('unreadable')
+    git('checkout', '-q', 'integ')
+    expect((await merge({ source_branch: 'feat/back' })).status).toBe('merged')
+    expect(shown[0]).toContain('RM-104 "Title RM-104": done → no readable status\n… and 2 more')
+    expect(shown[0]).not.toContain('RM-105')
+  })
+
+  it('an id written twice is named, and does not hide an item dropped with no reason', async () => {
+    roadmap(['RM-001', 'in progress'], ['RM-002', 'planned'], ['RM-003', 'planned'], ['RM-003', 'done'])
+    commit('twice')
+    git('checkout', '-q', 'integ')
+    expect((await merge()).status).toBe('merged')
+    expect(shown[0]).toContain('⚠ Roadmap ids written more than once at this commit, so a change of status may be missing here: RM-003')
+
+    git('checkout', '-q', '-b', 'feat/dup')
+    roadmap(['RM-001', 'dropped'], ['RM-001', 'in progress'])
+    commit('hidden drop')
+    git('checkout', '-q', 'integ')
+    shown = []
+    refused(await merge({ source_branch: 'feat/dup' }), 'roadmap_not_updated', 'RM-001 is dropped with no reason')
+  })
+
+  it('names five repeated ids and counts the rest, and an id repeated before keeps each status it had', async () => {
+    const twice = Array.from({ length: 7 }, (_, i) => `RM-20${i}`).flatMap((id): Array<[string, string]> => [[id, 'dropped'], [id, 'planned']])
+    git('checkout', '-q', 'integ')
+    roadmap(...twice)
+    commit('repeated before')
+    git('checkout', '-q', '-B', 'feat/x')
+    put('work.txt', 'x\n')
+    commit('work')
+    git('checkout', '-q', 'integ')
+    expect((await merge()).status).toBe('merged')
+    expect(shown[0]).toContain('may be missing here: RM-200, RM-201, RM-202, RM-203, RM-204, and 2 more.')
+  })
+
+  it('shows a title cleaned and cut, never as it is in the file', async () => {
+    plan('RM-001 — completes')
+    put('documentation/roadmap.md', `## Items\n\n### RM-001 — ${'A\u202e'.repeat(300)}\n**Status**: done\n`)
+    commit('long')
+    git('checkout', '-q', 'integ')
+    expect((await merge()).status).toBe('merged')
+    expect(shown[0]).toContain(`Roadmap: completes RM-001 "${'A'.repeat(79)}…", done at this commit.`)
+  })
+
   it('a removed roadmap is one line, not one per item', async () => {
     git('rm', '-q', '-r', 'documentation')
     commit('gone')
@@ -273,9 +331,6 @@ describe('merge — what moves in the roadmap, with or without a plan', () => {
 })
 
 describe('merge — when git cannot answer', () => {
-  const failing = (command: string): GitExecutor => (cwd, args) =>
-    args[0] === command ? { ok: false, stdout: '', stderr: 'broken', exitCode: 128 } : defaultGitExecutor(cwd, args)
-
   it('never refuses: says so in the dialog and records it', async () => {
     plan('RM-001 — completes')
     put('work.txt', 'x\n')
@@ -299,6 +354,17 @@ describe('merge — when git cannot answer', () => {
     expect((await merge({}, failing('merge-base'))).status).toBe('merged')
     expect(shown[0]).toContain('could not read documentation/roadmap.md from before this change')
     expect(degraded()).toHaveLength(1)
+  })
+})
+
+describe('an item found done when what came before could not be read', () => {
+  it('passes, and asks whether this change is what finished it', async () => {
+    plan('RM-003 — advances')
+    put('work.txt', 'x\n')
+    commit('work')
+    git('checkout', '-q', 'integ')
+    expect((await merge({}, failing('merge-base'))).status).toBe('merged')
+    expect(shown[0]).toContain('⚠ Roadmap: advances RM-003 "Title RM-003", already done at this commit. If this change finished it, the plan line is `RM-003 — completes`.')
   })
 })
 
@@ -346,6 +412,19 @@ describe('rebase and squash — whose plan, and which side is new', () => {
     expect(shown[0]).toContain('RM-003 "Title RM-003": done → planned')
   })
 
+  it('rebase shows the reason for staying outside, and records what git could not read', async () => {
+    plan(`outside the roadmap: ${REASON}`)
+    put('work.txt', 'x\n')
+    commit('work')
+    git('checkout', '-q', 'integ')
+    put('other.txt', 'y\n')
+    commit('integ moves')
+    git('checkout', '-q', 'feat/x')
+    expect((await rebase('rebase', 'integ', failing('ls-tree'))).status).toBe('rebased')
+    expect(shown[0]).toContain(`Agent's reason for staying outside the roadmap: "${REASON}"`)
+    expect(degraded()).toMatchObject([{ tool: 'rsct_request_rebase', current_branch: 'feat/x' }])
+  })
+
   it('squash checks the branch that comes in, not the current one', async () => {
     plan('RM-001 — completes')
     plan(null, 'integ', 'plan_integ.md')
@@ -377,12 +456,118 @@ describe('push', () => {
     commit('work')
     refused(await push('feat/x:main'), 'roadmap_not_updated', 'still in progress')
     refused(await push('HEAD:main'), 'roadmap_not_updated', 'still in progress')
+    refused(await push('@:main'), 'roadmap_not_updated', 'still in progress')
     roadmap(['RM-001', 'done'], ['RM-002', 'planned'], ['RM-003', 'planned'])
     commit('done')
     expect((await push('feat/x:main')).status).toBe('pushed')
     expect(shown[0]).toContain('Roadmap: completes RM-001')
     expect(shown[0]).toContain('RM-003 "Title RM-003": done → planned')
     expect(degraded()).toEqual([])
+  })
+
+  it('to a protected branch: records what git could not read', async () => {
+    plan(`outside the roadmap: ${REASON}`)
+    put('work.txt', 'x\n')
+    commit('work')
+    expect((await push('feat/x:main', failing('ls-tree'))).status).toBe('pushed')
+    expect(shown[0]).toContain('⚠ Roadmap only partly checked')
+    expect(degraded()).toMatchObject([{ tool: 'rsct_request_push', branch: 'feat/x:main' }])
+  })
+
+  it('forced over a protected branch: lists the items the rewind takes back', async () => {
+    git('branch', 'rewind', 'main')
+    git('checkout', '-q', 'main')
+    roadmap(['RM-001', 'done'], ['RM-002', 'planned'], ['RM-003', 'done'])
+    commit('done')
+    git('push', '-q', 'origin', 'main')
+    expect((await push('+rewind:main')).status).toBe('pushed')
+    expect(shown[0]).toContain('⚠ Roadmap items that go BACK with this change:\n• RM-001 "Title RM-001": done → in progress')
+  })
+
+  it('forced over a protected branch: the plan line is still compared with the common commit', async () => {
+    plan('RM-001 — advances')
+    roadmap(['RM-001', 'done'], ['RM-002', 'planned'], ['RM-003', 'done'])
+    commit('finished here')
+    git('checkout', '-q', 'main')
+    roadmap(['RM-001', 'done'], ['RM-002', 'in progress'], ['RM-003', 'done'])
+    commit('finished there too')
+    git('push', '-q', 'origin', 'main')
+    refused(await push('+feat/x:main'), 'roadmap_not_updated', 'the plan advances RM-001, which is done')
+  })
+
+  describe('forced over a protected branch, with an item this branch drops for no reason', () => {
+    const droppedHere = (): void => {
+      roadmap(['RM-001', 'in progress'], ['RM-002', 'dropped'], ['RM-003', 'planned'])
+      commit('dropped here')
+    }
+    const onMain = (status: string): void => {
+      git('checkout', '-q', 'main')
+      roadmap(['RM-001', 'in progress'], ['RM-002', status], ['RM-003', 'done'])
+      commit('dropped there')
+      git('push', '-q', 'origin', 'main')
+    }
+
+    it.each(['dropped', 'dropped — the partner covers it'])('refuses it when the commit it replaces says %s', async (status) => {
+      droppedHere()
+      onMain(status)
+      refused(await push('+feat/x:main'), 'roadmap_not_updated', 'RM-002 is dropped with no reason')
+    })
+
+    it('when only the commit it replaces could not be read, the common commit still answers', async () => {
+      droppedHere()
+      onMain('planned')
+      const blind: GitExecutor = (cwd, args) =>
+        args[0] === 'ls-tree' && args.some((arg) => arg.startsWith('refs/remotes/')) ? { ok: false, stdout: '', stderr: 'broken', exitCode: 128 } : defaultGitExecutor(cwd, args)
+      refused(await push('+feat/x:main', blind), 'roadmap_not_updated', 'RM-002 is dropped with no reason')
+
+      git('checkout', '-q', 'feat/x')
+      roadmap(['RM-001', 'planned'], ['RM-002', 'planned'], ['RM-003', 'done'])
+      commit('back')
+      expect((await push('+feat/x:main', blind)).status).toBe('pushed')
+      expect(shown[0]).toContain('RM-001 "Title RM-001": in progress → planned')
+      expect(shown[0]).toContain('⚠ Roadmap only partly checked')
+      expect(degraded()).toHaveLength(1)
+    })
+
+    it('when only the common commit could not be read, the commit it replaces answers', async () => {
+      droppedHere()
+      onMain('dropped')
+      expect((await push('+feat/x:main', failing('merge-base'))).status).toBe('pushed')
+      expect(shown[0]).toContain('RM-003 "Title RM-003": done → planned')
+      expect(degraded()).toHaveLength(1)
+    })
+  })
+
+  it('forced over a protected branch: an item dropped before the commit it goes back to is not refused', async () => {
+    git('checkout', '-q', 'main')
+    roadmap(['RM-001', 'dropped'], ['RM-002', 'planned'], ['RM-003', 'done'])
+    commit('dropped long ago')
+    git('branch', 'rewind')
+    roadmap(['RM-001', 'planned'], ['RM-002', 'planned'], ['RM-003', 'done'])
+    commit('revived')
+    git('push', '-q', 'origin', 'main')
+    expect((await push('+rewind:main')).status).toBe('pushed')
+  })
+
+  it('not forced, behind a protected branch: what others finished there is not shown as going back', async () => {
+    put('work.txt', 'x\n')
+    commit('work')
+    git('checkout', '-q', 'main')
+    roadmap(['RM-001', 'done'], ['RM-002', 'planned'], ['RM-003', 'done'])
+    commit('finished by others')
+    git('push', '-q', 'origin', 'main')
+    expect((await push('feat/x:main')).status).toBe('mutation_failed')
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).not.toContain('go BACK')
+  })
+
+  it('of a feature branch: an item the plan only advances and is already done is not shown as settled', async () => {
+    plan('RM-001 — advances')
+    roadmap(['RM-001', 'done'], ['RM-002', 'planned'], ['RM-003', 'done'])
+    commit('done')
+    expect((await push('feat/x')).status).toBe('pushed')
+    expect(shown[0]).toContain('⚠ Roadmap: advances RM-001 "Title RM-001", already done at this commit.')
+    expect(shown[0]).toContain('the plan line is `RM-001 — completes`')
   })
 
   it('of a feature branch: never refuses, shows what is not settled, records nothing', async () => {

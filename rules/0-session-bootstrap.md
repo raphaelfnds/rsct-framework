@@ -39,7 +39,7 @@ In order, with NO other tool call in between:
    `update_check:"off"` silences security-patch notices machine-wide.
 
 2. **`mcp__rsct__rsct_load_context`** — reads the active plan,
-   decisions snapshot, knowledge index, and `active_phase` (if a
+   decisions snapshot, roadmap, knowledge index, and `active_phase` (if a
    phase from a prior session is still open). `next_action_hints`
    is mandatory reading; act on every hint. It is also the ONLY call that
    clears the `context_stale` re-bootstrap flag (plan-lifecycle-v2 item 5) —
