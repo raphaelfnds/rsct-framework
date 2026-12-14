@@ -31112,7 +31112,7 @@ var QUIET_GIT_OPTIONS = [
   "-c",
   "submodule.recurse=false"
 ];
-var REF_LOCKED = /cannot lock ref|unable to update local ref|\.lock'/i;
+var REF_LOCKED = /cannot lock ref|unable to update local ref|some local refs could not be updated|\.lock'/i;
 var NO_REMOTE_HEAD = /couldn't find remote ref HEAD/i;
 var DENIED = /authentication failed|permission denied|access denied|could not read (username|password)|repository not found|not authorized|requested url returned error: 40[13]/i;
 var OFFLINE = /could not resolve|couldn't connect|failed to connect|connection (timed out|refused|reset)|network is unreachable|no route to host|operation timed out|temporary failure in name resolution/i;
