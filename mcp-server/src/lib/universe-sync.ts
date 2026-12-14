@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { appendAuditEntry } from './audit-log.js'
+import { appendAuditEntry, auditFields } from './audit-log.js'
 import { UNIVERSE_DEFAULT_REF, contractUniverses, newestUniverseEntry, rootKey, shortPath } from './contract-facts.js'
 import { specLabel } from './dialog-text.js'
 import { defaultGitExecutor, type GitExecutor } from './git.js'
@@ -18,7 +18,7 @@ const SAID = 200
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const FETCH_CORE_KEYS = new Set(['sshcommand', 'gitproxy', 'alternaterefscommand'])
 const QUIET_GIT_OPTIONS: readonly string[] = [
-  '-c', 'core.hooksPath=/dev/null',
+  '-c', `core.hooksPath=${process.execPath}`,
   '-c', 'gc.auto=0',
   '-c', 'maintenance.auto=false',
   '-c', 'submodule.recurse=false',
@@ -34,15 +34,19 @@ export interface SyncRecord {
   path: string
   address: string | null
   approved: string[]
+  projects: string[]
   last_good: string | null
   last_result: string
 }
+
+export type SyncChange = (now: SyncRecord | undefined) => SyncRecord | null
 
 export interface UniverseView {
   path: string
   key: string
   top: string
   nested: boolean
+  absent: boolean
   branch: string | null
   remote: { name: string; url: string } | null
   blocked: { failure: SyncFailure; reason: string } | null
@@ -88,15 +92,17 @@ export function quietGitEnv(hookNames: readonly string[], base: NodeJS.ProcessEn
 }
 
 export function runQuietGit(cwd: string, args: readonly string[], hookNames: readonly string[], timeoutMs: number): FetchOutcome & { stdout: string } {
-  const r = spawnGitSync([...QUIET_GIT_OPTIONS, ...args], {
+  const options = {
     cwd,
     env: quietGitEnv(hookNames),
-    encoding: 'utf8',
+    encoding: 'utf8' as const,
     timeout: timeoutMs,
     windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+    stdio: ['ignore' as const, 'pipe' as const, 'pipe' as const],
     maxBuffer: 4 * 1024 * 1024,
-  })
+  }
+  const r = spawnGitSync([...QUIET_GIT_OPTIONS, ...args], options)
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
   return {
     ok: r.error === undefined && r.status === 0,
@@ -128,6 +134,7 @@ export function readSyncRecords(projectRoot: string, auditConfig?: RsctAuditConf
       path: value.path,
       address: text(value.address),
       approved: asStrings(value.approved),
+      projects: asStrings(value.projects),
       last_good: text(value.last_good),
       last_result: text(value.last_result) ?? 'unknown',
     })
@@ -135,8 +142,22 @@ export function readSyncRecords(projectRoot: string, auditConfig?: RsctAuditConf
   return records
 }
 
-export function writeSyncRecords(context: SyncContext, records: ReadonlyMap<string, SyncRecord>): void {
-  ;(context.auditWriter ?? appendAuditEntry)(context.projectRoot, { event: UNIVERSE_SYNC_EVENT, roots: Object.fromEntries(records) }, context.config?.audit)
+export function saveSync(context: SyncContext, changes: ReadonlyMap<string, SyncChange>): { records: Map<string, SyncRecord>; error: string | null } {
+  const records = readSyncRecords(context.projectRoot, context.config?.audit)
+  let changed = false
+  for (const [key, change] of changes) {
+    const next = change(records.get(key))
+    if (next === null) continue
+    records.set(key, next)
+    changed = true
+  }
+  if (!changed) return { records, error: null }
+  const written = (context.auditWriter ?? appendAuditEntry)(context.projectRoot, { event: UNIVERSE_SYNC_EVENT, roots: Object.fromEntries(records) }, context.config?.audit)
+  return { records, error: written.ok ? null : (auditFields(written).audit_error ?? written.reason) }
+}
+
+export function withProject(record: SyncRecord | undefined, projectRoot: string): string[] {
+  return [...new Set([...(record?.projects ?? []), rootKey(projectRoot)])]
 }
 
 function hasGitFolder(path: string): boolean {
@@ -155,8 +176,13 @@ export function isInside(parent: string, child: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith('../') && !/^([A-Za-z]:|\/)/.test(rel))
 }
 
+function repositoryKey(executor: GitExecutor, top: string): string | null {
+  const r = executor(top, ['rev-parse', '--git-common-dir'])
+  return r.ok ? rootKey(resolve(top, r.stdout.trim())) : null
+}
+
 export function viewUniverse(projectRoot: string, path: string, executor: GitExecutor): UniverseView {
-  const view: UniverseView = { path, key: rootKey(path), top: path, nested: false, branch: null, remote: null, blocked: null }
+  const view: UniverseView = { path, key: rootKey(path), top: path, nested: false, absent: false, branch: null, remote: null, blocked: null }
   const top = executor(path, ['rev-parse', '--show-toplevel'])
   if (!top.ok) {
     if (hasGitFolder(path)) view.blocked = { failure: 'unreadable', reason: `git could not read it (${said(top.stderr || top.error || '')})` }
@@ -165,7 +191,8 @@ export function viewUniverse(projectRoot: string, path: string, executor: GitExe
   view.top = top.stdout.trim()
   const projectTop = executor(projectRoot, ['rev-parse', '--show-toplevel'])
   if (projectTop.ok) {
-    if (rootKey(projectTop.stdout.trim()) === rootKey(view.top)) return view
+    const own = repositoryKey(executor, projectTop.stdout.trim())
+    if (own !== null && own === repositoryKey(executor, view.top)) return view
     view.nested = isInside(projectTop.stdout.trim(), view.top)
   }
   const listed = executor(path, ['remote'])
@@ -198,14 +225,16 @@ export function viewUniverses(context: SyncContext, records: ReadonlyMap<string,
     ...(context.home !== undefined && { home: context.home }),
   })
   const views = found.roots.map((path) => viewUniverse(context.projectRoot, path, executor))
-  const gone = (record: SyncRecord, now: string): UniverseView['blocked'] => ({ failure: 'remote_missing', reason: `it was fetched from ${record.address} before, and ${now}` })
+  const gone = (record: SyncRecord, now: string): UniverseView['blocked'] => ({ failure: 'remote_missing', reason: `it was approved for sync from ${record.address}, and ${now}` })
   for (const view of views) {
     const record = records.get(view.key)
     if (view.remote === null && view.blocked === null && record !== undefined && record.address !== null) view.blocked = gone(record, 'it has no remote now')
   }
   if (views.every((v) => v.remote === null && v.blocked === null)) {
+    const me = rootKey(context.projectRoot)
     for (const [key, record] of records) {
-      if (record.address !== null) views.push({ path: record.path, key, top: record.path, nested: false, branch: null, remote: null, blocked: gone(record, 'this project now reads no universe that has a remote') })
+      if (record.address === null || !record.projects.includes(me) || views.some((v) => v.key === key)) continue
+      views.push({ path: record.path, key, top: record.path, nested: false, absent: true, branch: null, remote: null, blocked: gone(record, 'this project now reads no universe that has a remote') })
     }
   }
   return { multiRepo: found.multiRepo, views, declared: found.remotes }
@@ -232,7 +261,9 @@ function failureOf(outcome: FetchOutcome): { failure: SyncFailure; reason: strin
   return { failure: 'failed', reason: `the fetch failed (${said(outcome.stderr)})` }
 }
 
-export function fetchUniverse(view: UniverseView, hookNames: readonly string[], executor: GitExecutor, fetcher: UniverseFetcher = defaultUniverseFetcher): { failure: SyncFailure; reason: string } | null {
+type FetchEnd = { failure: SyncFailure; reason: string } | { failure: null; reason: string | null }
+
+export function fetchUniverse(view: UniverseView, hookNames: readonly string[], executor: GitExecutor, fetcher: UniverseFetcher = defaultUniverseFetcher): FetchEnd {
   const remote = view.remote!
   const heads = `+refs/heads/*:refs/remotes/${remote.name}/*`
   let prune = false
@@ -240,12 +271,13 @@ export function fetchUniverse(view: UniverseView, hookNames: readonly string[], 
   for (;;) {
     const args = [
       '-c', 'core.askPass=', '-c', 'credential.interactive=never',
-      'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', ...(prune ? ['--prune'] : []),
+      'fetch', '--quiet', '--refmap=', '--no-tags', '--no-recurse-submodules', ...(prune ? ['--prune'] : []),
       '--', remote.name, heads, ...(withHead ? [`+HEAD:${UNIVERSE_DEFAULT_REF}`] : []),
     ]
     const outcome = fetcher(view.top, args, hookNames)
     if (outcome.ok) {
-      if (!withHead || executor(view.top, ['rev-parse', '--verify', '-q', `${UNIVERSE_DEFAULT_REF}^{commit}`]).ok) return null
+      if (!withHead) return { failure: null, reason: 'its remote has no default branch yet, so only the other branches were fetched' }
+      if (executor(view.top, ['rev-parse', '--verify', '-q', `${UNIVERSE_DEFAULT_REF}^{commit}`]).ok) return { failure: null, reason: null }
       return { failure: 'failed', reason: 'the fetch left no copy of the default branch' }
     }
     if (!outcome.timedOut && withHead && NO_REMOTE_HEAD.test(outcome.stderr)) withHead = false
@@ -254,28 +286,28 @@ export function fetchUniverse(view: UniverseView, hookNames: readonly string[], 
   }
 }
 
-export function syncUniverse(view: UniverseView, record: SyncRecord | undefined, context: SyncContext): { report: UniverseSyncReport; record: SyncRecord | null } {
+export function syncUniverse(view: UniverseView, record: SyncRecord | undefined, context: SyncContext): { report: UniverseSyncReport; change: SyncChange | null } {
   const executor = context.executor ?? defaultGitExecutor
   const address = view.remote === null ? (record?.address ?? null) : maskUrl(view.remote.url)
   const base = { path: view.path, address, last_good: record?.last_good ?? null }
-  const missed = (failure: SyncFailure, reason: string): { report: UniverseSyncReport; record: SyncRecord | null } => ({
+  const missed = (failure: SyncFailure, reason: string): { report: UniverseSyncReport; change: SyncChange | null } => ({
     report: { ...base, status: 'not_synced', failure, reason },
-    record: record === undefined ? null : { ...record, last_result: failure },
+    change: (now) => (now === undefined ? null : { ...now, last_result: failure }),
   })
   if (view.blocked !== null) return missed(view.blocked.failure, view.blocked.reason)
-  if (view.remote === null) return { report: { ...base, status: 'not_needed', failure: null, reason: null }, record: null }
+  if (view.remote === null) return { report: { ...base, status: 'not_needed', failure: null, reason: null }, change: null }
   const programs = listPrograms(view, executor, 'fetch')
   if (!programs.ok) return missed('unreadable', programs.reason)
   const approved = new Set(record?.approved ?? [])
   if (record === undefined || programs.entries.some((e) => !approved.has(e.identity))) {
     return missed('programs_new', 'its address, or a program git would run to fetch it, is new or changed since the developer last approved them in rsct_universe_sync')
   }
-  const failed = fetchUniverse(view, programs.hookNames, executor, context.fetcher)
-  if (failed !== null) return missed(failed.failure, failed.reason)
+  const end = fetchUniverse(view, programs.hookNames, executor, context.fetcher)
+  if (end.failure !== null) return missed(end.failure, end.reason)
   const at = (context.now ?? new Date()).toISOString()
   return {
-    report: { ...base, last_good: at, status: 'synced', failure: null, reason: null },
-    record: { ...record, path: view.path, address, last_good: at, last_result: 'synced' },
+    report: { ...base, last_good: at, status: 'synced', failure: null, reason: end.reason },
+    change: (now) => (now === undefined ? null : { ...now, projects: withProject(now, context.projectRoot), last_good: at, last_result: 'synced' }),
   }
 }
 
@@ -302,6 +334,21 @@ export function syncLine(report: UniverseSyncReport): string {
   return `⚠ Universe ${shortPath(report.path)} was NOT synced: ${report.reason}; ${where}. The contracts read are the ones already on this machine.`
 }
 
+const WAY_OUT: Record<SyncFailure, string> = {
+  programs_new: 'Call rsct_universe_sync: it shows the developer what is new or changed and asks for approval.',
+  remote_missing: 'Call rsct_universe_sync: it asks the developer to confirm that.',
+  remote_unclear: 'The developer fixes that in the universe folder.',
+  unreadable: 'The developer runs git fetch in the universe folder to see what is wrong.',
+  offline: 'Try again when its remote answers.',
+  timeout: 'Try again when its remote answers.',
+  denied: 'RSCT answers no password prompt: git needs a credential helper (for GitHub, gh auth setup-git) or a key in the ssh agent.',
+  failed: 'The developer runs git fetch in the universe folder to see what is wrong.',
+}
+
+export function syncWayOut(reports: readonly UniverseSyncReport[]): string {
+  return [...new Set(reports.flatMap((r) => (r.failure === null ? [] : [WAY_OUT[r.failure]])))].join(' ')
+}
+
 export interface GateSync {
   reports: UniverseSyncReport[]
   lines: string[]
@@ -313,16 +360,13 @@ export function syncForGate(context: SyncContext, doing: string): GateSync {
   const { multiRepo, views } = viewUniverses(context, records)
   if (!multiRepo) return { reports: [], lines: [], refusal: null }
   const reports: UniverseSyncReport[] = []
-  const next = new Map(records)
-  let touched = false
+  const changes = new Map<string, SyncChange>()
   for (const view of views) {
-    const { report, record } = syncUniverse(view, records.get(view.key), context)
+    const { report, change } = syncUniverse(view, records.get(view.key), context)
     reports.push(report)
-    if (record === null) continue
-    next.set(view.key, record)
-    touched = true
+    if (change !== null) changes.set(view.key, change)
   }
-  if (touched) writeSyncRecords(context, next)
+  saveSync(context, changes)
   const missed = reports.filter((r) => r.status === 'not_synced')
   const failed = missed.map(syncLine)
   return {
@@ -331,10 +375,6 @@ export function syncForGate(context: SyncContext, doing: string): GateSync {
     refusal:
       missed.length === 0
         ? null
-        : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${failed.join(' ')} ` +
-          (missed.some((r) => r.failure === 'programs_new' || r.failure === 'remote_missing')
-            ? 'Call rsct_universe_sync: it shows the developer what changed and asks for approval.'
-            : 'Try again when its remote answers.') +
-          ' Without that, the developer does this by hand in their own terminal.',
+        : `the universe has to be synced before ${doing}, so a contract the team already sent is not missed. ${failed.join(' ')} ${syncWayOut(missed)} Without that, the developer does this by hand in their own terminal.`,
   }
 }

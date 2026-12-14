@@ -547,9 +547,9 @@ linked universe, so a contract the team already sent is not missed. The message 
 - **It has no remote now, or the folder is gone** — if that is intended, the same tool asks you to
   confirm, and RSCT stops waiting for it.
 - **The remote did not answer, or 20 s passed** — check the network or VPN and try again.
-- **The remote refused access** — check that `git fetch` works in the universe folder without asking for
-  anything in the terminal (a key in the ssh agent, or a credential helper): RSCT cannot answer a
-  prompt.
+- **The remote refused access** — RSCT cannot answer a prompt, so a password or a passphrase has to come
+  from a credential helper (for GitHub, `gh auth setup-git`) or from a key in the ssh agent. A
+  `git fetch` that works in the terminal of your editor is not enough: the editor may be signing in for it.
 - **Several remotes, none of them clear** — set the upstream of the universe's current branch.
 
 You can always push or merge yourself, in your own terminal. Commits are never refused for this: their

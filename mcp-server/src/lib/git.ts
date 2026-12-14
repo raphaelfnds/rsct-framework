@@ -98,7 +98,7 @@ export function listCommitPaths(projectRoot: string, range: CommitRange, executo
   if (commits.commits.length === 0) return []
   const not = [...range.exclude, ...(range.excludeRemote !== undefined ? [`--remotes=${range.excludeRemote}`] : [])]
   const out = executor(projectRoot, [
-    '-c', 'diff.relative=false',
+    '-c', 'diff.relative=false', '-c', 'log.showRoot=true',
     'log', '--no-show-signature', '--format=', '--cc', '--name-only', '-z', '--no-renames', '--ignore-submodules=none',
     ...range.tips, ...(not.length > 0 ? ['--not', ...not] : []), '--',
   ])

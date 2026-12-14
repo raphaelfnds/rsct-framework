@@ -1,6 +1,7 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { appendAuditEntry, auditFields } from '../lib/audit-log.js'
+import { rootKey } from '../lib/contract-facts.js'
 import { recordConsumedApproval, type FabricationSignal } from '../lib/dev-approval.js'
 import { DIALOG_UNCUT, dialogList, specLabel } from '../lib/dialog-text.js'
 import { gateDialogFooter } from '../lib/gate-dialog.js'
@@ -15,10 +16,13 @@ import { advanceUniverse, localChanges, type AdvanceResult, type LocalChanges } 
 import {
   listPrograms,
   readSyncRecords,
+  saveSync,
   syncLine,
   syncUniverse,
+  syncWayOut,
   viewUniverses,
-  writeSyncRecords,
+  withProject,
+  type SyncChange,
   type SyncContext,
   type SyncRecord,
   type UniverseFetcher,
@@ -70,7 +74,7 @@ export interface UniverseSyncInternal {
 export const universeSyncTool: Tool = {
   name: 'rsct_universe_sync',
   description:
-    "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them. The fetch runs none of the universe's hooks, asks for nothing in a terminal and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes and no contract is dropped or changed; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that was never sent, with the diff: show it to the developer and suggest sending it — the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
+    "Fetches the org universe this project is linked to, so the contract gate reads what the team already sent. Call it at the start of every session, after rsct_load_context. No dialog while the universe's address and the programs git runs to fetch and update it are the ones the developer already approved; when one is new or changed nothing runs and status is approval_needed: call again with dev_approval and the OS dialog lists them. The fetch runs none of the universe's hooks, has no terminal to ask in (a password needs a credential helper, a passphrase the ssh agent) and has 20 s. Then the local copy moves forward (fast-forward only) when it has no local changes, no contract is dropped or changed and no submodule moves; otherwise update.reason says why and the developer updates it by hand. local_changes shows what the universe has that its remote does not, with the diff: show it to the developer and suggest sending it — the agent never pushes the universe, and rsct_request_push refuses to. In a multi-repo project rsct_request_commit, rsct_request_push and rsct_request_merge fetch it again by themselves; push and merge are refused (universe_not_synced) when that fails.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -126,7 +130,8 @@ function dialogLines(projectRoot: string, { view, entries, fresh }: Pending, rec
 
 function entryHints(entry: UniverseSyncEntry): string[] {
   const hints: string[] = []
-  if (entry.status === 'not_synced') hints.push(syncLine(entry))
+  if (entry.status === 'not_synced') hints.push(`${syncLine(entry)} ${syncWayOut([entry])}`)
+  if (entry.status === 'synced' && entry.reason !== null) hints.push(`Universe ${entry.path}: ${entry.reason}.`)
   if (entry.update?.advanced) hints.push(`Universe ${entry.path}: the local copy moved forward ${entry.update.commits_behind} commit(s) — re-read its governance with rsct_get_universe.`)
   if (entry.update !== null && entry.update.reason !== null) {
     const behind = entry.update.commits_behind !== null ? `${entry.update.commits_behind} commit(s) behind and ` : ''
@@ -135,7 +140,7 @@ function entryHints(entry: UniverseSyncEntry): string[] {
   }
   if (entry.local_changes !== null) {
     hints.push(
-      `⚠ Universe ${entry.path}: ${entry.local_changes.files.length} changed file(s) and ${entry.local_changes.commits.length} commit(s) were never sent, so nobody else on the team sees them. Show the developer local_changes and recommend that they review and push the universe themselves; the agent never pushes it.`,
+      `⚠ Universe ${entry.path}: ${entry.local_changes.files.length} changed file(s) not committed and ${entry.local_changes.commits.length} commit(s) that are in no branch of its remote (never sent, or a branch already merged by squash). What was not sent, nobody else on the team sees. Show the developer local_changes and recommend that they review and push the universe themselves; the agent never pushes it.`,
     )
   }
   return hints
@@ -158,7 +163,8 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
     fetcher: internal.fetcher,
     home: internal.home,
   }
-  const records = new Map(readSyncRecords(projectRoot, config?.audit))
+  let records = readSyncRecords(projectRoot, config?.audit)
+  const notKept: string[] = []
   const { views, declared } = viewUniverses(context, records)
   const done = (status: UniverseSyncStatus, more: Partial<UniverseSyncOutput> = {}): UniverseSyncOutput => ({
     rsct_installed: resolution.rsct_installed,
@@ -214,24 +220,33 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
     if (!samePending(read.pending, again.pending)) {
       return reject('programs_moved', 'the address or the programs changed while the dialog was open, so the developer did not see what would run — ask again', gate.fabrication_signals)
     }
+    const approved = new Map<string, SyncChange>()
     for (const { view, entries } of read.pending) {
-      records.set(view.key, {
-        path: view.path,
-        address: view.remote === null ? null : maskUrl(view.remote.url),
-        approved: entries.map((e) => e.identity),
-        last_good: records.get(view.key)?.last_good ?? null,
-        last_result: 'approved',
+      const { remote } = view
+      approved.set(view.key, (now) => {
+        if (view.absent) return now === undefined ? null : { ...now, projects: now.projects.filter((p) => p !== rootKey(projectRoot)) }
+        return {
+          path: view.path,
+          address: remote === null ? null : maskUrl(remote.url),
+          approved: entries.map((e) => e.identity),
+          projects: withProject(now, projectRoot),
+          last_good: now?.last_good ?? null,
+          last_result: 'approved',
+        }
       })
-      if (view.remote === null) view.blocked = null
+      if (remote === null) view.blocked = null
     }
     ;(internal.approvalRecorder ?? recordConsumedApproval)(gate.approval, { projectRoot, now, auditConfig: config?.audit })
-    writeSyncRecords(context, records)
+    const saved = saveSync(context, approved)
+    records = saved.records
+    if (saved.error !== null) notKept.push(`⚠ The approval could not be written to the audit log (${saved.error}), so the next commit, push or merge asks for it again.`)
   }
 
   const universes: UniverseSyncEntry[] = []
+  const changes = new Map<string, SyncChange>()
   for (const view of views) {
-    const { report, record } = syncUniverse(view, records.get(view.key), context)
-    if (record !== null) records.set(view.key, record)
+    const { report, change } = syncUniverse(view, records.get(view.key), context)
+    if (change !== null) changes.set(view.key, change)
     const usable = view.remote !== null && view.blocked === null
     const programs = usable ? listPrograms(view, executor, 'update') : null
     const hookNames = programs?.ok ? programs.hookNames : []
@@ -241,7 +256,7 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
       local_changes: usable ? localChanges(view, hookNames, executor) : null,
     })
   }
-  if (records.size > 0) writeSyncRecords(context, records)
+  saveSync(context, changes)
   const status: UniverseSyncStatus = universes.some((u) => u.status === 'not_synced') ? 'not_synced' : universes.some((u) => u.status === 'synced') ? 'synced' : 'not_needed'
   const audit = appendAudit(
     projectRoot,
@@ -255,8 +270,8 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
   )
   return done(status, {
     universes,
-    reason: universes.find((u) => u.reason !== null)?.reason ?? null,
+    reason: universes.find((u) => u.status === 'not_synced')?.reason ?? null,
     ...auditFields(audit),
-    hints: status === 'not_needed' ? ['The linked universe has no remote of its own, so there is nothing to fetch.'] : universes.flatMap(entryHints),
+    hints: [...notKept, ...(status === 'not_needed' ? ['The linked universe has no remote of its own, so there is nothing to fetch.'] : universes.flatMap(entryHints))],
   })
 }

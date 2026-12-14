@@ -19,10 +19,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `rsct_universe_sync` fetches it at session start, and in a multi-repo project every
   `rsct_request_commit`, `rsct_request_push` and `rsct_request_merge` fetches it again. One OS dialog
   shows the universe's address and the programs git runs to reach it; after that there is none until
-  one of them changes. None of the universe's hooks run, nothing asks for input in a terminal, and the
-  limit is 20 s.
+  one of them changes. None of the universe's hooks run, nothing asks for input in a terminal (a
+  password comes from a credential helper, a passphrase from the ssh agent), and the limit is 20 s.
 - The same tool moves a clean local copy forward (fast-forward only) when the new version drops or
-  changes no contract, and shows with their diff the changes to the universe that were never sent (#155).
+  changes no contract and moves no submodule, and shows with their diff the changes to the universe that were never sent (#155).
 
 ### Changed
 

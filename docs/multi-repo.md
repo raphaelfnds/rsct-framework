@@ -44,7 +44,7 @@ fetches it for you, so a contract a teammate sent is seen without anyone running
   universe's address and the programs git runs to reach it; after your Yes there is no dialog until one
   of them changes.
 - **Before every commit, push and merge** in a multi-repo project the fetch runs again, silently. If it
-  fails, a commit goes on and its dialog says which version it was checked against; **a push and a
+  fails, a commit goes on and its dialog says when the last good sync was; **a push and a
   merge are refused** until the universe is synced.
 - **Your local copy moves forward** (fast-forward only) when you have nothing uncommitted or unsent
   there and the new version drops or changes no contract. Otherwise the agent tells you why, and you

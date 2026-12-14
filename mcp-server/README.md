@@ -756,19 +756,20 @@ address other than the `universe.remote` of `.rsct.json` is pointed out in the d
 
 **What the fetch does.** It fetches every branch of one remote — the one the current branch tracks,
 else `origin`, else the only one — and the remote's default branch into `refs/rsct/default`. The
-universe's own hooks, git's automatic cleanup and submodules are off; nothing asks for input in a
-terminal; the limit is 20 s. `failure` says what went wrong: `programs_new`, `remote_missing` (a
+universe's own hooks and git's automatic cleanup are off, submodules are not entered, and no local
+branch is written; git runs with no terminal, so a password or a passphrase has to come from a
+credential helper or the ssh agent; the limit is 20 s. `failure` says what went wrong: `programs_new`, `remote_missing` (a
 universe that was fetched before and now has no remote), `remote_unclear`, `unreadable`, `offline`,
 `denied`, `timeout` or `failed`.
 
 **When the local copy moves.** Only by fast-forward, and only when the copy has no local changes and
 no commits of its own, is not inside the project's folder, and the new version keeps every contract
-as it is. The gate reads the local copy and the fetched one, so moving to a version that drops or
+as it is and moves no submodule. The gate reads the local copy and the fetched one, so moving to a version that drops or
 changes a contract would make the gate read less: `update.reason` says so, `update.contracts` names
 them, and the developer updates the copy by hand.
 
-**What was never sent.** `local_changes` carries the changed files, the commits no remote has and the
-diff (cut at 300 lines or 20,000 characters; `cut` says so). The agent shows it and recommends that
+**What was never sent.** `local_changes` carries the changed files, the local commits that are in no
+branch of the remote (a branch merged by squash shows up here too) and the diff (cut at 300 lines or 20,000 characters; `cut` says so). The agent shows it and recommends that
 the developer review and push it. The agent never does: `rsct_request_push` refuses the universe
 (`universe_push`).
 

@@ -1,8 +1,8 @@
-import { readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { UniverseSyncEntry } from '../../src/tools/universe-sync.js'
-import { BILLING, ORDERS, commitAll, contracts, dropLab, git, makeLab, marker, mateSends, projectConfig, put, sync, type Lab } from './universe-fixture.js'
+import { BILLING, ORDERS, commitAll, contracts, dropLab, git, makeLab, marker, mateSends, projectConfig, put, ran, sync, type Lab } from './universe-fixture.js'
 
 let lab: Lab
 
@@ -35,6 +35,13 @@ describe('the local copy moves forward', () => {
     expect(head()).toBe(sent)
     expect(readFileSync(join(lab.universe, 'contracts.json'), 'utf8')).toContain('billing-api')
     expect((await synced()).update).toEqual({ advanced: false, commits_behind: 0, from: null, to: null, reason: null, contracts: [] })
+  })
+
+  it('also when the branch is configured to squash what it merges', async () => {
+    git(lab.universe, 'config', 'branch.main.mergeOptions', '--squash')
+    const sent = mateSends(lab, [ORDERS, BILLING])
+    expect((await synced()).update).toMatchObject({ advanced: true, to: sent })
+    expect(git(lab.universe, 'status', '--porcelain')).toBe('')
   })
 })
 
@@ -116,6 +123,24 @@ describe('the local copy stays', () => {
     await stays('tracks no branch of that remote')
   })
 
+  it('the new version moves a submodule, which the update would leave behind', async () => {
+    const library = join(lab.base, 'library')
+    mkdirSync(library)
+    git(library, 'init', '-q', '-b', 'main')
+    commitAll(library, 'one')
+    git(lab.mate, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', library, 'shared')
+    commitAll(lab.mate, 'add the submodule')
+    git(lab.mate, 'push', '-q', 'origin', 'HEAD:main')
+    await stays('moves a submodule')
+    git(lab.universe, 'pull', '-q', '--ff-only')
+    git(lab.universe, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init')
+    commitAll(library, 'two')
+    git(join(lab.mate, 'shared'), 'pull', '-q')
+    commitAll(lab.mate, 'move the submodule')
+    git(lab.mate, 'push', '-q', 'origin', 'HEAD:main')
+    expect((await stays('moves a submodule')).local_changes).toBeNull()
+  })
+
   it("it sits inside the project's folder", async () => {
     const inside = join(lab.project, 'uni')
     git(lab.project, 'clone', '-q', lab.remote, inside)
@@ -168,6 +193,21 @@ describe('what was never sent', () => {
     expect(out.universes[0]!.update).toBeNull()
     expect(out.universes[0]!.local_changes!.files).toEqual(['?? new.txt'])
   })
+})
+
+it('a program configured inside a submodule, which the dialog does not list, never runs', async () => {
+  const inner = join(lab.universe, 'tools')
+  mkdirSync(inner)
+  git(inner, 'init', '-q', '-b', 'main')
+  put(inner, 'a.txt', 'a\n')
+  commitAll(inner, 'inner')
+  git(lab.universe, 'add', 'tools')
+  git(lab.universe, 'commit', '-q', '-m', 'tools')
+  put(inner, '.git/info/attributes', '*.txt filter=f\n')
+  git(inner, 'config', 'filter.f.clean', marker(lab, 'inner', 'cat'))
+  put(inner, 'a.txt', 'b\n')
+  expect((await synced()).local_changes!.commits).toHaveLength(1)
+  expect(ran(lab)).toEqual([])
 })
 
 it('a program git runs to read the state does not run before it is approved', async () => {

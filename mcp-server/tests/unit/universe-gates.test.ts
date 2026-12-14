@@ -158,6 +158,19 @@ describe('rsct_request_push never sends the universe', () => {
   })
 })
 
+it('a universe inside the project repository is not taken for another one in a linked worktree', async () => {
+  put(lab.project, 'uni/.universe.json', '{"name":"acme"}')
+  projectConfig(lab, { universe: { local: join(lab.project, 'uni') } })
+  work('other.md')
+  await sync(lab, true)
+  const worktree = join(lab.base, 'worktree')
+  git(lab.project, 'worktree', 'add', '-q', '-b', 'feat/y', worktree)
+  put(worktree, 'more.md', 'x\n')
+  commitAll(worktree, 'more')
+  const out = await push(undefined, { project_root: worktree, branch: 'feat/y' })
+  expect({ status: out.status, reason: out.reason }).toEqual({ status: 'pushed', reason: null })
+})
+
 describe('listCommitPaths', () => {
   const paths = (): string[] => listCommitPaths(lab.project, { tips: ['HEAD'], exclude: ['main'] }, defaultGitExecutor)!.sort()
 
@@ -182,6 +195,11 @@ describe('listCommitPaths', () => {
     put(lab.project, 'only-in-the-merge.md', 'three\n')
     commitAll(lab.project, 'merged')
     expect(paths()).toEqual(['both.md', 'only-in-the-merge.md'])
+  })
+
+  it('lists the first commit even when the repository hides it from its log', () => {
+    git(lab.project, 'config', 'log.showRoot', 'false')
+    expect(listCommitPaths(lab.project, { tips: ['main'], exclude: [] }, defaultGitExecutor)!.sort()).toEqual(['.gitignore', '.rsct.json'])
   })
 
   it('is null when git cannot list the commits', () => {

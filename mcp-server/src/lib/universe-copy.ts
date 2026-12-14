@@ -33,7 +33,7 @@ function one(executor: GitExecutor, cwd: string, args: string[]): string | null 
 }
 
 function changedFiles(view: UniverseView, hookNames: readonly string[]): string[] | null {
-  const r = runQuietGit(view.top, ['--no-optional-locks', '-c', 'status.relativePaths=false', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], hookNames, READ_TIMEOUT_MS)
+  const r = runQuietGit(view.top, ['--no-optional-locks', '-c', 'status.relativePaths=false', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=dirty'], hookNames, READ_TIMEOUT_MS)
   return r.ok ? r.stdout.split(/\r?\n/).filter((l) => l.length > 0) : null
 }
 
@@ -82,9 +82,12 @@ export function advanceUniverse(view: UniverseView, hookNames: readonly string[]
   if (lost.length > 0) {
     return stay('the new version drops or changes contracts, and the contract gate would stop reading the current ones; the developer reviews them and updates the copy by hand', { ...known, contracts: [...new Set(lost)].sort() })
   }
-  const merged = runQuietGit(view.top, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--quiet', '--no-stat', '--no-overwrite-ignore', to], hookNames, UPDATE_TIMEOUT_MS)
+  const moved = executor(view.top, ['diff-tree', '-r', '--no-renames', '--ignore-submodules=none', from, to])
+  if (!moved.ok) return stay('git could not compare it with its upstream', known)
+  if (/^:(160000 |\d+ 160000 )/m.test(moved.stdout)) return stay('the new version moves a submodule, which RSCT does not update; the developer updates the copy by hand', known)
+  const merged = runQuietGit(view.top, ['-c', 'merge.autoStash=false', 'merge', '--ff-only', '--no-squash', '--quiet', '--no-stat', '--no-overwrite-ignore', to], hookNames, UPDATE_TIMEOUT_MS)
   if (one(executor, view.top, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']) !== to) {
-    return stay(`git did not move it (${merged.stderr.trim().split(/\r?\n/)[0] ?? 'no answer'})`, known)
+    return stay(`git did not move it (${merged.stderr.trim().split(/\r?\n/)[0] || 'no answer'})`, known)
   }
   return { advanced: true, ...known, reason: merged.ok ? null : 'git moved it but reported an error; the developer checks its state', contracts: [] }
 }
@@ -96,7 +99,7 @@ export function localChanges(view: UniverseView, hookNames: readonly string[], e
   if (files.length === 0 && commits.length === 0) return null
   const published = upstreamOf(view, executor) ?? UNIVERSE_DEFAULT_REF
   const base = one(executor, view.top, ['merge-base', 'HEAD', published]) ?? 'HEAD'
-  const diff = runQuietGit(view.top, [...UNSTAGED_DIFF_ARGS, base, '--'], hookNames, READ_TIMEOUT_MS)
+  const diff = runQuietGit(view.top, [...UNSTAGED_DIFF_ARGS, '--ignore-submodules=dirty', base, '--'], hookNames, READ_TIMEOUT_MS)
   const whole = diff.ok ? diff.stdout : ''
   const shown = whole.split('\n').slice(0, DIFF_LINES_SHOWN).join('\n').slice(0, DIFF_CHARS_SHOWN)
   return {
