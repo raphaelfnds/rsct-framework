@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.30.0] - 2026-12-14
+
 ### Added
 
 - **RSCT fetches the universe by itself** (#155, ADR-055). The contract gate read only what was already
