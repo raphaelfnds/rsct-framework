@@ -749,10 +749,10 @@ after `rsct_load_context`, which reminds you while the universe has a remote.
 
 **One dialog, then none while nothing changes.** The address of the universe and every configured
 program git runs to fetch and update it (ssh command, proxy, credential helper, remote helper,
-filters, signing) are shown in a forced OS dialog, credentials masked. Nothing of the remote's runs
-before that. The approval is kept in the audit log (`universe.sync`), and the next calls, and every
-commit, push and merge, fetch without a dialog until the address or a program is new or changed. An
-address other than the `universe.remote` of `.rsct.json` is pointed out in the dialog.
+filters, signing) are shown in a forced OS dialog, credentials masked. No fetch runs before that. The
+approval is kept in the audit log (`universe.sync`), and the next calls, and every commit, push and
+merge, fetch without a dialog until the address or a program is new or changed. An address other than
+the `universe.remote` of `.rsct.json` is pointed out in the dialog.
 
 **What the fetch does.** It fetches every branch of one remote — the one the current branch tracks,
 else `origin`, else the only one — and the remote's default branch into `refs/rsct/default`. The

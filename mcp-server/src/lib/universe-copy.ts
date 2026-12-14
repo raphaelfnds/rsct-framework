@@ -99,7 +99,7 @@ export function localChanges(view: UniverseView, hookNames: readonly string[], e
   if (files.length === 0 && commits.length === 0) return null
   const published = upstreamOf(view, executor) ?? UNIVERSE_DEFAULT_REF
   const base = one(executor, view.top, ['merge-base', 'HEAD', published]) ?? 'HEAD'
-  const diff = runQuietGit(view.top, [...UNSTAGED_DIFF_ARGS, '--ignore-submodules=dirty', base, '--'], hookNames, READ_TIMEOUT_MS)
+  const diff = runQuietGit(view.top, [...UNSTAGED_DIFF_ARGS, '--ignore-submodules=dirty', '--submodule=short', base, '--'], hookNames, READ_TIMEOUT_MS)
   const whole = diff.ok ? diff.stdout : ''
   const shown = whole.split('\n').slice(0, DIFF_LINES_SHOWN).join('\n').slice(0, DIFF_CHARS_SHOWN)
   return {

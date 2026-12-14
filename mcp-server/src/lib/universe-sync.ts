@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { appendAuditEntry, auditFields } from './audit-log.js'
-import { UNIVERSE_DEFAULT_REF, contractUniverses, newestUniverseEntry, rootKey, shortPath } from './contract-facts.js'
+import { UNIVERSE_DEFAULT_REF, blobAt, contractUniverses, newestUniverseEntry, rootKey, shortPath } from './contract-facts.js'
 import { specLabel } from './dialog-text.js'
 import { defaultGitExecutor, type GitExecutor } from './git.js'
 import { spawnGitSync } from './git-launch.js'
@@ -9,6 +9,7 @@ import { addressEntry, configuredPrograms, maskCredentials, type ProgramEntry } 
 import type { RsctAuditConfig, RsctConfig } from './project-root.js'
 import { probeEnv } from './push-probe.js'
 import { maskUrl, readFetchUrl, repoIdentity } from './push-target.js'
+import { canonicalPath } from './repo-anchor.js'
 import { isUniverseDir } from './universe.js'
 
 export const UNIVERSE_SYNC_EVENT = 'universe.sync'
@@ -156,8 +157,25 @@ export function saveSync(context: SyncContext, changes: ReadonlyMap<string, Sync
   return { records, error: written.ok ? null : (auditFields(written).audit_error ?? written.reason) }
 }
 
+function projectFolders(projectRoot: string): string[] {
+  const start = canonicalPath(projectRoot)
+  const folders: string[] = []
+  for (let dir = start; ; dir = dirname(dir)) {
+    folders.push(dir)
+    if (existsSync(join(dir, '.git'))) return folders
+    if (dirname(dir) === dir) return [start]
+  }
+}
+
 export function withProject(record: SyncRecord | undefined, projectRoot: string): string[] {
-  return [...new Set([...(record?.projects ?? []), rootKey(projectRoot)])]
+  const folders = projectFolders(projectRoot)
+  const mine = folders.find((dir) => existsSync(join(dir, '.rsct.json'))) ?? folders[0]!
+  return [...(record?.projects ?? []).filter((p) => existsSync(p) && rootKey(p) !== rootKey(mine)), mine]
+}
+
+export function withoutProject(record: SyncRecord, projectRoot: string): string[] {
+  const mine = projectFolders(projectRoot).map(rootKey)
+  return record.projects.filter((p) => !mine.includes(rootKey(p)))
 }
 
 function hasGitFolder(path: string): boolean {
@@ -231,9 +249,9 @@ export function viewUniverses(context: SyncContext, records: ReadonlyMap<string,
     if (view.remote === null && view.blocked === null && record !== undefined && record.address !== null) view.blocked = gone(record, 'it has no remote now')
   }
   if (views.every((v) => v.remote === null && v.blocked === null)) {
-    const me = rootKey(context.projectRoot)
     for (const [key, record] of records) {
-      if (record.address === null || !record.projects.includes(me) || views.some((v) => v.key === key)) continue
+      if (record.address === null || withoutProject(record, context.projectRoot).length === record.projects.length) continue
+      if (views.some((v) => v.key === key)) continue
       views.push({ path: record.path, key, top: record.path, nested: false, absent: true, branch: null, remote: null, blocked: gone(record, 'this project now reads no universe that has a remote') })
     }
   }
@@ -292,7 +310,7 @@ export function syncUniverse(view: UniverseView, record: SyncRecord | undefined,
   const base = { path: view.path, address, last_good: record?.last_good ?? null }
   const missed = (failure: SyncFailure, reason: string): { report: UniverseSyncReport; change: SyncChange | null } => ({
     report: { ...base, status: 'not_synced', failure, reason },
-    change: (now) => (now === undefined ? null : { ...now, last_result: failure }),
+    change: (now) => (now === undefined ? null : { ...now, ...(view.remote !== null && { projects: withProject(now, context.projectRoot) }), last_result: failure }),
   })
   if (view.blocked !== null) return missed(view.blocked.failure, view.blocked.reason)
   if (view.remote === null) return { report: { ...base, status: 'not_needed', failure: null, reason: null }, change: null }
@@ -311,9 +329,12 @@ export function syncUniverse(view: UniverseView, record: SyncRecord | undefined,
   }
 }
 
-export function pushedUniverse(projectRoot: string, config: RsctConfig | null, pushUrls: readonly string[], executor: GitExecutor): string | null {
-  const top = executor(projectRoot, ['rev-parse', '--show-toplevel'])
-  if (top.ok && isUniverseDir(top.stdout.trim())) return top.stdout.trim()
+export function pushedUniverse(projectRoot: string, config: RsctConfig | null, pushUrls: readonly string[], sent: string | null, executor: GitExecutor): string | null {
+  const located = executor(projectRoot, ['rev-parse', '--show-toplevel'])
+  if (located.ok) {
+    const top = located.stdout.trim()
+    if (isUniverseDir(top) || ['HEAD', ...(sent !== null ? [sent] : [])].some((rev) => blobAt(executor, top, rev, '.universe.json').state === 'present')) return top
+  }
   for (const path of contractUniverses({ projectRoot, config, executor }).roots) {
     const { remote } = viewUniverse(projectRoot, path, executor)
     if (remote !== null && pushUrls.some((u) => repoIdentity(u) === repoIdentity(remote.url))) return path

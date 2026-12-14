@@ -1,7 +1,6 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { appendAuditEntry, auditFields } from '../lib/audit-log.js'
-import { rootKey } from '../lib/contract-facts.js'
 import { recordConsumedApproval, type FabricationSignal } from '../lib/dev-approval.js'
 import { DIALOG_UNCUT, dialogList, specLabel } from '../lib/dialog-text.js'
 import { gateDialogFooter } from '../lib/gate-dialog.js'
@@ -22,6 +21,7 @@ import {
   syncWayOut,
   viewUniverses,
   withProject,
+  withoutProject,
   type SyncChange,
   type SyncContext,
   type SyncRecord,
@@ -224,13 +224,14 @@ export async function universeSyncHandler(rawInput: unknown, internal: UniverseS
     for (const { view, entries } of read.pending) {
       const { remote } = view
       approved.set(view.key, (now) => {
-        if (view.absent) return now === undefined ? null : { ...now, projects: now.projects.filter((p) => p !== rootKey(projectRoot)) }
+        if (view.absent) return now === undefined ? null : { ...now, projects: withoutProject(now, projectRoot) }
+        const address = remote === null ? null : maskUrl(remote.url)
         return {
           path: view.path,
-          address: remote === null ? null : maskUrl(remote.url),
+          address,
           approved: entries.map((e) => e.identity),
           projects: withProject(now, projectRoot),
-          last_good: now?.last_good ?? null,
+          last_good: now !== undefined && now.address === address ? now.last_good : null,
           last_result: 'approved',
         }
       })

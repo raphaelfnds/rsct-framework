@@ -4323,12 +4323,14 @@ read no contract at all. MEASURED (2026-12-14, git 2.34.1 and 2.56.1 on Linux, t
    Push and merge refuse before the dialog (`universe_not_synced`), with no override: the way out is the
    developer's own terminal.
 4. The gate reads `refs/rsct/default` as a fourth source. Push and merge list in their dialog the contract
-   surfaces their commits touch; they add no refusal for it, because the commit already asked.
+   surfaces their commits touch, and say when the gate is inactive, as the commit does; they add no refusal
+   for it, because the commit already asked.
 5. The local copy moves only in the tool, by fast-forward, with no local change, no commit of its own, no
    file hidden from `git status`, outside the project's folder, with `.universe.json` still there, every
    contract kept as it is and no submodule moved. Otherwise it stays and the answer says why.
 6. What was never sent (files, commits, diff) is shown, with the recommendation that the developer sends
-   it. `rsct_request_push` refuses the universe, by repository and by address (`universe_push`).
+   it. `rsct_request_push` refuses the universe (`universe_push`): by its marker in the folder, at HEAD or in
+   the commit sent, and by its address.
 7. A universe that was fetched before and now has no remote, or is gone, is `remote_missing`, not "nothing to
    fetch": the developer confirms it in the same dialog. The log is one per repository, so the record says
    which projects read each universe: the approval serves all of them, and a linked worktree or another
@@ -4353,7 +4355,9 @@ file on this machine (ADR-028). A repository that is itself a universe is never 
 also holds an application. The address is compared without its credentials. An https remote that depends on
 an askpass program (the sign-in of an editor) is `denied`: it needs a credential helper. In a partial
 clone, reading a contract fetches the missing object, with no list, as it did before. Local changes inside
-a submodule of the universe are not shown.
+a submodule of the universe are not shown. A universe kept on another branch of the project's own repository
+is not fetched on its own. A linked worktree that finds no universe does not wait for one: its dialogs say
+the contract gate is inactive. A remote removed before the first approval counts as none.
 
 **Consequences**: `src/lib/universe-sync.ts`, `universe-copy.ts`, `src/tools/universe-sync.ts`;
 `tests/unit/universe-*.test.ts` run real fetches between throwaway repositories. Each multi-repo project

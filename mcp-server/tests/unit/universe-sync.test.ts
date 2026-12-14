@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { UNIVERSE_DEFAULT_REF, gatherContractFacts } from '../../src/lib/contract-facts.js'
@@ -81,6 +81,9 @@ describe('the approval comes before the first fetch', () => {
     lab.shown.length = 0
     expect((await sync(lab, true)).status).toBe('synced')
     expect(lab.shown[0]).toContain('Its address changed: it was')
+    git(lab.universe, 'remote', 'set-url', 'origin', join(lab.base, 'never-reached.git'))
+    const other = await sync(lab, true)
+    expect({ status: other.status, last: other.universes[0]!.last_good }).toEqual({ status: 'not_synced', last: null })
   })
 
   it('warns when .rsct.json names another address, and does not for the same one in another form', async () => {
@@ -153,10 +156,14 @@ describe('projects that share one audit log', () => {
     }
     const a = app('a', { universe: { local: moved } })
     const b = app('b', {})
-    put(lab.project, '.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'top', org: 'zeta' } }))
+    rmSync(join(lab.project, '.rsct.json'))
     commitAll(lab.project, 'two applications')
     expect((await syncAt(a)).status).toBe('synced')
     expect(gate(undefined, b)).toEqual({ reports: [], lines: [], refusal: null })
+    rmSync(join(a, '.rsct.json'))
+    gate(undefined, a)
+    expect(gate(undefined, b)).toEqual({ reports: [], lines: [], refusal: null })
+    git(lab.project, 'checkout', '-q', '--', 'apps/a/.rsct.json')
     rmSync(moved, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     expect(gate(undefined, a).reports.map((r) => r.failure)).toEqual(['remote_missing'])
     expect((await syncAt(a)).status).toBe('not_needed')
@@ -168,6 +175,7 @@ describe('projects that share one audit log', () => {
     const worktree = join(lab.base, 'worktree')
     git(lab.project, 'worktree', 'add', '-q', '-b', 'x', worktree)
     expect(gate(undefined, worktree).refusal).toBeNull()
+    expect([...readSyncRecords(lab.project).values()][0]!.projects).toEqual([lab.project, worktree].map((p) => realpathSync.native(p)))
     rmSync(lab.universe, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     expect(gate(undefined, worktree).reports.map((r) => r.failure)).toEqual(['remote_missing'])
   })
@@ -181,8 +189,52 @@ describe('projects that share one audit log', () => {
     git(worktree, 'commit', '-q', '-am', 'no universe')
     expect(gate(undefined, worktree).reports.map((r) => r.failure)).toEqual(['remote_missing'])
     expect((await syncAt(worktree)).status).toBe('not_needed')
+    expect([...readSyncRecords(lab.project).values()][0]!.projects).toHaveLength(1)
     expect(gate(undefined, worktree).refusal).toBeNull()
     expect(gate().refusal).toBeNull()
+    rmSync(join(lab.universe, '.universe.json'))
+    expect(gate().reports.map((r) => r.failure)).toEqual(['remote_missing'])
+  })
+
+  it('a folder inside the project is the same project', async () => {
+    await sync(lab, true)
+    put(lab.project, 'api/notes.md', 'x\n')
+    rmSync(join(lab.universe, '.universe.json'))
+    const inner = join(lab.project, 'api')
+    const link = join(lab.base, 'link')
+    symlinkSync(inner, link, 'junction')
+    expect(gate(undefined, link).reports.map((r) => r.failure)).toEqual(['remote_missing'])
+    expect(gate(undefined, inner).reports.map((r) => r.failure)).toEqual(['remote_missing'])
+    expect((await syncAt(inner)).status).toBe('not_needed')
+    expect(gate().refusal).toBeNull()
+  })
+
+  it('a project registered from a folder inside it is registered whole', async () => {
+    put(lab.project, 'api/notes.md', 'x\n')
+    expect((await syncAt(join(lab.project, 'api'))).status).toBe('synced')
+    rmSync(join(lab.universe, '.universe.json'))
+    expect(gate().reports.map((r) => r.failure)).toEqual(['remote_missing'])
+  })
+
+  it('a worktree whose only fetch failed waits too, when the universe is gone', async () => {
+    await sync(lab, true)
+    const worktree = join(lab.project, 'trees', 'x')
+    git(lab.project, 'worktree', 'add', '-q', '-b', 'x', worktree)
+    expect(gate(answers({ stderr: 'fatal: x' }).fetcher, worktree).refusal).not.toBeNull()
+    rmSync(join(lab.universe, '.universe.json'))
+    expect(gate(undefined, worktree).reports.map((r) => r.failure)).toEqual(['remote_missing'])
+  })
+
+  it('forgets a worktree that was removed', async () => {
+    await sync(lab, true)
+    const worktree = join(lab.project, 'trees', 'x')
+    git(lab.project, 'worktree', 'add', '-q', '-b', 'x', worktree)
+    const projects = (): string[] => [...readSyncRecords(lab.project).values()][0]!.projects
+    gate(undefined, worktree)
+    expect(projects()).toHaveLength(2)
+    git(lab.project, 'worktree', 'remove', '--force', worktree)
+    gate()
+    expect(projects()).toHaveLength(1)
   })
 
   it('a universe approved and never reached also counts as read by the project', async () => {
@@ -231,6 +283,8 @@ describe('what the fetch runs', () => {
     expect(labels('fetch')).not.toContain('filter.f.smudge')
     expect(gate().refusal).toBeNull()
     expect((await sync(lab)).status).toBe('approval_needed')
+    const out = await sync(lab, true, { fetcher: answers({ stderr: 'fatal: x' }).fetcher })
+    expect({ status: out.status, last: out.universes[0]!.last_good }).toEqual({ status: 'not_synced', last: NOW.toISOString() })
   })
 
   it('lists every key whose program the fetch or the update can run', () => {

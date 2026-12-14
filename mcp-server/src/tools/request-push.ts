@@ -511,7 +511,7 @@ export async function requestPushHandler(
   const urls = readPushUrls(projectRoot, remote, gitExecutor)
   if (!urls.ok) return reject('push_url_unreadable', `${urls.reason}, so the dialog cannot show where this push goes — nothing was pushed.`, { protected: branchProtected })
   pushUrls = urls.value
-  const own = pushedUniverse(projectRoot, config ?? null, pushUrls, gitExecutor)
+  const own = pushedUniverse(projectRoot, config ?? null, pushUrls, sourceSha, gitExecutor)
   if (own !== null) {
     return reject('universe_push', `this push would send the universe at ${specLabel(own, DIALOG_PATH_LIMIT)}, the repository the whole organization reads its contracts from — the agent never sends it. The developer reviews the change and pushes it in their own terminal. Nothing was pushed and no dialog was shown.`, { protected: branchProtected })
   }

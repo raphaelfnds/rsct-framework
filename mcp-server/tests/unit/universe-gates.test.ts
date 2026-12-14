@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { defaultGitExecutor, listCommitPaths } from '../../src/lib/git.js'
 import type { UniverseFetcher } from '../../src/lib/universe-sync.js'
@@ -120,15 +120,51 @@ describe('rsct_request_push and rsct_request_merge', () => {
     expect(lab.shown[0]).not.toContain('first record')
   })
 
+  it('say that the contract gate is inactive where no universe is found, as the commit does', async () => {
+    projectConfig(lab, { universe: { local: '../universe' } })
+    work('other.md')
+    const worktree = join(lab.project, 'trees', 'x')
+    git(lab.project, 'worktree', 'add', '-q', '-b', 'feat/y', worktree)
+    expect((await push(undefined, { project_root: worktree, branch: 'feat/y' })).status).toBe('pushed')
+    expect(lab.shown[0]).toContain('The contract gate is inactive')
+  })
+
   it('do not wait in a project whose contract gate is off', async () => {
     projectConfig(lab, { topology: { mode: 'mono' } })
     work('other.md')
     git(lab.project, 'push', '-q', 'origin', 'HEAD:main')
     expect((await push(offline)).status).toBe('pushed')
+    expect(lab.shown[0]).not.toContain('contract gate')
   })
 })
 
 describe('rsct_request_push never sends the universe', () => {
+  it('nor when its marker was deleted from the folder, or is only in the commit sent', async () => {
+    put(lab.universe, '.git/info/exclude', '.rsct/\n')
+    git(lab.universe, 'checkout', '-q', '-b', 'draft')
+    const marked = commitAll(lab.universe, 'never sent')
+    rmSync(join(lab.universe, '.universe.json'))
+    expect((await push(undefined, { project_root: lab.universe, branch: 'draft' })).reject_kind).toBe('universe_push')
+    commitAll(lab.universe, 'delete the marker')
+    git(lab.universe, 'branch', 'sent', marked)
+    expect((await push(undefined, { project_root: lab.universe, branch: 'sent' })).reject_kind).toBe('universe_push')
+    git(lab.universe, 'branch', 'bare-of-it')
+    git(lab.universe, 'checkout', '-q', 'sent')
+    rmSync(join(lab.universe, '.universe.json'))
+    expect((await push(undefined, { project_root: lab.universe, branch: 'bare-of-it' })).reject_kind).toBe('universe_push')
+    expect(lab.shown).toEqual([])
+  })
+
+  it('nor when its marker was never committed', async () => {
+    const fresh = join(lab.base, 'fresh')
+    mkdirSync(fresh)
+    git(fresh, 'init', '-q', '-b', 'draft')
+    git(fresh, 'remote', 'add', 'origin', join(lab.base, 'app.git'))
+    commitAll(fresh, 'first')
+    put(fresh, '.universe.json', '{"name":"acme"}')
+    expect((await push(undefined, { project_root: fresh, branch: 'draft' })).reject_kind).toBe('universe_push')
+  })
+
   it('from the universe folder, from a folder inside it, and from a project whose remote is the universe', async () => {
     contracts(lab.universe, [ORDERS])
     commitAll(lab.universe, 'declare orders')

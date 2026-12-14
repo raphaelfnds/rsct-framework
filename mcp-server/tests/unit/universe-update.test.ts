@@ -139,6 +139,12 @@ describe('the local copy stays', () => {
     commitAll(lab.mate, 'move the submodule')
     git(lab.mate, 'push', '-q', 'origin', 'HEAD:main')
     expect((await stays('moves a submodule')).local_changes).toBeNull()
+    git(lab.universe, 'pull', '-q', '--ff-only')
+    git(lab.universe, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q')
+    git(lab.mate, 'rm', '-q', 'shared')
+    commitAll(lab.mate, 'remove the submodule')
+    git(lab.mate, 'push', '-q', 'origin', 'HEAD:main')
+    await stays('moves a submodule')
   })
 
   it("it sits inside the project's folder", async () => {
@@ -207,6 +213,12 @@ it('a program configured inside a submodule, which the dialog does not list, nev
   git(inner, 'config', 'filter.f.clean', marker(lab, 'inner', 'cat'))
   put(inner, 'a.txt', 'b\n')
   expect((await synced()).local_changes!.commits).toHaveLength(1)
+  expect(ran(lab)).toEqual([])
+  git(inner, 'config', '--unset', 'filter.f.clean')
+  commitAll(inner, 'moved')
+  git(inner, 'config', 'diff.external', marker(lab, 'external'))
+  git(lab.universe, 'config', 'diff.submodule', 'diff')
+  expect((await synced()).local_changes!.diff).toContain('Subproject commit')
   expect(ran(lab)).toEqual([])
 })
 

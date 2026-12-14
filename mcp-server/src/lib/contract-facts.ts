@@ -499,10 +499,13 @@ function baselineEntry(scopes: Record<string, ScopeRecord>, key: string, scope: 
   return { event: UNIVERSE_BASELINE_EVENT, scopes: { ...scopes, [key]: scope } }
 }
 
+export const CONTRACT_GATE_INACTIVE_LINE = '⚠ The contract gate is inactive: no readable contracts.json for this universe, so cross-repo impact is not checked.'
+
 export function carriedContractLines(projectRoot: string, tool: 'push' | 'merge', facts: ContractFacts | null): string[] {
   if (facts === null) return [`⚠ The files this ${tool} carries could not be read, so the contracts they touch were not checked.`]
   return [
     ...contractSurfaceLines(projectRoot, tool, `This ${tool} carries changes to`, facts.ids, facts.consumers),
+    ...(facts.inactive ? [CONTRACT_GATE_INACTIVE_LINE] : []),
     ...facts.lines.filter((l) => l !== FIRST_RECORD_LINE),
   ]
 }

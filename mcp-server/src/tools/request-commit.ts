@@ -102,7 +102,7 @@ import {
   type TokenInvalidReason,
 } from '../lib/plan-authorization.js'
 import { confirmedTopologyMode } from '../lib/topology.js'
-import { gatherContractFacts, universeFactsChanged } from '../lib/contract-facts.js'
+import { CONTRACT_GATE_INACTIVE_LINE, gatherContractFacts, universeFactsChanged } from '../lib/contract-facts.js'
 import { gateDialogFooter, anchorHints } from '../lib/gate-dialog.js'
 import { DIALOG_PATH_LIMIT, commitMessageView, specLabel } from '../lib/dialog-text.js'
 import {
@@ -151,7 +151,7 @@ function commitExceptionLines(
   lines.push(...secretFindingLines(projectRoot, 'commit', facts.findings))
   lines.push(...contractSurfaceLines(projectRoot, 'commit', 'This commit changes', facts.contract.ids, facts.contract.consumers))
   if (facts.contract.inactive) {
-    lines.push('⚠ The contract gate is inactive: no readable contracts.json for this universe, so cross-repo impact is not checked.')
+    lines.push(CONTRACT_GATE_INACTIVE_LINE)
   }
   const reasons = [
     ...agentReasonLine('the protected branch', facts.branchProtected ? facts.overrides.branch : undefined),
