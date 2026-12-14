@@ -160,6 +160,16 @@ gate checks; `override_plan_tracking=true` bypasses, and like every other
 `trivial`/`small` skip it when a classify verdict backs the tier. A well-behaved §B flow creates these files at planning, so it
 never trips the gate.
 
+**Roadmap line (2.29.0, ADR-054)** — `rsct_phase_spec_complete` reads `plan_<slug>.md`
+(`plan_slug`, default the phase's `spec_ref`) and refuses, before any dialog, when the plan
+is not on disk (`plan_not_found`) or its `## Roadmap item` section does not hold exactly one
+of `RM-NNN — advances`, `RM-NNN — completes` or `outside the roadmap: <reason>`
+(`roadmap_line_invalid`), or when the item is not in `documentation/roadmap.md` or cannot be
+worked on (`roadmap_item_unknown`, `roadmap_item_closed`, `roadmap_unreadable`). The dialog
+shows the line. "Outside" passes with or without a roadmap and is recorded as
+`roadmap.outside`. Merge, rebase, squash and a push to a protected branch then compare the
+committed roadmap with that line; other pushes only show the result in the dialog.
+
 **Run alone (2.16.0, ADR-029)** — `rsct_phase_code_start` with `run_alone=true`
 and a `dev_approval`, at the root of the repository or worktree only
 (`run_alone_not_at_root` elsewhere), asks the developer, in a forced OS dialog shown
@@ -413,7 +423,8 @@ when the key is absent. A project with no `.rsct.json` reports none.
 
 The bootstrap marker is **evaluated before it is stamped**, so the report describes the
 session as it was on entry, not the state this call just wrote. `hints[]` carries one line
-when §0 had never been recorded, when the recorded marker was older than the stale window,
+when `documentation/roadmap.md` or `documentation/requirements.md` is missing or still the
+empty template, when §0 had never been recorded, when the recorded marker was older than the stale window,
 or when the marker could not be written (another session holds the phase-state lock, or the
 write failed) — and stays silent when it was already fresh. Stamping is still best-effort:
 `rsct_status` never fails on a metadata write.
@@ -512,11 +523,16 @@ earlier REVIEW stamped, are committed (unstamped code cannot be committed at all
 
 ### `rsct_load_context`
 
-Full session bootstrap — `rsct_status` plus active plan, decisions snapshot, knowledge index, next-action hints.
+Full session bootstrap — `rsct_status` plus active plan, decisions snapshot, roadmap, knowledge index, next-action hints.
 
 - Input: `project_root?`, `decisions_excerpt_count?` (default 3, max 20)
 - Output: structured snapshot for session priming (identity, git, active plan,
-  decisions, knowledge, `universe`, `next_action_hints`)
+  decisions, `roadmap`, knowledge, `universe`, `next_action_hints`)
+
+The `roadmap` block reads `documentation/roadmap.md`: `state` (`ok`, `absent`, `wrong_case`,
+`unreadable`, `skeleton`, `no_items`, `ids_unparsed`), `path`, `vision`, `out_of_scope`,
+`current_items` (in progress, or due now and still open), `items_total`, and how many entries
+were left out of each list (`out_of_scope_omitted`, `current_items_omitted`; twenty are shown).
 
 Same pre-stamp evaluation as `rsct_status`, reported in `next_action_hints[]`. One
 difference: this tool also clears the `context_stale` re-bootstrap flag, and that clear
@@ -1059,7 +1075,7 @@ Pushes the current branch if `dev_approval` is valid + branch is not
 protected (or `override_protected_branch` is set with reason).
 
 - Input: `project_root?`, `remote?` (default `origin` — must be a **configured remote name**; see below), `branch?` (default HEAD), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack?` (PH-5 — required only when the target branch is protected; rejects in chat if absent/incomplete, no OS dialog)
-- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
 
 **What needs an exception is checked before the dialog, and the dialog shows every
 exception (since 2.24.0, ADR-042).** A push with no branch, an armed `review_drift` lock, a protected
@@ -1118,7 +1134,7 @@ Merges `source_branch` into the current branch (extra-strict — refuses
 force-pushy patterns by default).
 
 - Input: `project_root?`, `source_branch`, `no_ff?` (default true), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (PH-5 — REQUIRED; the pre-integration hygiene checklist; rejects in chat if absent/incomplete, no OS dialog), `allow_unrelated_histories?` (default false). There is no `target_branch` input: the target is the branch HEAD is on.
-- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
 
 `override_protected_branch` is dual-purpose here: it ALSO acks the
 force-like risk of `allow_unrelated_histories=true`. Documented so devs
@@ -1147,7 +1163,7 @@ it always requires a `pre_merge_ack`. Runs INV-5 on the CURRENT branch, since
 rewriting a protected branch's history needs `override_protected_branch`.
 
 - Input: `project_root?`, `mode?` (`'rebase' | 'squash'`, default `'rebase'`), `ref`, `dev_approval` (`action_scope` starting with `rebase:` or `squash:`; `override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (REQUIRED)
-- Output: `status: 'rebased' | 'squashed' | 'rejected' | 'mutation_failed'`, `mode`, `ref`, `ref_sha`, `current_branch`, `sha_before`, `sha_after`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_rebase`), `reject_kind?` (incl. `'protected_branch' | 'detached_head' | 'same_ref' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`
+- Output: `status: 'rebased' | 'squashed' | 'rejected' | 'mutation_failed'`, `mode`, `ref`, `ref_sha`, `current_branch`, `sha_before`, `sha_after`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_rebase`), `reject_kind?` (incl. `'protected_branch' | 'detached_head' | 'same_ref' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`
 
 Conflicts surface as `mutation_failed` carrying git's stderr; the working tree is
 left as git leaves it and nothing is force-pushed. `ref` is refused before git
@@ -1584,7 +1600,7 @@ whatever their age:
 
 | kept | which entries |
 |---|---|
-| every entry a gate or a reader can still use | `classify.verdict`, `review.unverified_decision`, `review.dead_code_kept`, `review.public_api_approved`, `review.commit_drift`, `approval.consumed`, `plan_authorize.authorized` and `plan_revoke.revoked` (since 2.17.0: a batch token counts only while its mint line exists and no revoke line names it), `tutor.step`, and the `free_commit.*` entries older servers still read |
+| every entry a gate or a reader can still use | `classify.verdict`, `review.unverified_decision`, `review.dead_code_kept`, `review.public_api_approved`, `review.commit_drift`, `approval.consumed`, `plan_authorize.authorized` and `plan_revoke.revoked` (since 2.17.0: a batch token counts only while its mint line exists and no revoke line names it), `roadmap.outside`, `tutor.step`, and the `free_commit.*` entries older servers still read |
 | every entry named as an override, a skip, a degraded check or a bypass | any event whose name contains `override`, `skip`, `degraded` or `bypass`; also `sanitize.stripped` and `audit_log.migrated` |
 | only the **newest** of each repeating state record | `settings.baseline`, `rsct_json.malformed`, `rsct_json.bounds_violation`, `install.drift_detected`, `sanitize.malformed`, `sanitize.migration_skipped`, `settings.drift_detected`, `audit.pruned` |
 

@@ -44,7 +44,8 @@ learns only afterwards, and only if they think to look.
 
 ### #3 — A tier that skips phases needs evidence, not a declaration
 
-`trivial` and `small` skip V and plan tracking by design (never REVIEW, ADR-011). Because `spec_tier` is
+`trivial` and `small` skip V and the plan-tracking check of `rsct_phase_code_start` by design (never
+REVIEW, ADR-011; and a small task still writes `plan_<slug>.md`, ADR-054). Because `spec_tier` is
 declared by the caller at `rsct_phase_code_start` (the only gate that still reads it —
 `rsct_phase_test_start` rejects it as a removed option), that declaration is refused unless
 an `rsct_classify_task` verdict is on record for the project.
@@ -4204,6 +4205,76 @@ dialogs and the audit log), `tests/unit/settings-write-guard.test.ts` (the agent
 The installed guard, registered by the real setup blocks, was driven through Claude Code 2.1.346: it
 refused `git commit`, passed `echo`, and a guard that hangs or is missing refused `echo`; before the
 new setup the hanging one let it run.
+
+### ADR-054 — Every project has a roadmap and a requirements document; a plan names its roadmap item or says it is outside; the integration checks the form (#163)
+**Status**: active. Does not change `pre_merge_ack`: the roadmap check runs beside it.
+**Tags**: gates, documentation, plan
+
+**Context**: nothing told the agent, or a reviewer, where a change fits in the product, what the project
+decided not to do, or where acceptance criteria come from. No template, no setup step and no server code
+knew a roadmap. MEASURED (2026-12-13, main 537960c, Linux):
+
+- `rsct_phase_spec_complete` closed S with no plan on disk, and received neither the plan nor the tier.
+- `last_classify` does not say which task it is about: classifying a typo left `tier: trivial` on
+  record for the next S.
+- A `spec_<phase>.md` that names the branch, newer than `plan_<slug>.md`, is what `findPlanByBranch`
+  returns.
+- With RM-001 finished in main by another branch, comparing main with the tip of this one reads as
+  RM-001 going back; comparing the merge base with the tip does not.
+- `git show HEAD:<path>` reads the file at the root of the repository, not the one of a project in a
+  subfolder.
+- A `spec.*` event leaves the audit log after 10 days.
+
+**Decision**:
+1. `/rsct-setup` creates `documentation/roadmap.md` (vision, out of scope, items `RM-NNN`) and
+   `documentation/requirements.md` (`RF-NN`, `RNF-NN`, each with its **Verification**) like the other
+   canonical documents. The examples in the templates carry letters, not numbers, so no plan can cite
+   them. A document that differs only in letter case is left alone and the developer is told to rename
+   it: creating beside it makes two files that collide on macOS and Windows.
+2. `rsct_phase_spec_complete` reads the plan from disk and refuses, with no dialog, one without exactly
+   one line under `## Roadmap item`: `RM-NNN — advances`, `RM-NNN — completes` (an item that is planned
+   or in progress), or `outside the roadmap: <reason>`, ten characters at least. So `plan_<slug>.md` is
+   written before S closes, at every tier above trivial; `progress_<slug>.md` is still asked for
+   standard and complex only. The check reads no tier: trivial does not open S.
+3. "Outside" always passes, with or without a roadmap. The dialog warns and shows the reason, and
+   `roadmap.outside` keeps it in the audit log for good.
+4. Merge, rebase, squash and a push to a protected branch read the roadmap at the pinned commit and
+   refuse (`roadmap_not_updated`, `roadmap_line_invalid`) when a completed item is not `done` there, an
+   advanced one is not `in progress` (or `done` since before this change), or an item is dropped with no
+   reason. An item that goes back or disappears is listed in the dialog, which those calls always show:
+   the developer's Yes is the approval. Old and new are the merge base and the tip.
+5. A push to any other branch only shows, in its dialog, whether the two agree.
+6. With no plan file for the branch the line is not checked and the dialog says so; what goes back is
+   still listed. When git cannot read a side, the dialog says what was not checked and
+   `roadmap.check_degraded` records it.
+7. `rsct_load_context` returns the vision, the out-of-scope list and the items in progress or due now, at
+   most twenty of each, with the count left out. `rsct_status` names a document that is missing or still
+   the template. RSCT never edits either document.
+8. "Out of scope" lives in the roadmap. The shipped `decisions.md` points there; a list a developer
+   already wrote in `decisions.md` is not moved, and §B reads both.
+
+**Direction**: stricter. No refusal becomes a pass. Newly refused: closing S without a plan on disk or
+without its line, and an integration whose roadmap contradicts the plan. The server is global, so this
+reaches an installed project before `/rsct-setup` runs there again: each refusal says what to write, and
+"outside the roadmap" needs no roadmap.
+
+**Alternatives considered**:
+- Checking the line at `rsct_phase_code_start` — after the approval, in no dialog, and not for small.
+- Receiving the line as a parameter — it could differ from the plan, and the plan is what a reviewer reads.
+- Forcing the dialog for "outside" in a project that trusts the call and has no dialog channel — it would
+  leave such a project unable to close S before its roadmap has items, and reward an invented item over
+  an honest "outside".
+- Refusing on a push to a feature branch — work in progress has not updated the roadmap yet.
+
+**What is given up, by name**: S can still be skipped, and a task that skips it meets no check before the
+integration. A merge done on GitHub is not seen. The plan line can change after S: the integration dialog
+shows the line as it is then. A plan with no `Branch` row, or a merge of `origin/x` or of a commit id, is
+not matched to its plan. A plan names one item. A conflict in the roadmap solved by hand is not checked
+again. The form does not prove the substance: that is the developer's, and #166's.
+
+**Consequences**: `src/lib/roadmap.ts`, `roadmap-anchor.ts`, `roadmap-check.ts`; `tests/unit/roadmap*.test.ts`,
+`tests/unit/phase-spec-roadmap.test.ts`, `tests/bash/setup-canonical-docs.test.ts`, which runs the setup
+block. Measured on Linux; Windows and macOS run the same tests in CI, and WSL was not measured.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

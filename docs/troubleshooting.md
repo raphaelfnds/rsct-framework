@@ -589,6 +589,26 @@ GTK's built-in Adwaita theme). The text and the Yes/No buttons are the same.
   does not show the approval that minted this token (it was written by hand, or the
   log was edited). Authorize again.
 
+## The spec phase does not close, or a merge is refused, because of the roadmap
+
+Since 2.29.0 a plan names its place in `documentation/roadmap.md` (ADR-054). The
+message says what to write; nothing was approved and no dialog was shown.
+
+- **`plan_not_found`** — the approved plan has to be in `plan_<slug>.md` at the project
+  root before the phase closes. With another slug, the agent passes `plan_slug`.
+- **`roadmap_line_invalid`** — the plan's `## Roadmap item` section needs exactly one
+  line: `RM-001 — advances`, `RM-001 — completes`, or
+  `outside the roadmap: <reason>`. A plan written before the upgrade gets the section
+  added by hand.
+- **`roadmap_item_unknown`**, **`roadmap_item_closed`** — the item is not there, appears
+  twice, has no readable status, or is already done or dropped.
+- **`roadmap_not_updated`** (merge, rebase, squash, push to a protected branch) — commit
+  `documentation/roadmap.md` with the item the plan completes as `done`, or the one it
+  advances as `in progress`. An item that is `dropped` needs its reason on the same line.
+
+No roadmap yet? `/rsct-setup` creates it, and until then "outside the roadmap" with a
+reason always passes.
+
 ## ".rsct/phase-state.json could not be read … nothing was overwritten"
 
 The file that holds the active phase, the REVIEW ledger, the plan token and the

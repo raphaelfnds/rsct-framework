@@ -58,6 +58,15 @@ files it governs with an `**Applies to**: <glob>, <glob>` line: V lists it when 
 plan declares those paths, and the Review dialog when a change touches them. It
 only adds visibility; a decision without the line still applies everywhere.
 
+**Roadmap and requirements (2.29.0).** Every project has `documentation/roadmap.md`
+(vision, out of scope and numbered items) and `documentation/requirements.md`
+(functional and non-functional, each with how it is checked). Every plan above the
+trivial tier is written to `plan_<slug>.md` before the spec phase closes, and names
+the roadmap item it advances or completes, or says it is outside the roadmap and why.
+A merge, a rebase, a squash and a push to a protected branch are refused when the
+roadmap was not updated to match. A merge done on GitHub is not seen by RSCT. See
+ADR-054 in [docs/decisions.md](docs/decisions.md).
+
 **Impact docs bound to code (2.27.0).** The impact files you write in
 `documentation/impact/` can carry the same line, and V reads them at HEAD and in
 the working tree, so deleting one does not hide it. Each planned file counts every
@@ -619,6 +628,8 @@ rsct-framework/                    # dev/source — version controlled in git
 │   ├── CLAUDE.md.template
 │   ├── architecture.md.template
 │   ├── decisions.md.template
+│   ├── roadmap.md.template
+│   ├── requirements.md.template
 │   ├── CONVENTIONS.md.template      # optional project-root CONVENTIONS.md (prescriptive coding standards; dev-owned)
 │   ├── documentation-index.md.template
 │   ├── setupdeveloper.md.template

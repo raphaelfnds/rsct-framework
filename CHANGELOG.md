@@ -12,6 +12,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **A roadmap and a requirements document in every project** (#163, ADR-054). `/rsct-setup` creates
+  `documentation/roadmap.md` (vision, out of scope, items `RM-NNN`) and
+  `documentation/requirements.md` (`RF-NN`, `RNF-NN`, each with its verification). An edited file is
+  never overwritten or removed. `rsct_load_context` returns the vision, the out-of-scope list and the
+  items in progress or due now; `rsct_status` names a document that is missing or still the template.
+
+### Changed
+
+- **A plan names its roadmap item** (#163, ADR-054). `rsct_phase_spec_complete` reads
+  `plan_<slug>.md` from disk (new optional `plan_slug`) and refuses, with no dialog, a plan without one
+  line saying which item it advances or completes, or that it is outside the roadmap and why. So the
+  plan is written before the spec phase closes, also for a small task. The trivial tier does not
+  change. "Outside the roadmap" always passes, is shown in the dialog and stays in the audit log.
+- **The integration checks the roadmap** (#163, ADR-054). A merge, a rebase, a squash and a push to a
+  protected branch are refused when the item the plan completes is not `done` in the commit, when the
+  one it advances is not `in progress`, or when an item is dropped with no reason; an item that goes
+  back or disappears is listed in the dialog. A push to another branch only shows whether the two
+  agree. A merge done on GitHub is not seen.
+- **Upgrading:** this reaches a project as soon as the server is updated. A plan already approved gets
+  the `## Roadmap item` section by hand; with no roadmap yet, "outside the roadmap: <reason>" passes.
+  Re-run `/rsct-setup` in each project for the two documents and the updated rules.
+- `/rsct-setup` no longer creates a document beside one whose name differs only in letter case
+  (`ROADMAP.md`): it says how to rename it (#163).
+
 ### Fixed
 
 - **The tool reference matches the code** (#83). `mcp-server/README.md` named an output field that
