@@ -4278,6 +4278,76 @@ committed there; a rebase onto it passes. The form does not prove the substance:
 `tests/unit/phase-spec-roadmap.test.ts`, `tests/bash/setup-canonical-docs.test.ts`, which runs the setup
 block. Measured on Linux; Windows and macOS run the same tests in CI, and WSL was not measured.
 
+### ADR-055 — RSCT fetches the universe by itself, moves a clean copy forward when no contract is lost, and never sends it (#155)
+**Status**: active. Adds a fourth source to ADR-044 Decision 2 and leaves the other three as they are.
+**Tags**: gates, universe, contracts, network, cross-os
+
+**Context**: the contract gate read, in each universe, the working tree, HEAD and the upstream already on
+the machine. Nothing fetched, so a contract a teammate had sent was missed until somebody ran `git fetch`,
+and a universe left on a feature branch with no upstream hid the default branch even then. Push and merge
+read no contract at all. MEASURED (2026-12-14, git 2.34.1 and 2.56.1 on Linux, throwaway repositories):
+
+- `git fetch` runs the `reference-transaction` and `pre-auto-gc` hooks, the file monitor, `uploadpack`,
+  `core.sshCommand`, a remote helper (`ext::`, `remote.<name>.vcs`), `core.gitProxy`, a credential helper
+  and the askpass program. 2.56.1 also runs `hook.<name>.command`, which `core.hooksPath` does not switch
+  off and `hook.<name>.enabled=false` does.
+- `git merge --ff-only` also runs `filter.<name>.clean` and `.smudge`, `post-merge` and
+  `post-index-change`; `git status` runs the clean filter.
+- After a fast-forward to a version without a contract, no source holds it: before, the working tree and
+  HEAD did. Moving the copy can make the gate read less.
+- With branch `feat` deleted on the remote and `feat/x` created, a fetch without `--prune` fails.
+- An upstream that is a local branch (`branch.<name>.remote = .`) fetches nothing and returns 0.
+- `refs/remotes/origin/HEAD` does not exist after `git init` and `git remote add`; fetching
+  `+HEAD:refs/rsct/default` gives the default branch in both cases.
+
+**Decision**:
+1. `rsct_universe_sync` fetches each linked universe that has a remote. One forced OS dialog lists the
+   address (credentials masked) and every configured program git runs to fetch and update it; the approved
+   list is kept in the audit log (`universe.sync`). While it stays the same there is no dialog. A new or
+   changed entry stops the fetch (`programs_new`), and the list is read again after the dialog
+   (`programs_moved`). `universe.remote` in `.rsct.json` is only compared in the dialog: an agent can edit
+   that file, so it proves nothing.
+2. The fetch brings every branch of one remote (the one the current branch tracks, else `origin`, else the
+   only one) and its default branch into `refs/rsct/default`. The hooks folder is switched off, each
+   configured hook is disabled by name, no cleanup, tags or submodules, nothing asks in a terminal, 20 s.
+   `--prune` only on a second try, after a ref that could not be written.
+3. In a multi-repo project commit, push and merge fetch every time, with no time window. A commit goes on
+   after a failure, and the dialog, the hints and the audit log say why and when the last good sync was.
+   Push and merge refuse before the dialog (`universe_not_synced`), with no override: the way out is the
+   developer's own terminal.
+4. The gate reads `refs/rsct/default` as a fourth source. Push and merge list in their dialog the contract
+   surfaces their commits touch; they add no refusal for it, because the commit already asked.
+5. The local copy moves only in the tool, by fast-forward, with no local change, no commit of its own, no
+   file hidden from `git status`, outside the project's folder, with `.universe.json` still there and every
+   contract kept as it is. Otherwise it stays and the answer says why.
+6. What was never sent (files, commits, diff) is shown, with the recommendation that the developer sends
+   it. `rsct_request_push` refuses the universe, by repository and by address (`universe_push`).
+7. A universe that was fetched before and now has no remote, or is gone, is `remote_missing`, not "nothing to
+   fetch": the developer confirms it in the same dialog.
+8. Governance documents are read from the local copy, as before.
+
+**Direction**: stricter. No refusal becomes a pass. Newly refused: a push or a merge in a multi-repo
+project whose universe has a remote and was not synced, and a push of the universe. New and not a refusal:
+a network call in those gates, and a fast-forward of the universe's copy.
+
+**Alternatives considered**:
+- A time window that skips the fetch — the contract sent inside the window is the one that is missed.
+- Asking in each commit, push and merge dialog instead of one tool — a commit under a batch token has no dialog.
+- Moving the copy whenever it is clean — it drops contracts from the gate, as measured.
+- Refusing a commit too — work without a network would stop.
+- Rebase and squash — they rewrite local commits, and what leaves the machine passes through the push.
+
+**What is given up, by name**: a merge done on GitHub is not seen. Someone with no access to the
+universe's remote pushes and merges by hand. An ssh process git started can outlive the 20 s. A contract sent
+between the fetch and the push is missed until the next one. The audit log that keeps the approval is a
+file on this machine (ADR-028). A repository that is itself a universe is never pushed by RSCT, even when it
+also holds an application. The address is compared without its credentials.
+
+**Consequences**: `src/lib/universe-sync.ts`, `universe-copy.ts`, `src/tools/universe-sync.ts`;
+`tests/unit/universe-*.test.ts` run real fetches between throwaway repositories. Each multi-repo project
+approves the tool once after the upgrade. Measured on Linux; Windows and macOS run the same tests in CI,
+and WSL was not measured.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
@@ -5886,6 +5956,15 @@ those files. Keyed by module and symbol; restatements of what the code says were
   are the union of `applications/` and `registered_apps[]`, mirroring `this_app_registered`; an
   empty registry gives one summary hint instead of one per name; for `app.name` only a case
   mismatch is a bug, since an unregistered name is just not registered yet.
+
+### `catalog.ts` (migrated in the 2.30.0 REVIEW)
+
+- **Why the tool catalog is its own module (#55).** `index.ts` ends in a module-scope `main()` that
+  connects a `StdioServerTransport`: importing it from a test would start an MCP server inside the test
+  process and hold the event loop open. The catalog touches no file, network or stdio at import time;
+  the tool modules it pulls in only define schemas and export handlers. `tests/unit/tool-count.test.ts`
+  imports `TOOLS` from here to compare the counts written in the documents with the live catalog.
+- `ToolHandler` stays unexported: it has no importer.
 
 ## How to contribute new decisions
 

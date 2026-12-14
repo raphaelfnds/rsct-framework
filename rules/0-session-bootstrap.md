@@ -65,6 +65,16 @@ this app is not registered, surface it to the dev — do not silently
 ignore it. When `available` is `false` and there is no note, there is no
 universe in play; proceed normally.
 
+When `next_action_hints` asks for it, call
+**`mcp__rsct__rsct_universe_sync`** right after `rsct_load_context`: it
+fetches the universe, so the contract gate reads what the team already
+sent, and updates the local copy when that is safe. `approval_needed`
+means the universe's address or a program git runs for it is new: tell
+the dev, then call again with `dev_approval`. If it returns
+`local_changes`, show them to the dev with the diff and recommend that
+they review and push the universe; **never push it yourself**. If the
+copy was not updated, tell the dev why.
+
 **Topology (multi-repo).** Both calls also return a `topology` block
 (`mono` / `monorepo` / `multi-repo`, with `confirmed_mode` and a silent
 `inferred_mode`). When `topology.confirmed_mode` is `multi-repo`, this
