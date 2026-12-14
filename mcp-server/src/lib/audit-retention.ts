@@ -75,6 +75,7 @@ export const NEWEST_ONLY_EVENTS: ReadonlySet<string> = new Set([
   'settings.drift_detected',
   'git_programs.baseline',
   'universe.baseline',
+  'universe.sync',
   AUDIT_PRUNED_EVENT,
 ])
 

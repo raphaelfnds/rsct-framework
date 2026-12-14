@@ -74,6 +74,7 @@ const EXPECTED_SCOPE_TOKENS: Record<string, readonly string[]> = {
   rsct_phase_abandon: ['phase_abandon'],
   rsct_capture_issue: ['capture_issue'],
   rsct_plan_authorize: ['plan_authorize'],
+  rsct_universe_sync: ['universe_sync'],
 }
 
 export function expectedScopeTokens(toolName: string): readonly string[] {

@@ -150,6 +150,7 @@ const EXPECTED_NEWEST_ONLY = [
   'settings.drift_detected',
   'git_programs.baseline',
   'universe.baseline',
+  'universe.sync',
   'audit.pruned',
 ]
 

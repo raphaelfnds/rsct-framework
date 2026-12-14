@@ -37,6 +37,7 @@ import { RSCT_MCP_VERSION } from '../lib/version.js'
 import { getInstallDriftNotice } from '../lib/version-drift.js'
 import { appendAuditEntry } from '../lib/audit-log.js'
 import { getUniverse, type UniverseBlock } from '../lib/universe.js'
+import { syncReminder } from '../lib/universe-sync.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
 
 export const loadContextInputSchema = z
@@ -237,6 +238,10 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   if (bootstrap) next_action_hints.push(...bootstrapHints(bootstrap))
   if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap))
   if (universe.hint) next_action_hints.push(universe.hint)
+  if (resolution.rsct_installed && universe.block.available && universe.block.local_path !== null) {
+    const reminder = syncReminder(resolution.root, resolution.config, universe.block.local_path)
+    if (reminder !== null) next_action_hints.push(reminder)
+  }
   if (topology.hint) next_action_hints.push(topology.hint)
   if (
     resolution.rsct_installed &&
