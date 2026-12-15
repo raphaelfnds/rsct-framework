@@ -28240,10 +28240,10 @@ var SCRUBBED_ENV = /* @__PURE__ */ new Set([
   "GIT_ASKPASS",
   "SSH_ASKPASS"
 ]);
-var HIDDEN_IN_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufe00-\ufe0f\ufeff\u{e0000}-\u{e007f}]/gu;
+var HIDDEN_IN_MESSAGE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 var UNIVERSE_SETTING = { source: "universe", url: null, root: null, problem: null, saysNotion: false, fileLevel: false };
 function governanceGitEnv(base, ceiling) {
-  const userCeiling = base.GIT_CEILING_DIRECTORIES ?? Object.entries(base).find(([name2]) => name2.toUpperCase() === "GIT_CEILING_DIRECTORIES")?.[1];
+  const userCeiling = base.GIT_CEILING_DIRECTORIES;
   const pinned = {
     GIT_TERMINAL_PROMPT: "0",
     GCM_INTERACTIVE: "never",
@@ -28467,7 +28467,7 @@ HEAD:./${FILE}
       head = items[1]?.type === "commit" ? items[1].oid : null;
       const headProblem = head === null ? headWithoutCommit(git2) : null;
       if (headProblem !== null) unread.push(headProblem);
-      if (head === null && main2 === null && git2(["rev-parse", "--verify", "-q", UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
+      if (main2 === null && git2(["rev-parse", "--verify", "-q", UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
         unread.push("The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.");
       }
       for (const [where, rev, item] of [["default branch", main2, items[2]], ["HEAD", head, items[3]]]) {
