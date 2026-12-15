@@ -242,7 +242,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   if (universe.governanceHint) next_action_hints.push(universe.governanceHint)
   if (universe.governance?.source === 'notion' && sectionZeroCitesGovernanceDir(resolution.root)) {
     next_action_hints.push(
-      `The universe's governance lives in Notion (${universe.governance.notionUrl}), but section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe. Read governance through rsct_get_universe, and re-run /rsct-universe so it rewrites section 0.`,
+      `The universe's governance lives in Notion (root page ${universe.governance.rootId}), but section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe, which is no longer read. Read governance through rsct_get_universe, not through those files.`,
     )
   }
   if (resolution.rsct_installed && universe.block.available && universe.block.local_path !== null) {
