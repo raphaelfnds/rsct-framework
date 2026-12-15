@@ -28269,13 +28269,19 @@ var GOVERNANCE_GIT_MAX_BUFFER = 8 * 1024 * 1024;
 var GOVERNANCE_GIT_OPTIONS = ["-c", "core.askPass=", "-c", "credential.helper=", "-c", "credential.interactive=never"];
 var SAID_MAX = 200;
 var FILE = ".universe.json";
+var REPOSITORY_ENV = /* @__PURE__ */ new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE"]);
 var UNIVERSE_SETTING = { source: "universe", url: null, root: null, problem: null, saysNotion: false, fileLevel: false };
+function governanceGitEnv(base) {
+  const env = { ...probeEnv(base), GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" };
+  for (const name2 of Object.keys(env)) if (REPOSITORY_ENV.has(name2.toUpperCase())) delete env[name2];
+  return env;
+}
 var defaultGovernanceGit = (cwd2, args2, input) => {
   try {
     const stdout = runGitBuffer([...GOVERNANCE_GIT_OPTIONS, ...args2], {
       cwd: cwd2,
       input: input ?? "",
-      env: { ...probeEnv(process.env), GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
+      env: governanceGitEnv(process.env),
       stdio: ["pipe", "pipe", "pipe"],
       timeout: GOVERNANCE_GIT_TIMEOUT_MS,
       maxBuffer: GOVERNANCE_GIT_MAX_BUFFER,
@@ -28288,7 +28294,7 @@ var defaultGovernanceGit = (cwd2, args2, input) => {
     return {
       ok: false,
       stdout: Buffer.alloc(0),
-      stderr: stderr.length > 0 ? stderr : e.code !== void 0 ? `git was stopped (${e.code})` : "",
+      stderr: e.code === "ENOBUFS" ? "its answer was larger than RSCT reads" : stderr.length > 0 ? stderr : e.code !== void 0 ? `git was stopped (${e.code})` : "",
       exitCode: typeof e.status === "number" ? e.status : -1,
       missingGit: e.code === "ENOENT"
     };
@@ -28354,6 +28360,14 @@ function parseBatch(out2, count) {
     if (end < 0) return null;
     const header = out2.subarray(pos, end).toString("utf8");
     pos = end + 1;
+    const link = /^(symlink|dangling|loop|notdir) (\d+)$/.exec(header);
+    if (link !== null) {
+      const size2 = Number(link[2]);
+      if (pos + size2 + 1 > out2.length) return null;
+      items.push({ oid: "", type: link[1], body: Buffer.alloc(0) });
+      pos += size2 + 1;
+      continue;
+    }
     const found = /^([0-9a-f]{40,64}) ([a-z]+) (\d+)$/.exec(header);
     if (found === null) {
       if (/ (missing|ambiguous)$/.test(header)) {
@@ -28370,7 +28384,8 @@ function parseBatch(out2, count) {
   return items;
 }
 function said(stderr) {
-  const line2 = (stderr.split("\n").find((part) => part.trim().length > 0)?.trim() ?? "no message").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/"/g, "'");
+  const lines3 = stderr.split("\n").map((part) => part.trim()).filter((part) => part.length > 0);
+  const line2 = (lines3.find((part) => /^(fatal|error):/i.test(part)) ?? lines3[0] ?? "no message").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/"/g, "'");
   return line2.length > SAID_MAX ? `${line2.slice(0, SAID_MAX)}\u2026` : line2;
 }
 function insideGitTree(start2) {
@@ -28383,8 +28398,8 @@ function insideGitTree(start2) {
   }
 }
 function notARepository(result, universeRoot) {
-  if (result.missingGit) return !insideGitTree(universeRoot);
-  return result.exitCode === 128 && /not a git repository/i.test(result.stderr);
+  const saysSo = result.missingGit || result.exitCode === 128 && /not a git repository/i.test(result.stderr);
+  return saysSo && !insideGitTree(universeRoot);
 }
 function versionLabel(where) {
   if (where === "default branch") return "the default branch of the universe's remote, as last fetched";
@@ -28397,10 +28412,20 @@ function describeSetting(setting) {
 function settingKey(setting) {
   return `${setting.source}:${setting.root ?? ""}`;
 }
-function ancestry(run2, cwd2, older, newer) {
-  const r = run2(cwd2, ["merge-base", "--is-ancestor", older, newer]);
-  if (r.ok) return "yes";
-  return r.exitCode === 1 ? "no" : "unknown";
+function baseKey(run2, cwd2, head, main2) {
+  const base = run2(cwd2, ["merge-base", head, main2]);
+  const oid = base.ok ? base.stdout.toString("utf8").trim() : "";
+  if (!/^[0-9a-f]{40,64}$/.test(oid)) return null;
+  const read = run2(cwd2, ["cat-file", "--batch", "--follow-symlinks"], `${oid}:./${FILE}
+`);
+  const item = read.ok ? parseBatch(read.stdout, 1)?.[0] : void 0;
+  if (item === null) return "absent";
+  if (item === void 0 || item.type !== "blob") return null;
+  const setting = parseGovernanceSetting(item.body.toString("utf8"));
+  return setting.fileLevel ? null : settingKey(setting);
+}
+function brokenRef(run2, cwd2, ref) {
+  return run2(cwd2, ["rev-parse", "--verify", "-q", ref]).exitCode !== 1;
 }
 function readGovernanceSource(universeRoot, run2 = defaultGovernanceGit) {
   const versions = [];
@@ -28408,7 +28433,7 @@ function readGovernanceSource(universeRoot, run2 = defaultGovernanceGit) {
   const unread = [];
   let head = null;
   let main2 = null;
-  const batch = run2(universeRoot, ["cat-file", "--batch"], `${UNIVERSE_DEFAULT_REF}
+  const batch = run2(universeRoot, ["cat-file", "--batch", "--follow-symlinks"], `${UNIVERSE_DEFAULT_REF}
 HEAD
 ${UNIVERSE_DEFAULT_REF}:./${FILE}
 HEAD:./${FILE}
@@ -28422,11 +28447,19 @@ HEAD:./${FILE}
     } else {
       main2 = items[0]?.type === "commit" ? items[0].oid : null;
       head = items[1]?.type === "commit" ? items[1].oid : null;
+      if (head === null && brokenRef(run2, universeRoot, "HEAD")) unread.push("HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.");
+      if (head === null && main2 === null && brokenRef(run2, universeRoot, UNIVERSE_DEFAULT_REF)) {
+        unread.push("The default branch of the universe's remote, as last fetched, points at a commit git cannot read, so RSCT cannot tell what it says there.");
+      }
       for (const [where, rev, item] of [["default branch", main2, items[2]], ["HEAD", head, items[3]]]) {
         if (rev === null) continue;
         if (item !== null && item !== void 0) {
           const setting2 = item.type === "blob" ? parseGovernanceSetting(item.body.toString("utf8")) : invalidSetting(`${FILE} is not a file`, { fileLevel: true });
-          versions.push({ where, setting: setting2 });
+          if (setting2.fileLevel) {
+            unread.push(`${FILE} could not be read as JSON from ${versionLabel(where)} (${setting2.problem}; a Git LFS pointer or an encrypted file looks like this), so RSCT cannot tell what it says there.`);
+          } else {
+            versions.push({ where, setting: setting2 });
+          }
           continue;
         }
         const listed2 = run2(universeRoot, ["ls-tree", "-z", rev, "--", FILE]);
@@ -28478,15 +28511,18 @@ HEAD:./${FILE}
     result.notes.push(`The universe's ${FILE} does not say the same in every version: ${seen}. RSCT follows ${versionLabel(effective.where)}.`);
     const headVersion = versions.find((v) => v.where === "HEAD");
     if (effective.where === "default branch" && headVersion !== void 0 && head !== null && main2 !== null && settingKey(headVersion.setting) !== settingKey(setting)) {
-      if (ancestry(run2, universeRoot, head, main2) === "yes") {
-        result.notes.push("This copy of the universe is behind the default branch of its remote, and RSCT already follows the newer version.");
-      } else {
+      const base = baseKey(run2, universeRoot, head, main2);
+      if (base === settingKey(headVersion.setting)) {
+        result.notes.push("This copy of the universe does not have the change made in the default branch of its remote, and RSCT already follows that branch.");
+      } else if (base === settingKey(setting)) {
         const sent = run2(universeRoot, ["for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes"]);
         if (sent.ok && sent.stdout.toString("utf8").trim().length === 0) {
           result.notes.push("HEAD has a change that was not sent to the universe's remote: it takes effect once it is merged into the default branch and rsct_universe_sync fetches it.");
         } else {
           result.notes.push("If the change in HEAD is already merged into the default branch of the remote, run rsct_universe_sync to fetch it; if not, it takes effect once it is merged.");
         }
+      } else {
+        result.notes.push("HEAD and the default branch of the remote both changed it, or their common version could not be read: once HEAD is merged into the default branch and rsct_universe_sync fetches it, the merged version decides.");
       }
     }
     const committed = headVersion ?? versions.find((v) => v.where === "default branch");
