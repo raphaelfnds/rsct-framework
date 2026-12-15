@@ -1,9 +1,8 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
-import { runGitBuffer } from './git-launch.js'
+import { spawnGitSyncBuffer } from './git-launch.js'
 import type { RsctConfig } from './project-root.js'
-import { probeEnv } from './push-probe.js'
 import { MAX_UNIVERSE_JSON_BYTES, getUniverse, type UniverseOptions, type UniverseResult } from './universe.js'
 import { EMPTY_GOVERNANCE_INDEX, type GovernanceSourceName } from './universe-content.js'
 
@@ -31,7 +30,7 @@ export interface GovernanceGitResult {
   missingGit: boolean
 }
 
-export type GovernanceGit = (cwd: string, args: readonly string[], input?: string) => GovernanceGitResult
+export type GovernanceGit = (cwd: string, args: readonly string[], input: string, ceiling: string | null) => GovernanceGitResult
 
 export interface GovernanceSource {
   source: GovernanceSourceName
@@ -60,38 +59,93 @@ const GOVERNANCE_GIT_MAX_BUFFER = 8 * 1024 * 1024
 const GOVERNANCE_GIT_OPTIONS = ['-c', 'core.askPass=', '-c', 'credential.helper=', '-c', 'credential.interactive=never']
 const SAID_MAX = 200
 const FILE = '.universe.json'
-const REPOSITORY_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_INDEX_FILE', 'GIT_NAMESPACE'])
+const NOT_JSON = 'the file is not valid JSON'
+const SCRUBBED_ENV = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_INDEX_FILE',
+  'GIT_NAMESPACE',
+  'GIT_GRAFT_FILE',
+  'GIT_SHALLOW_FILE',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_PREFIX',
+  'GIT_CONFIG',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+])
+const HIDDEN_IN_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 
 const UNIVERSE_SETTING: Setting = { source: 'universe', url: null, root: null, problem: null, saysNotion: false, fileLevel: false }
 
-export function governanceGitEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...probeEnv(base), GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' }
-  for (const name of Object.keys(env)) if (REPOSITORY_ENV.has(name.toUpperCase())) delete env[name]
-  return env
+export function governanceGitEnv(base: NodeJS.ProcessEnv, ceiling: string | null): NodeJS.ProcessEnv {
+  const pinned: NodeJS.ProcessEnv = {
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    SSH_ASKPASS_REQUIRE: 'never',
+    GIT_NO_LAZY_FETCH: '1',
+    LC_ALL: 'C',
+    ...(ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling, GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' }),
+  }
+  const env: NodeJS.ProcessEnv = { ...base }
+  for (const name of Object.keys(env)) {
+    const upper = name.toUpperCase()
+    if (SCRUBBED_ENV.has(upper) || (upper !== name && upper in pinned)) delete env[name]
+  }
+  return { ...env, ...pinned }
 }
 
-export const defaultGovernanceGit: GovernanceGit = (cwd, args, input) => {
-  try {
-    const stdout = runGitBuffer([...GOVERNANCE_GIT_OPTIONS, ...args], {
-      cwd,
-      input: input ?? '',
-      env: governanceGitEnv(process.env),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: GOVERNANCE_GIT_TIMEOUT_MS,
-      maxBuffer: GOVERNANCE_GIT_MAX_BUFFER,
-      windowsHide: true,
-    })
-    return { ok: true, stdout, stderr: '', exitCode: 0, missingGit: false }
-  } catch (error) {
-    const e = error as { status?: number | null; stderr?: Buffer | string; code?: string }
-    const stderr = e.stderr === undefined ? '' : String(e.stderr)
+export function runGovernanceGit(cwd: string, args: readonly string[], input: string, ceiling: string | null, maxBuffer = GOVERNANCE_GIT_MAX_BUFFER): GovernanceGitResult {
+  const r = spawnGitSyncBuffer([...GOVERNANCE_GIT_OPTIONS, ...args], {
+    cwd,
+    input,
+    env: governanceGitEnv(process.env, ceiling),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    timeout: GOVERNANCE_GIT_TIMEOUT_MS,
+    maxBuffer,
+    windowsHide: true,
+  })
+  const stderr = r.stderr === null || r.stderr === undefined ? '' : r.stderr.toString('utf8')
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code
+  if (r.error !== undefined && !(code === 'EPIPE' && typeof r.status === 'number')) {
     return {
       ok: false,
       stdout: Buffer.alloc(0),
-      stderr: e.code === 'ENOBUFS' ? 'its answer was larger than RSCT reads' : stderr.length > 0 ? stderr : e.code !== undefined ? `git was stopped (${e.code})` : '',
-      exitCode: typeof e.status === 'number' ? e.status : -1,
-      missingGit: e.code === 'ENOENT',
+      stderr: code === 'ENOBUFS' ? 'its answer was larger than RSCT reads' : code === 'ENOENT' ? 'git was not found' : `git was stopped (${code ?? r.error.message})`,
+      exitCode: typeof r.status === 'number' ? r.status : -1,
+      missingGit: code === 'ENOENT',
     }
+  }
+  const exitCode = typeof r.status === 'number' ? r.status : -1
+  return { ok: exitCode === 0, stdout: r.stdout, stderr, exitCode, missingGit: false }
+}
+
+export const defaultGovernanceGit: GovernanceGit = (cwd, args, input, ceiling) => runGovernanceGit(cwd, args, input, ceiling)
+
+function hasGitEntry(dir: string): boolean {
+  try {
+    return lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+  } catch {
+    return true
+  }
+}
+
+export function nearestGitDir(start: string): string | null {
+  let dir: string
+  try {
+    dir = realpathSync(start)
+  } catch {
+    dir = resolve(start)
+  }
+  for (;;) {
+    if (hasGitEntry(dir)) return dir
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
   }
 }
 
@@ -121,7 +175,7 @@ export function parseGovernanceSetting(text: string): Setting {
   try {
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
-    return invalidSetting('the file is not valid JSON', { fileLevel: true })
+    return invalidSetting(NOT_JSON, { fileLevel: true })
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return invalidSetting('the file is not a JSON object', { fileLevel: true })
   if (!Object.prototype.hasOwnProperty.call(parsed, 'governance')) return UNIVERSE_SETTING
@@ -191,26 +245,16 @@ function parseBatch(out: Buffer, count: number): Array<BatchItem | null> | null 
 
 function said(stderr: string): string {
   const lines = stderr.split('\n').map((part) => part.trim()).filter((part) => part.length > 0)
-  const line = (lines.find((part) => /^(fatal|error):/i.test(part)) ?? lines[0] ?? 'no message')
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/"/g, "'")
-  return line.length > SAID_MAX ? `${line.slice(0, SAID_MAX)}…` : line
+  const line = (lines.find((part) => /^(fatal|error):/i.test(part)) ?? lines[0] ?? 'no message').replace(HIDDEN_IN_MESSAGE, ' ').replace(/"/g, "'")
+  const chars = Array.from(line)
+  return chars.length > SAID_MAX ? `${chars.slice(0, SAID_MAX).join('')}…` : line
 }
 
-function insideGitTree(start: string): boolean {
-  let dir = resolve(start)
-  for (;;) {
-    if (existsSync(join(dir, '.git'))) return true
-    const up = dirname(dir)
-    if (up === dir) return false
-    dir = up
-  }
+function notARepository(result: GovernanceGitResult): boolean {
+  return result.missingGit || (result.exitCode === 128 && /not a git repository/i.test(result.stderr))
 }
 
-function notARepository(result: GovernanceGitResult, universeRoot: string): boolean {
-  const saysSo = result.missingGit || (result.exitCode === 128 && /not a git repository/i.test(result.stderr))
-  return saysSo && !insideGitTree(universeRoot)
-}
+type BoundGit = (args: readonly string[], input?: string) => GovernanceGitResult
 
 function versionLabel(where: Where): string {
   if (where === 'default branch') return "the default branch of the universe's remote, as last fetched"
@@ -226,11 +270,11 @@ function settingKey(setting: Setting): string {
   return `${setting.source}:${setting.root ?? ''}`
 }
 
-function baseKey(run: GovernanceGit, cwd: string, head: string, main: string): string | null {
-  const base = run(cwd, ['merge-base', head, main])
+function baseKey(git: BoundGit, head: string, main: string): string | null {
+  const base = git(['merge-base', head, main])
   const oid = base.ok ? base.stdout.toString('utf8').trim() : ''
   if (!/^[0-9a-f]{40,64}$/.test(oid)) return null
-  const read = run(cwd, ['cat-file', '--batch', '--follow-symlinks'], `${oid}:./${FILE}\n`)
+  const read = git(['cat-file', '--batch', '--follow-symlinks'], `${oid}:./${FILE}\n`)
   const item = read.ok ? parseBatch(read.stdout, 1)?.[0] : undefined
   if (item === null) return 'absent'
   if (item === undefined || item.type !== 'blob') return null
@@ -238,8 +282,31 @@ function baseKey(run: GovernanceGit, cwd: string, head: string, main: string): s
   return setting.fileLevel ? null : settingKey(setting)
 }
 
-function brokenRef(run: GovernanceGit, cwd: string, ref: string): boolean {
-  return run(cwd, ['rev-parse', '--verify', '-q', ref]).exitCode !== 1
+function headWithoutCommit(git: BoundGit): string | null {
+  if (git(['rev-parse', '--verify', '-q', 'HEAD']).exitCode !== 1) return 'HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.'
+  const refs = git(['for-each-ref', '--format=%(objecttype)'])
+  if (refs.ok && refs.stderr.trim().length === 0) return null
+  return `git reports a ref of the universe it cannot read (${said(refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`
+}
+
+function readItem(item: BatchItem, label: string): Setting | string {
+  if (item.type === 'blob') {
+    const setting = parseGovernanceSetting(item.body.toString('utf8'))
+    if (!setting.fileLevel) return setting
+    const hint = setting.problem === NOT_JSON ? '; a Git LFS pointer or an encrypted file looks like this' : ''
+    return `${FILE} could not be read as JSON from ${label} (${setting.problem}${hint}), so RSCT cannot tell what it says there.`
+  }
+  const why =
+    item.type === 'symlink'
+      ? 'it is a link that leads outside the repository'
+      : item.type === 'loop'
+        ? 'it is a link that loops'
+        : item.type === 'dangling'
+          ? 'it is a link to a path that does not exist there'
+          : item.type === 'notdir'
+            ? 'a folder on its path is not a folder there'
+            : 'it is not a file'
+  return `${FILE} could not be read from ${label} (${why}), so RSCT cannot tell what it says there.`
 }
 
 export function readGovernanceSource(universeRoot: string, run: GovernanceGit = defaultGovernanceGit): GovernanceSource {
@@ -248,9 +315,12 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
   const unread: string[] = []
   let head: string | null = null
   let main: string | null = null
-  const batch = run(universeRoot, ['cat-file', '--batch', '--follow-symlinks'], `${UNIVERSE_DEFAULT_REF}\nHEAD\n${UNIVERSE_DEFAULT_REF}:./${FILE}\nHEAD:./${FILE}\n`)
+  const top = nearestGitDir(universeRoot)
+  const ceiling = top === null ? null : dirname(top)
+  const git: BoundGit = (args, input = '') => run(universeRoot, args, input, ceiling)
+  const batch = git(['cat-file', '--batch', '--follow-symlinks'], `${UNIVERSE_DEFAULT_REF}\nHEAD\n${UNIVERSE_DEFAULT_REF}:./${FILE}\nHEAD:./${FILE}\n`)
   if (!batch.ok) {
-    if (!notARepository(batch, universeRoot)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`)
+    if (top !== null || !notARepository(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`)
   } else {
     const items = parseBatch(batch.stdout, 4)
     if (items === null) {
@@ -258,22 +328,17 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
     } else {
       main = items[0]?.type === 'commit' ? items[0].oid : null
       head = items[1]?.type === 'commit' ? items[1].oid : null
-      if (head === null && brokenRef(run, universeRoot, 'HEAD')) unread.push('HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.')
-      if (head === null && main === null && brokenRef(run, universeRoot, UNIVERSE_DEFAULT_REF)) {
-        unread.push("The default branch of the universe's remote, as last fetched, points at a commit git cannot read, so RSCT cannot tell what it says there.")
-      }
+      const headProblem = head === null ? headWithoutCommit(git) : null
+      if (headProblem !== null) unread.push(headProblem)
       for (const [where, rev, item] of [['default branch', main, items[2]], ['HEAD', head, items[3]]] as const) {
         if (rev === null) continue
         if (item !== null && item !== undefined) {
-          const setting = item.type === 'blob' ? parseGovernanceSetting(item.body.toString('utf8')) : invalidSetting(`${FILE} is not a file`, { fileLevel: true })
-          if (setting.fileLevel) {
-            unread.push(`${FILE} could not be read as JSON from ${versionLabel(where)} (${setting.problem}; a Git LFS pointer or an encrypted file looks like this), so RSCT cannot tell what it says there.`)
-          } else {
-            versions.push({ where, setting })
-          }
+          const read = readItem(item, versionLabel(where))
+          if (typeof read === 'string') unread.push(read)
+          else versions.push({ where, setting: read })
           continue
         }
-        const listed = run(universeRoot, ['ls-tree', '-z', rev, '--', FILE])
+        const listed = git(['ls-tree', '-z', rev, '--', FILE])
         if (listed.ok && listed.stdout.length === 0) {
           if (versions.length === 0) skipped.push(`${FILE} is not committed in ${versionLabel(where)}.`)
         } else {
@@ -325,11 +390,11 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
     result.notes.push(`The universe's ${FILE} does not say the same in every version: ${seen}. RSCT follows ${versionLabel(effective.where)}.`)
     const headVersion = versions.find((v) => v.where === 'HEAD')
     if (effective.where === 'default branch' && headVersion !== undefined && head !== null && main !== null && settingKey(headVersion.setting) !== settingKey(setting)) {
-      const base = baseKey(run, universeRoot, head, main)
+      const base = baseKey(git, head, main)
       if (base === settingKey(headVersion.setting)) {
         result.notes.push("This copy of the universe does not have the change made in the default branch of its remote, and RSCT already follows that branch.")
       } else if (base === settingKey(setting)) {
-        const sent = run(universeRoot, ['for-each-ref', '--contains', head, '--format=%(refname)', 'refs/remotes'])
+        const sent = git(['for-each-ref', '--contains', head, '--format=%(refname)', 'refs/remotes'])
         if (sent.ok && sent.stdout.toString('utf8').trim().length === 0) {
           result.notes.push("HEAD has a change that was not sent to the universe's remote: it takes effect once it is merged into the default branch and rsct_universe_sync fetches it.")
         } else {
