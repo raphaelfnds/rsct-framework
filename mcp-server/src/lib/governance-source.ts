@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
 import { spawnGitSyncBuffer } from './git-launch.js'
 import type { RsctConfig } from './project-root.js'
@@ -78,18 +78,19 @@ const SCRUBBED_ENV = new Set([
   'GIT_ASKPASS',
   'SSH_ASKPASS',
 ])
-const HIDDEN_IN_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+const HIDDEN_IN_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufe00-\ufe0f\ufeff\u{e0000}-\u{e007f}]/gu
 
 const UNIVERSE_SETTING: Setting = { source: 'universe', url: null, root: null, problem: null, saysNotion: false, fileLevel: false }
 
 export function governanceGitEnv(base: NodeJS.ProcessEnv, ceiling: string | null): NodeJS.ProcessEnv {
+  const userCeiling = base.GIT_CEILING_DIRECTORIES ?? Object.entries(base).find(([name]) => name.toUpperCase() === 'GIT_CEILING_DIRECTORIES')?.[1]
   const pinned: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'never',
     SSH_ASKPASS_REQUIRE: 'never',
     GIT_NO_LAZY_FETCH: '1',
     LC_ALL: 'C',
-    ...(ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling, GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' }),
+    ...(ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: userCeiling ? `${ceiling}${delimiter}${userCeiling}` : ceiling }),
   }
   const env: NodeJS.ProcessEnv = { ...base }
   for (const name of Object.keys(env)) {
@@ -132,6 +133,12 @@ function hasGitEntry(dir: string): boolean {
   } catch {
     return true
   }
+}
+
+export function governanceCeiling(top: string | null): string | null {
+  if (top === null) return null
+  const up = dirname(top)
+  return up === top ? null : up
 }
 
 export function nearestGitDir(start: string): string | null {
@@ -285,8 +292,9 @@ function baseKey(git: BoundGit, head: string, main: string): string | null {
 function headWithoutCommit(git: BoundGit): string | null {
   if (git(['rev-parse', '--verify', '-q', 'HEAD']).exitCode !== 1) return 'HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.'
   const refs = git(['for-each-ref', '--format=%(objecttype)'])
-  if (refs.ok && refs.stderr.trim().length === 0) return null
-  return `git reports a ref of the universe it cannot read (${said(refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`
+  const reported = refs.stderr.split('\n').filter((line) => /^(warning|error|fatal):/i.test(line.trim()))
+  if (refs.ok && reported.length === 0) return null
+  return `git reports a ref of the universe it cannot read (${said(reported.length > 0 ? reported.join('\n') : refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`
 }
 
 function readItem(item: BatchItem, label: string): Setting | string {
@@ -316,9 +324,9 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
   let head: string | null = null
   let main: string | null = null
   const top = nearestGitDir(universeRoot)
-  const ceiling = top === null ? null : dirname(top)
+  const ceiling = governanceCeiling(top)
   const git: BoundGit = (args, input = '') => run(universeRoot, args, input, ceiling)
-  const batch = git(['cat-file', '--batch', '--follow-symlinks'], `${UNIVERSE_DEFAULT_REF}\nHEAD\n${UNIVERSE_DEFAULT_REF}:./${FILE}\nHEAD:./${FILE}\n`)
+  const batch = git(['cat-file', '--batch', '--follow-symlinks'], `${UNIVERSE_DEFAULT_REF}^{commit}\nHEAD\n${UNIVERSE_DEFAULT_REF}:./${FILE}\nHEAD:./${FILE}\n`)
   if (!batch.ok) {
     if (top !== null || !notARepository(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`)
   } else {
@@ -330,6 +338,9 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
       head = items[1]?.type === 'commit' ? items[1].oid : null
       const headProblem = head === null ? headWithoutCommit(git) : null
       if (headProblem !== null) unread.push(headProblem)
+      if (head === null && main === null && git(['rev-parse', '--verify', '-q', UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
+        unread.push("The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.")
+      }
       for (const [where, rev, item] of [['default branch', main, items[2]], ['HEAD', head, items[3]]] as const) {
         if (rev === null) continue
         if (item !== null && item !== undefined) {

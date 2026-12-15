@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join, parse } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   defaultGovernanceGit,
   getGovernedUniverse,
+  governanceCeiling,
   governanceGitEnv,
   nearestGitDir,
   notionPage,
@@ -120,7 +121,7 @@ function stub(first: GovernanceGitResult, others: Record<string, GovernanceGitRe
   const calls: Array<readonly string[]> = []
   const run: GovernanceGit = (_cwd, args, input) => {
     calls.push(args)
-    if (args[0] === 'cat-file' && (input ?? '').startsWith('refs/rsct/default\n')) return first
+    if (args[0] === 'cat-file' && (input ?? '').startsWith('refs/rsct/default^{commit}\n')) return first
     const key = args[0] === 'cat-file' ? 'cat-file-base' : (args[0] as string)
     return others[key] ?? failed(128, `fatal: unexpected ${key}`)
   }
@@ -326,16 +327,72 @@ describe('readGovernanceSource: which version decides', () => {
     const dir = tmp()
     put(dir, '.universe.json', universeJson())
     const answer = ok('refs/rsct/default missing\nHEAD missing\nrefs/rsct/default:./.universe.json missing\nHEAD:./.universe.json missing\n')
-    const read = (refs: GovernanceGitResult, verify: GovernanceGitResult = failed(1, '')): string[] =>
-      readGovernanceSource(dir, (_cwd, args) => (args[0] === 'cat-file' ? answer : args[0] === 'rev-parse' ? verify : args[0] === 'for-each-ref' ? refs : failed(128, 'fatal: unexpected'))).notes
+    const read = (refs: GovernanceGitResult, verify: GovernanceGitResult = failed(1, ''), verifyDefault: GovernanceGitResult = failed(1, '')): string[] =>
+      readGovernanceSource(dir, (_cwd, args) =>
+        args[0] === 'cat-file' ? answer : args[0] === 'rev-parse' ? (args[3] === 'HEAD' ? verify : verifyDefault) : args[0] === 'for-each-ref' ? refs : failed(128, 'fatal: unexpected'),
+      ).notes
     expect(read({ ...ok('commit\n'), stderr: 'warning: ignoring broken ref refs/rsct/default\n' })).toEqual([
       'git reports a ref of the universe it cannot read (warning: ignoring broken ref refs/rsct/default), so RSCT cannot tell what HEAD or the default branch of its remote say there.',
     ])
     expect(read(failed(128, 'fatal: bad packed-refs'))[0]).toMatch(/^git reports a ref of the universe it cannot read \(fatal: bad packed-refs\)/)
     expect(read(failed(-1, ''))[0]).toMatch(/^git reports a ref of the universe it cannot read \(no message\)/)
     expect(read(ok('commit\ncommit\n'))).toEqual([])
+    expect(read({ ...ok('commit\n'), stderr: '23:13:52.841949 git.c:455 trace: built-in: git for-each-ref\nhint: x\n' })).toEqual([])
+    expect(read({ ...ok('commit\n'), stderr: 'trace: x\nwarning: ignoring broken ref refs/heads/main\n' })[0]).toContain('(warning: ignoring broken ref refs/heads/main)')
+    expect(read(ok(''), failed(1, ''), ok(`${C1}\n`))).toEqual([
+      "The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.",
+    ])
+    expect(read(ok(''), failed(1, ''), failed(128, 'fatal: bad'))).toHaveLength(1)
     expect(read(ok(''), failed(128, 'fatal: bad'))).toEqual(['HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.'])
     expect(read(ok(''), ok(`${C1}\n`))).toEqual(['HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.'])
+  })
+
+  it('a default branch copy that is an annotated tag is read through the tag', () => {
+    const { universe, first } = repo(universeJson(NOTION_A))
+    git(universe, 'tag', '-a', '-m', 'release', 'v1', first)
+    git(universe, 'update-ref', 'refs/rsct/default', git(universe, 'rev-parse', 'v1'))
+    put(universe, '.universe.json', universeJson())
+    commit(universe, 'back')
+    expect(readGovernanceSource(universe)).toMatchObject({ source: 'notion', rootId: ROOT_A, diverges: true, unread: false })
+  })
+
+  it('with HEAD without a commit, a default branch copy that is a commit decides, quietly', () => {
+    const { universe, first } = repo(universeJson(NOTION_A))
+    git(universe, 'update-ref', 'refs/rsct/default', first)
+    git(universe, 'checkout', '-q', '--orphan', 'fresh')
+    expect(readGovernanceSource(universe)).toMatchObject({ source: 'notion', rootId: ROOT_A, unread: false, diverges: false })
+  })
+
+  it('with HEAD without a commit, a default branch copy that is not a commit is said', () => {
+    const { universe } = repo(universeJson())
+    git(universe, 'checkout', '-q', '--orphan', 'fresh')
+    git(universe, 'update-ref', 'refs/rsct/default', git(universe, 'hash-object', '-w', '.universe.json'))
+    const r = readGovernanceSource(universe)
+    expect(r).toMatchObject({ source: 'universe', unread: true, shown: true })
+    expect(r.notes).toEqual(["The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there."])
+  })
+
+  it('git trace output inherited by the server is not taken for a broken ref', () => {
+    const fresh = tmp()
+    initRepo(fresh)
+    put(fresh, '.universe.json', universeJson())
+    const before = process.env.GIT_TRACE
+    process.env.GIT_TRACE = '1'
+    try {
+      expect(readGovernanceSource(fresh)).toMatchObject({ unread: false, shown: false })
+    } finally {
+      if (before === undefined) delete process.env.GIT_TRACE
+      else process.env.GIT_TRACE = before
+    }
+  })
+
+  it('a committed .universe.json replaced with git replace is read as committed', () => {
+    const { universe } = repo(universeJson())
+    const real = git(universe, 'rev-parse', 'HEAD:.universe.json')
+    const fake = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: universe, input: universeJson(NOTION_A), encoding: 'utf8' }).trim()
+    git(universe, 'replace', real, fake)
+    expect(git(universe, 'cat-file', '-p', 'HEAD:.universe.json'), 'control: plain git reads the replacement').toContain(ROOT_A)
+    expect(readGovernanceSource(universe)).toMatchObject({ source: 'universe', anyNotion: false, diverges: false, shown: false })
   })
 
   it('a branch file emptied by a crash is said, unlike a new branch with no commit yet', () => {
@@ -416,13 +473,15 @@ describe('readGovernanceSource: which version decides', () => {
     expect(r.notes[0]).toMatch(/^git could not read the universe \(fatal: not a git repository/)
   })
 
-  it('a .git that the user keeps git away from is still read, and nothing false is said', () => {
+  it('a .git that the user keeps git away from is not read around that limit, and that is said', () => {
     const { top, universe } = repo(universeJson(NOTION_A), 'org/universe')
     put(universe, '.universe.json', universeJson())
     const before = process.env.GIT_CEILING_DIRECTORIES
     process.env.GIT_CEILING_DIRECTORIES = realpathSync(join(top, 'org'))
     try {
-      expect(readGovernanceSource(universe)).toMatchObject({ source: 'notion', rootId: ROOT_A, unread: false, diverges: true })
+      const r = readGovernanceSource(universe)
+      expect(r).toMatchObject({ source: 'universe', unread: true, shown: true })
+      expect(r.notes[0]).toMatch(/^git could not read the universe \(fatal: not a git repository/)
     } finally {
       if (before === undefined) delete process.env.GIT_CEILING_DIRECTORIES
       else process.env.GIT_CEILING_DIRECTORIES = before
@@ -524,7 +583,25 @@ describe('readGovernanceSource: which version decides', () => {
       LC_ALL: 'C',
     }
     expect(governanceGitEnv(inherited, null)).toEqual({ ...kept, GIT_CEILING_DIRECTORIES: '/z', git_discovery_across_filesystem: '0' })
-    expect(governanceGitEnv(inherited, '/repo/parent')).toEqual({ ...kept, GIT_CEILING_DIRECTORIES: '/repo/parent', GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' })
+    expect(governanceGitEnv(inherited, '/repo/parent')).toEqual({ ...kept, GIT_CEILING_DIRECTORIES: `/repo/parent${delimiter}/z`, git_discovery_across_filesystem: '0' })
+    expect(governanceGitEnv({ PATH: '/bin', git_ceiling_directories: '/w' }, '/p')).toEqual({
+      PATH: '/bin',
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'never',
+      SSH_ASKPASS_REQUIRE: 'never',
+      GIT_NO_LAZY_FETCH: '1',
+      LC_ALL: 'C',
+      GIT_CEILING_DIRECTORIES: `/p${delimiter}/w`,
+    })
+    expect(governanceGitEnv({ PATH: '/bin', GIT_CEILING_DIRECTORIES: '' }, '/p').GIT_CEILING_DIRECTORIES).toBe('/p')
+  })
+
+  it('governanceCeiling: git is kept to the folder that holds the .git, except at the root of a disk, where nothing is above', () => {
+    const root = parse(process.cwd()).root
+    expect(governanceCeiling(null)).toBeNull()
+    expect(governanceCeiling(root)).toBeNull()
+    expect(governanceCeiling(join(root, 'a', 'b'))).toBe(join(root, 'a'))
+    expect(governanceCeiling(join(root, 'a'))).toBe(root)
   })
 
   it('runGovernanceGit: git that stops before reading what it was sent still gives its own exit and message', () => {
@@ -565,8 +642,9 @@ describe('readGovernanceSource: which version decides', () => {
       const note = readGovernanceSource(dir, stub(failed(128, stderr)).run).notes[0] ?? ''
       return note.slice('git could not read the universe ('.length, note.length - '), so RSCT read only its working tree.'.length)
     }
-    const hidden = [7, 0x85, 0x9b, 0x61c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202e, 0x2066, 0x2069].map((c) => String.fromCharCode(c)).join('')
-    expect(message(`warning: first\nfatal: "a${hidden}b"\nfatal: second\nlast`)).toBe(`fatal: 'a${' '.repeat(11)}b'`)
+    const codes = [7, 0x85, 0x9b, 0xad, 0x61c, 0x180e, 0x200b, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0xfe0f, 0xfeff, 0xe0041, 0xe007f]
+    const hidden = codes.map((c) => String.fromCodePoint(c)).join('')
+    expect(message(`warning: first\nfatal: "a${hidden}b"\nfatal: second\nlast`)).toBe(`fatal: 'a${' '.repeat(codes.length)}b'`)
     expect(message('warning: only this\n\n')).toBe('warning: only this')
     expect(message('warning: first\nwarning: second')).toBe('warning: first')
     expect(message('')).toBe('no message')
