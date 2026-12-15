@@ -28271,9 +28271,12 @@ function runGovernanceGit(cwd2, args2, input, ceiling, maxBuffer = GOVERNANCE_GI
     maxBuffer,
     windowsHide: true
   });
+  return governanceGitResult(r);
+}
+function governanceGitResult(r) {
   const stderr = r.stderr === null || r.stderr === void 0 ? "" : r.stderr.toString("utf8");
   const code = r.error?.code;
-  if (r.error !== void 0 && !(code === "EPIPE" && typeof r.status === "number")) {
+  if (r.error !== void 0 && !((code === "EPIPE" || code === "EOF") && typeof r.status === "number")) {
     return {
       ok: false,
       stdout: Buffer.alloc(0),
