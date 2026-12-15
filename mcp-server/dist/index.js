@@ -25693,6 +25693,9 @@ function spawnGit(args2, options) {
 function spawnGitSync(args2, options) {
   return spawnSync("git", gitChildArgs(args2), { ...options, env: gitChildEnv(options.env) });
 }
+function spawnGitSyncBuffer(args2, options) {
+  return spawnSync("git", gitChildArgs(args2), { ...options, env: gitChildEnv(options.env) });
+}
 
 // src/lib/git.ts
 function readGitState(projectRoot) {
@@ -28207,57 +28210,6 @@ function universeFactsChanged(facts) {
   return facts.changes.length > 0;
 }
 
-// src/lib/push-probe.ts
-init_esm_shims();
-var PUSH_PROBE_TIMEOUT_MS = 2e4;
-var LINE = /^([ +\-*!=])\t([^\t]*)\t(.*)$/;
-var RANGE = /^([0-9a-f]{4,64})\.{2,3}([0-9a-f]{4,64})/i;
-function parsePushPorcelain(stdout) {
-  const refs = [];
-  let url = null;
-  for (const raw of stdout.replace(/\r\n?/g, "\n").split("\n")) {
-    if (raw.startsWith("To ")) {
-      url = raw.slice(3);
-      continue;
-    }
-    if (url === null) continue;
-    const m = LINE.exec(raw);
-    if (!m) continue;
-    const colon = m[2].lastIndexOf(":");
-    if (colon < 0) continue;
-    const range = RANGE.exec(m[3].trim());
-    refs.push({
-      url,
-      flag: m[1],
-      to: m[2].slice(colon + 1),
-      old: range ? range[1] : null,
-      next: range ? range[2] : null
-    });
-  }
-  return refs.length > 0 ? { status: "parsed", refs } : { status: "unavailable" };
-}
-function probeEnv(base) {
-  const env = { ...base, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" };
-  delete env.GIT_ASKPASS;
-  delete env.SSH_ASKPASS;
-  return env;
-}
-var PROBE_GIT_OPTIONS = ["-c", "core.askPass=", "-c", "credential.helper=", "-c", "credential.interactive=never"];
-var defaultPushProbe = (projectRoot, remote, refspec) => {
-  const r = spawnGitSync([...PROBE_GIT_OPTIONS, "push", "--dry-run", "--porcelain", "--no-verify", "--recurse-submodules=no", "--", remote, refspec], {
-    cwd: projectRoot,
-    env: probeEnv(process.env),
-    encoding: "utf8",
-    timeout: PUSH_PROBE_TIMEOUT_MS,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 4 * 1024 * 1024
-  });
-  if (r.error || typeof r.stdout !== "string") return { status: "unavailable" };
-  if (r.status !== 0 && r.status !== 1) return { status: "unavailable" };
-  return parsePushPorcelain(r.stdout);
-};
-
 // src/lib/governance-source.ts
 var MAX_URL = 2e3;
 var NOTION_HOSTS = /* @__PURE__ */ new Set(["app.notion.com", "notion.so", "www.notion.so"]);
@@ -28269,37 +28221,89 @@ var GOVERNANCE_GIT_MAX_BUFFER = 8 * 1024 * 1024;
 var GOVERNANCE_GIT_OPTIONS = ["-c", "core.askPass=", "-c", "credential.helper=", "-c", "credential.interactive=never"];
 var SAID_MAX = 200;
 var FILE = ".universe.json";
-var REPOSITORY_ENV = /* @__PURE__ */ new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE"]);
+var NOT_JSON = "the file is not valid JSON";
+var SCRUBBED_ENV = /* @__PURE__ */ new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_INDEX_FILE",
+  "GIT_NAMESPACE",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_PREFIX",
+  "GIT_CONFIG",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS"
+]);
+var HIDDEN_IN_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 var UNIVERSE_SETTING = { source: "universe", url: null, root: null, problem: null, saysNotion: false, fileLevel: false };
-function governanceGitEnv(base) {
-  const env = { ...probeEnv(base), GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" };
-  for (const name2 of Object.keys(env)) if (REPOSITORY_ENV.has(name2.toUpperCase())) delete env[name2];
-  return env;
+function governanceGitEnv(base, ceiling) {
+  const pinned = {
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    SSH_ASKPASS_REQUIRE: "never",
+    GIT_NO_LAZY_FETCH: "1",
+    LC_ALL: "C",
+    ...ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" }
+  };
+  const env = { ...base };
+  for (const name2 of Object.keys(env)) {
+    const upper = name2.toUpperCase();
+    if (SCRUBBED_ENV.has(upper) || upper !== name2 && upper in pinned) delete env[name2];
+  }
+  return { ...env, ...pinned };
 }
-var defaultGovernanceGit = (cwd2, args2, input) => {
-  try {
-    const stdout = runGitBuffer([...GOVERNANCE_GIT_OPTIONS, ...args2], {
-      cwd: cwd2,
-      input: input ?? "",
-      env: governanceGitEnv(process.env),
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: GOVERNANCE_GIT_TIMEOUT_MS,
-      maxBuffer: GOVERNANCE_GIT_MAX_BUFFER,
-      windowsHide: true
-    });
-    return { ok: true, stdout, stderr: "", exitCode: 0, missingGit: false };
-  } catch (error2) {
-    const e = error2;
-    const stderr = e.stderr === void 0 ? "" : String(e.stderr);
+function runGovernanceGit(cwd2, args2, input, ceiling, maxBuffer = GOVERNANCE_GIT_MAX_BUFFER) {
+  const r = spawnGitSyncBuffer([...GOVERNANCE_GIT_OPTIONS, ...args2], {
+    cwd: cwd2,
+    input,
+    env: governanceGitEnv(process.env, ceiling),
+    stdio: ["pipe", "pipe", "pipe"],
+    timeout: GOVERNANCE_GIT_TIMEOUT_MS,
+    maxBuffer,
+    windowsHide: true
+  });
+  const stderr = r.stderr === null || r.stderr === void 0 ? "" : r.stderr.toString("utf8");
+  const code = r.error?.code;
+  if (r.error !== void 0 && !(code === "EPIPE" && typeof r.status === "number")) {
     return {
       ok: false,
       stdout: Buffer.alloc(0),
-      stderr: e.code === "ENOBUFS" ? "its answer was larger than RSCT reads" : stderr.length > 0 ? stderr : e.code !== void 0 ? `git was stopped (${e.code})` : "",
-      exitCode: typeof e.status === "number" ? e.status : -1,
-      missingGit: e.code === "ENOENT"
+      stderr: code === "ENOBUFS" ? "its answer was larger than RSCT reads" : code === "ENOENT" ? "git was not found" : `git was stopped (${code ?? r.error.message})`,
+      exitCode: typeof r.status === "number" ? r.status : -1,
+      missingGit: code === "ENOENT"
     };
   }
-};
+  const exitCode = typeof r.status === "number" ? r.status : -1;
+  return { ok: exitCode === 0, stdout: r.stdout, stderr, exitCode, missingGit: false };
+}
+var defaultGovernanceGit = (cwd2, args2, input, ceiling) => runGovernanceGit(cwd2, args2, input, ceiling);
+function hasGitEntry(dir) {
+  try {
+    return lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== void 0;
+  } catch {
+    return true;
+  }
+}
+function nearestGitDir(start2) {
+  let dir;
+  try {
+    dir = realpathSync(start2);
+  } catch {
+    dir = resolve(start2);
+  }
+  for (; ; ) {
+    if (hasGitEntry(dir)) return dir;
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
 function notionPage(value) {
   if (typeof value !== "string" || value.length === 0 || value.length > MAX_URL) return null;
   let url;
@@ -28324,7 +28328,7 @@ function parseGovernanceSetting(text2) {
   try {
     parsed = JSON.parse(text2.replace(/^\uFEFF/, ""));
   } catch {
-    return invalidSetting("the file is not valid JSON", { fileLevel: true });
+    return invalidSetting(NOT_JSON, { fileLevel: true });
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return invalidSetting("the file is not a JSON object", { fileLevel: true });
   if (!Object.prototype.hasOwnProperty.call(parsed, "governance")) return UNIVERSE_SETTING;
@@ -28385,21 +28389,12 @@ function parseBatch(out2, count) {
 }
 function said(stderr) {
   const lines3 = stderr.split("\n").map((part) => part.trim()).filter((part) => part.length > 0);
-  const line2 = (lines3.find((part) => /^(fatal|error):/i.test(part)) ?? lines3[0] ?? "no message").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/"/g, "'");
-  return line2.length > SAID_MAX ? `${line2.slice(0, SAID_MAX)}\u2026` : line2;
+  const line2 = (lines3.find((part) => /^(fatal|error):/i.test(part)) ?? lines3[0] ?? "no message").replace(HIDDEN_IN_MESSAGE, " ").replace(/"/g, "'");
+  const chars = Array.from(line2);
+  return chars.length > SAID_MAX ? `${chars.slice(0, SAID_MAX).join("")}\u2026` : line2;
 }
-function insideGitTree(start2) {
-  let dir = resolve(start2);
-  for (; ; ) {
-    if (existsSync(join(dir, ".git"))) return true;
-    const up = dirname(dir);
-    if (up === dir) return false;
-    dir = up;
-  }
-}
-function notARepository(result, universeRoot) {
-  const saysSo = result.missingGit || result.exitCode === 128 && /not a git repository/i.test(result.stderr);
-  return saysSo && !insideGitTree(universeRoot);
+function notARepository(result) {
+  return result.missingGit || result.exitCode === 128 && /not a git repository/i.test(result.stderr);
 }
 function versionLabel(where) {
   if (where === "default branch") return "the default branch of the universe's remote, as last fetched";
@@ -28412,11 +28407,11 @@ function describeSetting(setting) {
 function settingKey(setting) {
   return `${setting.source}:${setting.root ?? ""}`;
 }
-function baseKey(run2, cwd2, head, main2) {
-  const base = run2(cwd2, ["merge-base", head, main2]);
+function baseKey(git2, head, main2) {
+  const base = git2(["merge-base", head, main2]);
   const oid = base.ok ? base.stdout.toString("utf8").trim() : "";
   if (!/^[0-9a-f]{40,64}$/.test(oid)) return null;
-  const read = run2(cwd2, ["cat-file", "--batch", "--follow-symlinks"], `${oid}:./${FILE}
+  const read = git2(["cat-file", "--batch", "--follow-symlinks"], `${oid}:./${FILE}
 `);
   const item = read.ok ? parseBatch(read.stdout, 1)?.[0] : void 0;
   if (item === null) return "absent";
@@ -28424,8 +28419,21 @@ function baseKey(run2, cwd2, head, main2) {
   const setting = parseGovernanceSetting(item.body.toString("utf8"));
   return setting.fileLevel ? null : settingKey(setting);
 }
-function brokenRef(run2, cwd2, ref) {
-  return run2(cwd2, ["rev-parse", "--verify", "-q", ref]).exitCode !== 1;
+function headWithoutCommit(git2) {
+  if (git2(["rev-parse", "--verify", "-q", "HEAD"]).exitCode !== 1) return "HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.";
+  const refs = git2(["for-each-ref", "--format=%(objecttype)"]);
+  if (refs.ok && refs.stderr.trim().length === 0) return null;
+  return `git reports a ref of the universe it cannot read (${said(refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`;
+}
+function readItem(item, label) {
+  if (item.type === "blob") {
+    const setting = parseGovernanceSetting(item.body.toString("utf8"));
+    if (!setting.fileLevel) return setting;
+    const hint = setting.problem === NOT_JSON ? "; a Git LFS pointer or an encrypted file looks like this" : "";
+    return `${FILE} could not be read as JSON from ${label} (${setting.problem}${hint}), so RSCT cannot tell what it says there.`;
+  }
+  const why = item.type === "symlink" ? "it is a link that leads outside the repository" : item.type === "loop" ? "it is a link that loops" : item.type === "dangling" ? "it is a link to a path that does not exist there" : item.type === "notdir" ? "a folder on its path is not a folder there" : "it is not a file";
+  return `${FILE} could not be read from ${label} (${why}), so RSCT cannot tell what it says there.`;
 }
 function readGovernanceSource(universeRoot, run2 = defaultGovernanceGit) {
   const versions = [];
@@ -28433,13 +28441,16 @@ function readGovernanceSource(universeRoot, run2 = defaultGovernanceGit) {
   const unread = [];
   let head = null;
   let main2 = null;
-  const batch = run2(universeRoot, ["cat-file", "--batch", "--follow-symlinks"], `${UNIVERSE_DEFAULT_REF}
+  const top = nearestGitDir(universeRoot);
+  const ceiling = top === null ? null : dirname(top);
+  const git2 = (args2, input = "") => run2(universeRoot, args2, input, ceiling);
+  const batch = git2(["cat-file", "--batch", "--follow-symlinks"], `${UNIVERSE_DEFAULT_REF}
 HEAD
 ${UNIVERSE_DEFAULT_REF}:./${FILE}
 HEAD:./${FILE}
 `);
   if (!batch.ok) {
-    if (!notARepository(batch, universeRoot)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`);
+    if (top !== null || !notARepository(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`);
   } else {
     const items = parseBatch(batch.stdout, 4);
     if (items === null) {
@@ -28447,22 +28458,17 @@ HEAD:./${FILE}
     } else {
       main2 = items[0]?.type === "commit" ? items[0].oid : null;
       head = items[1]?.type === "commit" ? items[1].oid : null;
-      if (head === null && brokenRef(run2, universeRoot, "HEAD")) unread.push("HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.");
-      if (head === null && main2 === null && brokenRef(run2, universeRoot, UNIVERSE_DEFAULT_REF)) {
-        unread.push("The default branch of the universe's remote, as last fetched, points at a commit git cannot read, so RSCT cannot tell what it says there.");
-      }
+      const headProblem = head === null ? headWithoutCommit(git2) : null;
+      if (headProblem !== null) unread.push(headProblem);
       for (const [where, rev, item] of [["default branch", main2, items[2]], ["HEAD", head, items[3]]]) {
         if (rev === null) continue;
         if (item !== null && item !== void 0) {
-          const setting2 = item.type === "blob" ? parseGovernanceSetting(item.body.toString("utf8")) : invalidSetting(`${FILE} is not a file`, { fileLevel: true });
-          if (setting2.fileLevel) {
-            unread.push(`${FILE} could not be read as JSON from ${versionLabel(where)} (${setting2.problem}; a Git LFS pointer or an encrypted file looks like this), so RSCT cannot tell what it says there.`);
-          } else {
-            versions.push({ where, setting: setting2 });
-          }
+          const read = readItem(item, versionLabel(where));
+          if (typeof read === "string") unread.push(read);
+          else versions.push({ where, setting: read });
           continue;
         }
-        const listed2 = run2(universeRoot, ["ls-tree", "-z", rev, "--", FILE]);
+        const listed2 = git2(["ls-tree", "-z", rev, "--", FILE]);
         if (listed2.ok && listed2.stdout.length === 0) {
           if (versions.length === 0) skipped2.push(`${FILE} is not committed in ${versionLabel(where)}.`);
         } else {
@@ -28511,11 +28517,11 @@ HEAD:./${FILE}
     result.notes.push(`The universe's ${FILE} does not say the same in every version: ${seen}. RSCT follows ${versionLabel(effective.where)}.`);
     const headVersion = versions.find((v) => v.where === "HEAD");
     if (effective.where === "default branch" && headVersion !== void 0 && head !== null && main2 !== null && settingKey(headVersion.setting) !== settingKey(setting)) {
-      const base = baseKey(run2, universeRoot, head, main2);
+      const base = baseKey(git2, head, main2);
       if (base === settingKey(headVersion.setting)) {
         result.notes.push("This copy of the universe does not have the change made in the default branch of its remote, and RSCT already follows that branch.");
       } else if (base === settingKey(setting)) {
-        const sent = run2(universeRoot, ["for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes"]);
+        const sent = git2(["for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes"]);
         if (sent.ok && sent.stdout.toString("utf8").trim().length === 0) {
           result.notes.push("HEAD has a change that was not sent to the universe's remote: it takes effect once it is merged into the default branch and rsct_universe_sync fetches it.");
         } else {
@@ -31412,6 +31418,57 @@ function programsStillSame(check, projectRoot, executor, targets) {
   if (!now.ok) return { ok: false, kind: "programs_unreadable", reason: now.reason };
   return sameProgramList(check.read, now) ? { ok: true } : { ok: false, kind: "programs_moved", reason: PROGRAMS_MOVED_REASON };
 }
+
+// src/lib/push-probe.ts
+init_esm_shims();
+var PUSH_PROBE_TIMEOUT_MS = 2e4;
+var LINE = /^([ +\-*!=])\t([^\t]*)\t(.*)$/;
+var RANGE = /^([0-9a-f]{4,64})\.{2,3}([0-9a-f]{4,64})/i;
+function parsePushPorcelain(stdout) {
+  const refs = [];
+  let url = null;
+  for (const raw of stdout.replace(/\r\n?/g, "\n").split("\n")) {
+    if (raw.startsWith("To ")) {
+      url = raw.slice(3);
+      continue;
+    }
+    if (url === null) continue;
+    const m = LINE.exec(raw);
+    if (!m) continue;
+    const colon = m[2].lastIndexOf(":");
+    if (colon < 0) continue;
+    const range = RANGE.exec(m[3].trim());
+    refs.push({
+      url,
+      flag: m[1],
+      to: m[2].slice(colon + 1),
+      old: range ? range[1] : null,
+      next: range ? range[2] : null
+    });
+  }
+  return refs.length > 0 ? { status: "parsed", refs } : { status: "unavailable" };
+}
+function probeEnv(base) {
+  const env = { ...base, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" };
+  delete env.GIT_ASKPASS;
+  delete env.SSH_ASKPASS;
+  return env;
+}
+var PROBE_GIT_OPTIONS = ["-c", "core.askPass=", "-c", "credential.helper=", "-c", "credential.interactive=never"];
+var defaultPushProbe = (projectRoot, remote, refspec) => {
+  const r = spawnGitSync([...PROBE_GIT_OPTIONS, "push", "--dry-run", "--porcelain", "--no-verify", "--recurse-submodules=no", "--", remote, refspec], {
+    cwd: projectRoot,
+    env: probeEnv(process.env),
+    encoding: "utf8",
+    timeout: PUSH_PROBE_TIMEOUT_MS,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 4 * 1024 * 1024
+  });
+  if (r.error || typeof r.stdout !== "string") return { status: "unavailable" };
+  if (r.status !== 0 && r.status !== 1) return { status: "unavailable" };
+  return parsePushPorcelain(r.stdout);
+};
 
 // src/lib/universe-sync.ts
 var UNIVERSE_SYNC_EVENT = "universe.sync";
