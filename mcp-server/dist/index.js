@@ -28427,13 +28427,13 @@ function baseKey(git2, head, main2) {
   const setting = parseGovernanceSetting(item.body.toString("utf8"));
   return setting.fileLevel ? null : settingKey(setting);
 }
-function reportedLines(stderr) {
-  return stderr.split("\n").filter((line2) => /^(warning|error|fatal):/i.test(line2.trim()));
+function refProblems(stderr, ref) {
+  return stderr.split("\n").filter((line2) => /^(warning|error|fatal):/i.test(line2.trim()) && line2.includes(ref));
 }
 function headWithoutCommit(git2) {
   if (git2(["rev-parse", "--verify", "-q", "HEAD"]).exitCode !== 1) return "HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.";
   const refs = git2(["for-each-ref", "--format=%(objecttype)"]);
-  const reported = reportedLines(refs.stderr);
+  const reported = refProblems(refs.stderr, "refs/");
   if (refs.ok && reported.length === 0) return null;
   return `git reports a ref of the universe it cannot read (${said(reported.length > 0 ? reported.join("\n") : refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`;
 }
@@ -28473,7 +28473,7 @@ HEAD:./${FILE}
       const headProblem = head === null ? headWithoutCommit(git2) : null;
       if (headProblem !== null) unread.push(headProblem);
       const defaultRef = main2 === null ? git2(["rev-parse", "--verify", "-q", UNIVERSE_DEFAULT_REF]) : null;
-      if (defaultRef !== null && (defaultRef.exitCode !== 1 || reportedLines(defaultRef.stderr).length > 0)) {
+      if (defaultRef !== null && (defaultRef.exitCode !== 1 || refProblems(defaultRef.stderr, UNIVERSE_DEFAULT_REF).length > 0)) {
         unread.push("The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.");
       }
       for (const [where, rev, item] of [["default branch", main2, items[2]], ["HEAD", head, items[3]]]) {
