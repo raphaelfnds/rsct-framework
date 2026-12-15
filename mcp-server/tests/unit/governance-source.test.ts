@@ -339,6 +339,9 @@ describe('readGovernanceSource: which version decides', () => {
     expect(read(ok('commit\ncommit\n'))).toEqual([])
     expect(read({ ...ok('commit\n'), stderr: '23:13:52.841949 git.c:455 trace: built-in: git for-each-ref\nhint: x\n' })).toEqual([])
     expect(read({ ...ok('commit\n'), stderr: 'trace: x\nwarning: ignoring broken ref refs/heads/main\n' })[0]).toContain('(warning: ignoring broken ref refs/heads/main)')
+    expect(read({ ...ok('commit\n'), stderr: 'error: refs/heads/main does not point to a valid object!\n' })[0]).toContain('(error: refs/heads/main does not point to a valid object!)')
+    expect(read({ ...ok('commit\n'), stderr: 'warning: core.preferSymlinkRefs is deprecated\n' })).toEqual([])
+    expect(read(ok('commit\n'), failed(1, ''), failed(1, 'error: refs/rsct/default does not point to a valid object!\n'))).toHaveLength(1)
     expect(read(ok(''), failed(1, ''), ok(`${C1}\n`))).toEqual([
       "The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.",
     ])
