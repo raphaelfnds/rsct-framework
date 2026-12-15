@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
 import { spawnGitSyncBuffer } from './git-launch.js'
 import type { RsctConfig } from './project-root.js'
@@ -82,8 +82,10 @@ const HIDDEN_IN_MESSAGE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Po
 
 const UNIVERSE_SETTING: Setting = { source: 'universe', url: null, root: null, problem: null, saysNotion: false, fileLevel: false }
 
-export function governanceGitEnv(base: NodeJS.ProcessEnv, ceiling: string | null): NodeJS.ProcessEnv {
-  const userCeiling = base.GIT_CEILING_DIRECTORIES
+export function governanceGitEnv(base: NodeJS.ProcessEnv, ceiling: string | null, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const windows = platform === 'win32'
+  const userCeiling = windows ? Object.entries(base).find(([name]) => name.toUpperCase() === 'GIT_CEILING_DIRECTORIES')?.[1] : base.GIT_CEILING_DIRECTORIES
+  const delimiter = (windows ? win32 : posix).delimiter
   const pinned: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'never',
@@ -289,10 +291,14 @@ function baseKey(git: BoundGit, head: string, main: string): string | null {
   return setting.fileLevel ? null : settingKey(setting)
 }
 
+function reportedLines(stderr: string): string[] {
+  return stderr.split('\n').filter((line) => /^(warning|error|fatal):/i.test(line.trim()))
+}
+
 function headWithoutCommit(git: BoundGit): string | null {
   if (git(['rev-parse', '--verify', '-q', 'HEAD']).exitCode !== 1) return 'HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.'
   const refs = git(['for-each-ref', '--format=%(objecttype)'])
-  const reported = refs.stderr.split('\n').filter((line) => /^(warning|error|fatal):/i.test(line.trim()))
+  const reported = reportedLines(refs.stderr)
   if (refs.ok && reported.length === 0) return null
   return `git reports a ref of the universe it cannot read (${said(reported.length > 0 ? reported.join('\n') : refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`
 }
@@ -338,7 +344,8 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
       head = items[1]?.type === 'commit' ? items[1].oid : null
       const headProblem = head === null ? headWithoutCommit(git) : null
       if (headProblem !== null) unread.push(headProblem)
-      if (main === null && git(['rev-parse', '--verify', '-q', UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
+      const defaultRef = main === null ? git(['rev-parse', '--verify', '-q', UNIVERSE_DEFAULT_REF]) : null
+      if (defaultRef !== null && (defaultRef.exitCode !== 1 || reportedLines(defaultRef.stderr).length > 0)) {
         unread.push("The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.")
       }
       for (const [where, rev, item] of [['default branch', main, items[2]], ['HEAD', head, items[3]]] as const) {

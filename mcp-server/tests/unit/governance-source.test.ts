@@ -377,6 +377,16 @@ describe('readGovernanceSource: which version decides', () => {
     expect(readGovernanceSource(universe)).toMatchObject({ source: 'universe', unread: true, shown: true, notes: [note] })
   })
 
+  it('with HEAD committed, a default branch file emptied by a crash, holding junk, or a link to nothing is said', () => {
+    const { universe } = repo(universeJson())
+    const note = "The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there."
+    mkdirSync(join(universe, '.git', 'refs', 'rsct'), { recursive: true })
+    for (const content of ['', 'junk\n', 'ref: refs/heads/nowhere\n']) {
+      writeFileSync(join(universe, '.git', 'refs', 'rsct', 'default'), content)
+      expect(readGovernanceSource(universe), JSON.stringify(content)).toMatchObject({ source: 'universe', unread: true, shown: true, notes: [note] })
+    }
+  })
+
   it('with HEAD without a commit, a default branch copy that is not a commit is said', () => {
     const { universe } = repo(universeJson())
     git(universe, 'checkout', '-q', '--orphan', 'fresh')
@@ -608,6 +618,11 @@ describe('readGovernanceSource: which version decides', () => {
       GIT_CEILING_DIRECTORIES: '/p',
     })
     expect(governanceGitEnv({ PATH: '/bin', GIT_CEILING_DIRECTORIES: '' }, '/p').GIT_CEILING_DIRECTORIES).toBe('/p')
+    expect(governanceGitEnv({ PATH: '/bin', git_ceiling_directories: '/w' }, '/p', 'linux').GIT_CEILING_DIRECTORIES).toBe('/p')
+    const windows = governanceGitEnv({ Path: 'C:\\bin', Git_Ceiling_Directories: 'D:\\w' }, 'C:\\p', 'win32')
+    expect(windows).toMatchObject({ Path: 'C:\\bin', GIT_CEILING_DIRECTORIES: 'C:\\p;D:\\w' })
+    expect(windows).not.toHaveProperty('Git_Ceiling_Directories')
+    expect(governanceGitEnv({ GIT_CEILING_DIRECTORIES: '/z' }, '/p', 'darwin').GIT_CEILING_DIRECTORIES).toBe('/p:/z')
   })
 
   it('governanceCeiling: git is kept to the folder that holds the .git, except at the root of a disk, where nothing is above', () => {
