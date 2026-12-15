@@ -36,7 +36,8 @@ import {
 import { RSCT_MCP_VERSION } from '../lib/version.js'
 import { getInstallDriftNotice } from '../lib/version-drift.js'
 import { appendAuditEntry } from '../lib/audit-log.js'
-import { getUniverse, type UniverseBlock } from '../lib/universe.js'
+import { getGovernedUniverse, sectionZeroCitesGovernanceDir } from '../lib/governance-source.js'
+import type { UniverseBlock } from '../lib/universe.js'
 import { syncReminder } from '../lib/universe-sync.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
 
@@ -225,7 +226,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   const recent_premises = decisionsSnapshot.premises.slice(-excerptCount).reverse()
   const recent_adrs = decisionsSnapshot.adrs.slice(-excerptCount).reverse()
 
-  const universe = getUniverse(resolution.config, resolution.root)
+  const universe = getGovernedUniverse(resolution.config, resolution.root)
   const topology = detectTopology(resolution.config, resolution.root, {}, universe)
   const next_action_hints = buildHints({
     resolution,
@@ -238,6 +239,12 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   if (bootstrap) next_action_hints.push(...bootstrapHints(bootstrap))
   if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap))
   if (universe.hint) next_action_hints.push(universe.hint)
+  if (universe.governanceHint) next_action_hints.push(universe.governanceHint)
+  if (universe.governance?.source === 'notion' && sectionZeroCitesGovernanceDir(resolution.root)) {
+    next_action_hints.push(
+      `The universe's governance lives in Notion (root page ${universe.governance.rootId}), but section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe, which is no longer read. Read governance through rsct_get_universe, not through those files.`,
+    )
+  }
   if (resolution.rsct_installed && universe.block.available && universe.block.local_path !== null) {
     const reminder = syncReminder(resolution.root, resolution.config, universe.block.local_path)
     if (reminder !== null) next_action_hints.push(reminder)

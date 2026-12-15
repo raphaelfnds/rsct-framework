@@ -5,6 +5,7 @@ import {
   type ChildProcess,
   type ExecFileSyncOptions,
   type SpawnOptions,
+  type SpawnSyncOptionsWithBufferEncoding,
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process'
@@ -32,5 +33,9 @@ export function spawnGit(args: readonly string[], options: SpawnOptions): ChildP
 }
 
 export function spawnGitSync(args: readonly string[], options: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
+  return spawnSync('git', gitChildArgs(args), { ...options, env: gitChildEnv(options.env) })
+}
+
+export function spawnGitSyncBuffer(args: readonly string[], options: SpawnSyncOptionsWithBufferEncoding): SpawnSyncReturns<Buffer> {
   return spawnSync('git', gitChildArgs(args), { ...options, env: gitChildEnv(options.env) })
 }

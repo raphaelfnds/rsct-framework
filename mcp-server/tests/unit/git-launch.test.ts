@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { baseTreeOf, defaultGitExecutor, gitIsTracked, gitMerge, gitRebase, readStagedTreeState, safeGitBuffer, streamGitLines } from '../../src/lib/git.js'
-import { spawnGitSync } from '../../src/lib/git-launch.js'
+import { spawnGitSync, spawnGitSyncBuffer } from '../../src/lib/git-launch.js'
 import { scanTreeDiff } from '../../src/lib/staged-scan.js'
 
 const GIT = (() => {
@@ -106,6 +106,7 @@ describe.skipIf(!GIT)('RSCT git calls never run the repository fsmonitor command
     expect(gitIsTracked(root, 'readme.txt')).toBe(true)
     expect(safeGitBuffer(root, ['ls-files', '-s', '-z'])).not.toBeNull()
     expect(spawnGitSync(['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).status).toBe(0)
+    expect(spawnGitSyncBuffer(['status', '--porcelain'], { cwd: root }).status).toBe(0)
     expect(await streamGitLines(root, ['diff', '--name-only'], () => {})).toEqual({ ok: true })
     expect(existsSync(join(root, MARKER))).toBe(false)
 
