@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join, parse } from 'node:path'
+import { delimiter, dirname, join, parse, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   defaultGovernanceGit,
   getGovernedUniverse,
   governanceCeiling,
   governanceGitEnv,
+  governanceGitResult,
   nearestGitDir,
   notionPage,
   parseGovernanceSetting,
@@ -291,7 +292,7 @@ describe('readGovernanceSource: which version decides', () => {
     expect(ceilings).toEqual([dirname(realpathSync(universe))])
   })
 
-  it('a broken repository is said even when git calls it "not a git repository"', () => {
+  it('a broken repository is said, whether git calls it "not a git repository" or names the gitfile that leads nowhere', () => {
     const base = tmp()
     initRepo(join(base, 'main'))
     const mainRepo = join(base, 'main')
@@ -301,7 +302,7 @@ describe('readGovernanceSource: which version decides', () => {
     renameSync(mainRepo, join(base, 'moved'))
     const r = readGovernanceSource(join(base, 'uni'))
     expect(r).toMatchObject({ unread: true, shown: true })
-    expect(r.notes[0]).toMatch(/^git could not read the universe \(fatal: not a git repository/)
+    expect(r.notes[0]).toMatch(/^git could not read the universe \(fatal: (not a git repository|gitfile does not point to a valid repository)/)
     const empty = tmp()
     mkdirSync(join(empty, '.git'))
     put(empty, '.universe.json', universeJson())
@@ -541,7 +542,7 @@ describe('readGovernanceSource: which version decides', () => {
     mkdirSync(join(base, 'locked', 'uni'), { recursive: true })
     chmodSync(join(base, 'locked'), 0o000)
     try {
-      expect(nearestGitDir(join(base, 'locked', 'uni'))).toBe(join(realpathSync(base), 'locked', 'uni'))
+      expect(nearestGitDir(join(base, 'locked', 'uni'))).toBe(resolve(base, 'locked', 'uni'))
     } finally {
       chmodSync(join(base, 'locked'), 0o755)
     }
@@ -654,6 +655,16 @@ describe('readGovernanceSource: which version decides', () => {
     const r = runGovernanceGit(dir, ['cat-file', '--batch'], 'x'.repeat(1 << 20), dirname(realpathSync(dir)))
     expect(r).toMatchObject({ ok: false, exitCode: 128, missingGit: false })
     expect(r.stderr).toMatch(/^fatal: not a git repository/)
+  })
+
+  it('governanceGitResult: a pipe closed by git that already exited gives its own exit and message, as EPIPE or as EOF on Windows', () => {
+    const said = Buffer.from('fatal: not a git repository (or any of the parent directories): .git\n')
+    const answer = (code: string, status: number | null) => ({ pid: 1, output: [], stdout: Buffer.alloc(0), stderr: said, status, signal: null, error: Object.assign(new Error(code), { code }) })
+    for (const code of ['EPIPE', 'EOF']) {
+      expect(governanceGitResult(answer(code, 128))).toMatchObject({ ok: false, exitCode: 128, missingGit: false, stderr: said.toString('utf8') })
+      expect(governanceGitResult(answer(code, null))).toMatchObject({ ok: false, exitCode: -1, missingGit: false, stderr: `git was stopped (${code})` })
+    }
+    expect(governanceGitResult(answer('ETIMEDOUT', 128))).toMatchObject({ ok: false, exitCode: 128, missingGit: false, stderr: 'git was stopped (ETIMEDOUT)' })
   })
 
   it('runGovernanceGit: an answer larger than the limit, and a git that cannot be started, are said as such', () => {

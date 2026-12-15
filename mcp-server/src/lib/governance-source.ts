@@ -1,3 +1,4 @@
+import type { SpawnSyncReturns } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
@@ -112,9 +113,13 @@ export function runGovernanceGit(cwd: string, args: readonly string[], input: st
     maxBuffer,
     windowsHide: true,
   })
+  return governanceGitResult(r)
+}
+
+export function governanceGitResult(r: SpawnSyncReturns<Buffer>): GovernanceGitResult {
   const stderr = r.stderr === null || r.stderr === undefined ? '' : r.stderr.toString('utf8')
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code
-  if (r.error !== undefined && !(code === 'EPIPE' && typeof r.status === 'number')) {
+  if (r.error !== undefined && !((code === 'EPIPE' || code === 'EOF') && typeof r.status === 'number')) {
     return {
       ok: false,
       stdout: Buffer.alloc(0),
