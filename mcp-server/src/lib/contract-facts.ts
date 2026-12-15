@@ -127,7 +127,7 @@ export function blobAt(executor: GitExecutor, cwd: string, rev: string, path: st
   return blob.ok ? { state: 'present', text: blob.stdout } : { state: 'failed' }
 }
 
-function commitOf(executor: GitExecutor, cwd: string, rev: string): string | null {
+export function commitOf(executor: GitExecutor, cwd: string, rev: string): string | null {
   const out = git(executor, cwd, ['rev-parse', '--verify', '-q', `${rev}^{commit}`])
   const id = out?.trim() ?? ''
   return /^[0-9a-f]{40,64}$/.test(id) ? id : null
@@ -287,7 +287,7 @@ function readBaseline(projectRoot: string, auditConfig?: RsctAuditConfig): { sco
   return { scopes, at: str(entry?.ts) }
 }
 
-function isAncestor(executor: GitExecutor, cwd: string, older: string, newer: string): 'yes' | 'no' | 'unknown' {
+export function isAncestor(executor: GitExecutor, cwd: string, older: string, newer: string): 'yes' | 'no' | 'unknown' {
   const r = executor(cwd, ['merge-base', '--is-ancestor', older, newer])
   if (r.ok) return 'yes'
   return r.exitCode === 1 ? 'no' : 'unknown'

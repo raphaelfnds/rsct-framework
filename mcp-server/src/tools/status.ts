@@ -12,7 +12,8 @@ import {
   type BootstrapRefresh,
 } from '../lib/phase-scope.js'
 import { RSCT_MCP_VERSION } from '../lib/version.js'
-import { getUniverse, type UniverseBlock } from '../lib/universe.js'
+import { getGovernedUniverse } from '../lib/governance-source.js'
+import type { UniverseBlock } from '../lib/universe.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
 import {
   declineUpdateTag,
@@ -107,8 +108,9 @@ export async function statusHandler(
     )
   }
 
-  const universe = getUniverse(resolution.config, resolution.root)
+  const universe = getGovernedUniverse(resolution.config, resolution.root)
   if (universe.hint) hints.push(universe.hint)
+  if (universe.governanceHint) hints.push(universe.governanceHint)
 
   const topology = detectTopology(resolution.config, resolution.root, {}, universe)
   if (topology.hint) hints.push(topology.hint)

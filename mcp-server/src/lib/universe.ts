@@ -37,7 +37,7 @@ const NONE_BLOCK: UniverseBlock = {
   governance: EMPTY_GOVERNANCE_INDEX,
 }
 
-const MAX_UNIVERSE_JSON_BYTES = 1_000_000
+export const MAX_UNIVERSE_JSON_BYTES = 1_000_000
 
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
 
