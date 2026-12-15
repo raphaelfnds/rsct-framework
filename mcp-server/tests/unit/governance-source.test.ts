@@ -387,6 +387,15 @@ describe('readGovernanceSource: which version decides', () => {
     }
   })
 
+  it('with HEAD without a commit, a default branch ref that links to nothing is said', () => {
+    const { universe } = repo(universeJson())
+    git(universe, 'checkout', '-q', '--orphan', 'fresh')
+    git(universe, 'symbolic-ref', 'refs/rsct/default', 'refs/heads/nowhere')
+    const r = readGovernanceSource(universe)
+    expect(r).toMatchObject({ source: 'universe', unread: true, shown: true })
+    expect(r.notes).toEqual(["The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there."])
+  })
+
   it('with HEAD without a commit, a default branch copy that is not a commit is said', () => {
     const { universe } = repo(universeJson())
     git(universe, 'checkout', '-q', '--orphan', 'fresh')
@@ -396,14 +405,18 @@ describe('readGovernanceSource: which version decides', () => {
     expect(r.notes).toEqual(["The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there."])
   })
 
-  it('git trace output inherited by the server is not taken for a broken ref', () => {
+  it('git trace output, and a git warning that names no ref, are not taken for a broken ref', () => {
     const fresh = tmp()
     initRepo(fresh)
     put(fresh, '.universe.json', universeJson())
+    const committed = repo(universeJson())
     const before = process.env.GIT_TRACE
-    process.env.GIT_TRACE = '1'
     try {
-      expect(readGovernanceSource(fresh)).toMatchObject({ unread: false, shown: false })
+      for (const value of ['1', 'foo']) {
+        process.env.GIT_TRACE = value
+        expect(readGovernanceSource(fresh), value).toMatchObject({ unread: false, shown: false, notes: [] })
+        expect(readGovernanceSource(committed.universe), value).toMatchObject({ unread: false, shown: false, notes: [] })
+      }
     } finally {
       if (before === undefined) delete process.env.GIT_TRACE
       else process.env.GIT_TRACE = before
@@ -608,7 +621,7 @@ describe('readGovernanceSource: which version decides', () => {
     }
     expect(governanceGitEnv(inherited, null)).toEqual({ ...kept, GIT_CEILING_DIRECTORIES: '/z', git_discovery_across_filesystem: '0' })
     expect(governanceGitEnv(inherited, '/repo/parent')).toEqual({ ...kept, GIT_CEILING_DIRECTORIES: `/repo/parent${delimiter}/z`, git_discovery_across_filesystem: '0' })
-    expect(governanceGitEnv({ PATH: '/bin', git_ceiling_directories: '/w' }, '/p')).toEqual({
+    expect(governanceGitEnv({ PATH: '/bin', git_ceiling_directories: '/w' }, '/p', 'linux')).toEqual({
       PATH: '/bin',
       GIT_TERMINAL_PROMPT: '0',
       GCM_INTERACTIVE: 'never',
