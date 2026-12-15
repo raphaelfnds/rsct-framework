@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire, builtinModules } from 'module';
-import path, { join, dirname, sep, resolve, relative, isAbsolute, basename, parse, win32, posix as posix$1, delimiter, normalize } from 'path';
+import path, { join, dirname, sep, resolve, relative, isAbsolute, basename, parse, win32, posix, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import process2, { cwd } from 'process';
 import { existsSync, readFileSync, statSync, appendFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, realpathSync, unlinkSync, lstatSync, mkdtempSync, copyFileSync, utimesSync, rmSync, openSync, fchmodSync, fsyncSync, closeSync, statfsSync, linkSync, writeSync, readSync, rmdirSync, readlinkSync, fstatSync } from 'fs';
@@ -28242,8 +28242,10 @@ var SCRUBBED_ENV = /* @__PURE__ */ new Set([
 ]);
 var HIDDEN_IN_MESSAGE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 var UNIVERSE_SETTING = { source: "universe", url: null, root: null, problem: null, saysNotion: false, fileLevel: false };
-function governanceGitEnv(base, ceiling) {
-  const userCeiling = base.GIT_CEILING_DIRECTORIES;
+function governanceGitEnv(base, ceiling, platform = process.platform) {
+  const windows = platform === "win32";
+  const userCeiling = windows ? Object.entries(base).find(([name2]) => name2.toUpperCase() === "GIT_CEILING_DIRECTORIES")?.[1] : base.GIT_CEILING_DIRECTORIES;
+  const delimiter = (windows ? win32 : posix).delimiter;
   const pinned = {
     GIT_TERMINAL_PROMPT: "0",
     GCM_INTERACTIVE: "never",
@@ -28425,10 +28427,13 @@ function baseKey(git2, head, main2) {
   const setting = parseGovernanceSetting(item.body.toString("utf8"));
   return setting.fileLevel ? null : settingKey(setting);
 }
+function reportedLines(stderr) {
+  return stderr.split("\n").filter((line2) => /^(warning|error|fatal):/i.test(line2.trim()));
+}
 function headWithoutCommit(git2) {
   if (git2(["rev-parse", "--verify", "-q", "HEAD"]).exitCode !== 1) return "HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.";
   const refs = git2(["for-each-ref", "--format=%(objecttype)"]);
-  const reported = refs.stderr.split("\n").filter((line2) => /^(warning|error|fatal):/i.test(line2.trim()));
+  const reported = reportedLines(refs.stderr);
   if (refs.ok && reported.length === 0) return null;
   return `git reports a ref of the universe it cannot read (${said(reported.length > 0 ? reported.join("\n") : refs.stderr)}), so RSCT cannot tell what HEAD or the default branch of its remote say there.`;
 }
@@ -28467,7 +28472,8 @@ HEAD:./${FILE}
       head = items[1]?.type === "commit" ? items[1].oid : null;
       const headProblem = head === null ? headWithoutCommit(git2) : null;
       if (headProblem !== null) unread.push(headProblem);
-      if (main2 === null && git2(["rev-parse", "--verify", "-q", UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
+      const defaultRef = main2 === null ? git2(["rev-parse", "--verify", "-q", UNIVERSE_DEFAULT_REF]) : null;
+      if (defaultRef !== null && (defaultRef.exitCode !== 1 || reportedLines(defaultRef.stderr).length > 0)) {
         unread.push("The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.");
       }
       for (const [where, rev, item] of [["default branch", main2, items[2]], ["HEAD", head, items[3]]]) {
@@ -30923,7 +30929,7 @@ function credentialShown(value) {
   const trimmed = value.trimStart();
   return trimmed.startsWith("!") ? `!\u2026 (shell code, ${trimmed.length} characters)` : shown(value);
 }
-function posix(path2) {
+function posix2(path2) {
   return path2.replace(/\\/g, "/");
 }
 function parseConfigList(raw) {
@@ -30988,7 +30994,7 @@ function configEntry(entry, scope, scopeKey) {
 }
 function configuredPrograms(cwd2, executor, scopeKey, runs) {
   const config2 = executor(cwd2, ["config", "--show-origin", "-z", "--list"]);
-  if (!config2.ok) return { ok: false, reason: `git could not read the configuration at ${specLabel(posix(cwd2))}` };
+  if (!config2.ok) return { ok: false, reason: `git could not read the configuration at ${specLabel(posix2(cwd2))}` };
   const all = parseConfigList(config2.stdout);
   const hookNames = all.map((e) => splitKey(e.key)).filter((k) => k.section === "hook" && k.subsection !== null).map((k) => k.subsection);
   const entries = all.filter((e) => {
@@ -31021,7 +31027,7 @@ function hookEntries2(hooksDir, scope, scopeKey) {
         entries.push({
           scopeKey,
           identity: digest("hook", scope, name2, "dangling", target),
-          label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix(path2))}, a link to the missing ${specLabel(posix(target))})`
+          label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix2(path2))}, a link to the missing ${specLabel(posix2(target))})`
         });
         continue;
       }
@@ -31032,7 +31038,7 @@ function hookEntries2(hooksDir, scope, scopeKey) {
       entries.push({
         scopeKey,
         identity: digest("hook", scope, name2, hash, executable ? "executable" : "not executable"),
-        label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix(path2))}, sha256 ${hash.slice(0, HASH_SHOWN)}${executable ? "" : ", not executable"})`
+        label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix2(path2))}, sha256 ${hash.slice(0, HASH_SHOWN)}${executable ? "" : ", not executable"})`
       });
     } catch {
       return null;
@@ -31041,11 +31047,11 @@ function hookEntries2(hooksDir, scope, scopeKey) {
   return entries;
 }
 function scopeKeyOf(gitDir) {
-  const canonical = posix(canonicalPath(gitDir)).replace(/\/+$/, "");
+  const canonical = posix2(canonicalPath(gitDir)).replace(/\/+$/, "");
   return CASE_BLIND2 ? canonical.toLowerCase() : canonical;
 }
 function readRepository(cwd2, executor, scope, gitDir) {
-  const where = specLabel(posix(gitDir ?? cwd2));
+  const where = specLabel(posix2(gitDir ?? cwd2));
   const pin = gitDir !== void 0 ? ["--git-dir", gitDir] : [];
   const rev = executor(cwd2, [...pin, "rev-parse", "--git-dir", "--git-path", "hooks"]);
   const lines3 = rev.ok ? rev.stdout.split(/\r?\n/).filter((l) => l.length > 0) : [];
@@ -31057,7 +31063,7 @@ function readRepository(cwd2, executor, scope, gitDir) {
   const scopeKey = scopeKeyOf(gitFolder);
   const hooksDir = isAbsolute(lines3[1]) ? lines3[1] : resolve(scope === "remote" ? gitFolder : realCwd, lines3[1]);
   const hooks = hookEntries2(hooksDir, scope, scopeKey);
-  if (hooks === null) return { ok: false, reason: `the hooks folder ${specLabel(posix(hooksDir))} or a file in it could not be read` };
+  if (hooks === null) return { ok: false, reason: `the hooks folder ${specLabel(posix2(hooksDir))} or a file in it could not be read` };
   const entries = [
     ...hooks,
     ...parseConfigList(config2.stdout).filter((e) => isProgramKey(e.key, e.value, scope)).map((e) => configEntry(e, scope, scopeKey))
@@ -31232,8 +31238,8 @@ function incomingHooks(executor, projectRoot, repo, incoming) {
   if (!toplevel.ok || !head.ok) return null;
   const headOid = head.stdout.trim();
   const top = canonicalPath(toplevel.stdout.trim());
-  const real = posix(relative(top, hooksDir));
-  const configured = posix(relative(top, repo.hooksDir));
+  const real = posix2(relative(top, hooksDir));
+  const configured = posix2(relative(top, repo.hooksDir));
   const rels = [.../* @__PURE__ */ new Set([...within(top, hooksDir) ? [real] : [], ...within(top, repo.hooksDir) && !configured.startsWith("..") ? [configured] : []])];
   if (rels.length === 0) return [];
   const rel = rels[0];
@@ -31352,7 +31358,7 @@ function readGitPrograms(projectRoot, executor, targets) {
     if (local === null) continue;
     if (unresolvedLocal(url)) return { ok: false, reason: `the push URL names a local path RSCT does not resolve, another user's home or a relative file:// URL (${specLabel(`"${shown(url)}"`)})` };
     const gitDir = gitDirOfLocal(local);
-    if (gitDir === null) return { ok: false, reason: `the push URL names a local path git cannot read as a repository (${specLabel(posix(local))})` };
+    if (gitDir === null) return { ok: false, reason: `the push URL names a local path git cannot read as a repository (${specLabel(posix2(local))})` };
     const remote = readRepository(projectRoot, executor, "remote", gitDir);
     if (!remote.ok) return remote;
     scopeKeys.add(remote.scopeKey);
@@ -44582,7 +44588,7 @@ var SHEBANG_INTERPRETERS = [
   [/^(ruby|perl|lua|pwsh)$/, { bucket: "unsupported", language: "script" }]
 ];
 function extensionOf(path2) {
-  const base = posix$1.basename(path2.replace(/\\/g, "/")).toLowerCase();
+  const base = posix.basename(path2.replace(/\\/g, "/")).toLowerCase();
   if (base.endsWith(".d.ts")) return ".ts";
   const dot = base.lastIndexOf(".");
   return dot <= 0 ? "" : base.slice(dot);
@@ -44591,7 +44597,7 @@ function shebangBucket(firstLine2) {
   const line2 = firstLine2.replace(/^﻿/, "").replace(/\r$/, "");
   if (!line2.startsWith("#!")) return null;
   const parts2 = line2.slice(2).trim().split(/\s+/);
-  let interpreter = posix$1.basename(parts2[0] ?? "");
+  let interpreter = posix.basename(parts2[0] ?? "");
   if (interpreter === "env") {
     const next = parts2.slice(1).find((p) => !p.startsWith("-"));
     interpreter = next ?? "";
@@ -44602,7 +44608,7 @@ function shebangBucket(firstLine2) {
   return { bucket: "unsupported", language: interpreter || "unknown" };
 }
 function classifyPath(path2, firstLine2) {
-  const base = posix$1.basename(path2.replace(/\\/g, "/")).toLowerCase();
+  const base = posix.basename(path2.replace(/\\/g, "/")).toLowerCase();
   if (NOT_CODE_BASENAMES.has(base)) return { bucket: "not_code" };
   const ext = extensionOf(path2);
   const supported = SUPPORTED_EXTENSIONS[ext];
