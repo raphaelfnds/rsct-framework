@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { defaultGovernanceGit, getGovernedUniverse, notionPage, parseGovernanceSetting, readGovernanceSource, sectionZeroCitesGovernanceDir, type GovernanceGit, type GovernanceGitResult } from '../../src/lib/governance-source.js'
+import { defaultGovernanceGit, getGovernedUniverse, governanceGitEnv, notionPage, parseGovernanceSetting, readGovernanceSource, sectionZeroCitesGovernanceDir, type GovernanceGit, type GovernanceGitResult } from '../../src/lib/governance-source.js'
 import { getUniverse } from '../../src/lib/universe.js'
 import type { RsctConfig } from '../../src/lib/project-root.js'
 import { getUniverseHandler } from '../../src/tools/get-universe.js'
@@ -98,10 +98,11 @@ function batch(items: Array<{ oid: string; type: string; body: string } | string
 
 function stub(first: GovernanceGitResult, others: Record<string, GovernanceGitResult> = {}): { run: GovernanceGit; calls: Array<readonly string[]> } {
   const calls: Array<readonly string[]> = []
-  const run: GovernanceGit = (_cwd, args) => {
+  const run: GovernanceGit = (_cwd, args, input) => {
     calls.push(args)
-    if (args[0] === 'cat-file') return first
-    return others[args[0] as string] ?? failed(128, `fatal: unexpected ${args[0]}`)
+    if (args[0] === 'cat-file' && (input ?? '').startsWith('refs/rsct/default\n')) return first
+    const key = args[0] === 'cat-file' ? 'cat-file-base' : (args[0] as string)
+    return others[key] ?? failed(128, `fatal: unexpected ${key}`)
   }
   return { run, calls }
 }
@@ -249,7 +250,144 @@ describe('readGovernanceSource: which version decides', () => {
       return defaultGovernanceGit(cwd, args, input)
     }
     expect(readGovernanceSource(universe, counting)).toMatchObject({ source: 'universe', shown: false })
-    expect(calls).toEqual([['cat-file', '--batch']])
+    expect(calls).toEqual([['cat-file', '--batch', '--follow-symlinks']])
+  })
+
+  it('a broken repository is said even when git calls it "not a git repository"', () => {
+    const base = tmp()
+    git(base, 'init', '-q', '-b', 'main', 'main')
+    const mainRepo = join(base, 'main')
+    put(mainRepo, '.universe.json', universeJson(NOTION_A))
+    commit(mainRepo, 'universe')
+    git(mainRepo, 'worktree', 'add', '-q', join(base, 'uni'))
+    renameSync(mainRepo, join(base, 'moved'))
+    const r = readGovernanceSource(join(base, 'uni'))
+    expect(r).toMatchObject({ unread: true, shown: true })
+    expect(r.notes[0]).toMatch(/^git could not read the universe \(fatal: not a git repository/)
+    const empty = tmp()
+    mkdirSync(join(empty, '.git'))
+    put(empty, '.universe.json', universeJson())
+    expect(readGovernanceSource(empty)).toMatchObject({ unread: true, shown: true })
+  })
+
+  it('HEAD pointing at a commit git cannot read is said, unlike a HEAD with no commit yet', () => {
+    const { universe, first } = repo(universeJson(NOTION_A))
+    put(universe, '.universe.json', universeJson())
+    const object = join(universe, '.git', 'objects', first.slice(0, 2), first.slice(2))
+    chmodSync(object, 0o644)
+    rmSync(object)
+    const r = readGovernanceSource(universe)
+    expect(r).toMatchObject({ unread: true, shown: true })
+    expect(r.notes).toContain('HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.')
+    const fresh = tmp()
+    git(fresh, 'init', '-q', '-b', 'main')
+    put(fresh, '.universe.json', universeJson())
+    expect(readGovernanceSource(fresh)).toMatchObject({ unread: false, shown: false })
+  })
+
+  it('with no readable commit at all, a default branch copy git cannot read is said too', () => {
+    const dir = tmp()
+    put(dir, '.universe.json', universeJson())
+    const answer = ok('refs/rsct/default missing\nHEAD missing\nrefs/rsct/default:./.universe.json missing\nHEAD:./.universe.json missing\n')
+    const run: GovernanceGit = (_cwd, args) => {
+      if (args[0] === 'cat-file') return answer
+      if (args[0] === 'rev-parse') return args[3] === 'HEAD' ? failed(1, '') : ok(`${C1}\n`)
+      return failed(128, 'fatal: unexpected')
+    }
+    const r = readGovernanceSource(dir, run)
+    expect(r.unread).toBe(true)
+    expect(r.notes).toEqual(["The default branch of the universe's remote, as last fetched, points at a commit git cannot read, so RSCT cannot tell what it says there."])
+    const refusing: GovernanceGit = (_cwd, args) => (args[0] === 'cat-file' ? answer : args[0] === 'rev-parse' ? failed(128, 'fatal: bad') : failed(128, 'fatal: unexpected'))
+    expect(readGovernanceSource(dir, refusing).notes).toContain('HEAD points at a commit git cannot read, so RSCT cannot tell what it says there.')
+  })
+
+  it('a .universe.json committed as a link to another file of the repository is read through the link', () => {
+    const top = tmp()
+    git(top, 'init', '-q', '-b', 'main')
+    put(top, 'shared/universe.json', universeJson(NOTION_A))
+    put(top, 'org/.universe.json', universeJson(NOTION_A))
+    put(top, 'link.txt', '../shared/universe.json')
+    const target = git(top, 'hash-object', '-w', 'link.txt')
+    git(top, 'add', 'shared/universe.json')
+    git(top, 'update-index', '--add', '--cacheinfo', `120000,${target},org/.universe.json`)
+    git(top, 'commit', '-q', '-m', 'link')
+    expect(readGovernanceSource(join(top, 'org'))).toMatchObject({ source: 'notion', rootId: ROOT_A, unread: false, diverges: false })
+  })
+
+  it('a link that leaves the repository, or leads nowhere, is said, not taken as missing', () => {
+    const dir = tmp()
+    put(dir, '.universe.json', universeJson())
+    for (const line of ['symlink 13\n/etc/hostname\n', 'dangling 34\nrefs/rsct/default:./.universe.json\n']) {
+      const answer = Buffer.concat([batch([commitItem(C1), commitItem(C2)]), Buffer.from(line, 'utf8'), batch([blobItem(universeJson())])])
+      const r = readGovernanceSource(dir, stub(ok(answer)).run)
+      expect(r).toMatchObject({ source: 'universe', unread: true, shown: true })
+      expect(r.notes[0]).toMatch(/^\.universe\.json could not be read as JSON from the default branch of the universe's remote, as last fetched \(\.universe\.json is not a file;/)
+    }
+  })
+
+  it('a committed file that is not JSON, like a Git LFS pointer, is said and does not decide', () => {
+    const { universe } = repo('version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n')
+    put(universe, '.universe.json', universeJson())
+    const r = readGovernanceSource(universe)
+    expect(r).toMatchObject({ source: 'universe', unread: true, diverges: false })
+    expect(r.notes).toEqual(['.universe.json could not be read as JSON from HEAD (the file is not valid JSON; a Git LFS pointer or an encrypted file looks like this), so RSCT cannot tell what it says there.'])
+  })
+
+  it('git variables inherited by the server do not point the reading at another repository', () => {
+    const other = repo(universeJson())
+    const { universe } = repo(universeJson(NOTION_A))
+    put(universe, '.universe.json', universeJson())
+    const saved = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE }
+    process.env.GIT_DIR = join(other.top, '.git')
+    process.env.GIT_WORK_TREE = other.top
+    try {
+      expect(readGovernanceSource(universe)).toMatchObject({ source: 'notion', diverges: true, unread: false })
+    } finally {
+      if (saved.dir === undefined) delete process.env.GIT_DIR
+      else process.env.GIT_DIR = saved.dir
+      if (saved.tree === undefined) delete process.env.GIT_WORK_TREE
+      else process.env.GIT_WORK_TREE = saved.tree
+    }
+  })
+
+  it('governanceGitEnv: no prompt, no lazy fetch, messages in C, and nothing that moves the repository', () => {
+    const env = governanceGitEnv({
+      PATH: '/bin',
+      GIT_DIR: '/x',
+      git_work_tree: '/y',
+      GIT_INDEX_FILE: 'i',
+      GIT_COMMON_DIR: 'c',
+      GIT_OBJECT_DIRECTORY: 'o',
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: 'a',
+      GIT_NAMESPACE: 'n',
+      GIT_CEILING_DIRECTORIES: '/z',
+      GIT_ASKPASS: 'gui',
+      LC_ALL: 'pt_BR.UTF-8',
+    })
+    expect(env).toEqual({ PATH: '/bin', GIT_CEILING_DIRECTORIES: '/z', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' })
+  })
+
+  it('reads sizes in bytes, and an answer cut short is said', () => {
+    const dir = tmp()
+    put(dir, '.universe.json', universeJson(NOTION_A))
+    const named = JSON.stringify({ name: 'Governança é ação', governance: NOTION_A })
+    const full = batch([commitItem(C1), commitItem(C2), blobItem(named), blobItem(named)])
+    expect(readGovernanceSource(dir, stub(ok(full)).run)).toMatchObject({ source: 'notion', rootId: ROOT_A, unread: false, diverges: false })
+    for (const cut of [full.subarray(0, full.length - 1), full.subarray(0, full.length - 5), Buffer.from(`${C1} commit 7\ntree 0\n${C2} commit 7\ntree 0`, 'utf8')]) {
+      expect(readGovernanceSource(dir, stub(ok(cut)).run).unread).toBe(true)
+    }
+  })
+
+  it('the message from git is its fatal line, cut to 200 characters, without control characters', () => {
+    const dir = tmp()
+    put(dir, '.universe.json', universeJson())
+    const bell = String.fromCharCode(7)
+    const r = readGovernanceSource(dir, stub(failed(128, `warning: first\nfatal: "a${bell}b" ${'x'.repeat(300)}`)).run)
+    const shown = r.notes[0] ?? ''
+    expect(shown).toContain("(fatal: 'a b' xxx")
+    expect(shown).not.toContain('warning')
+    expect(shown).toContain('x…), so RSCT read only its working tree.')
+    expect(shown.length).toBeLessThan(330)
   })
 
   it('a file missing from HEAD while the default branch has it is not a note: the default branch decides', () => {
@@ -260,20 +398,54 @@ describe('readGovernanceSource: which version decides', () => {
     expect(r).toMatchObject({ source: 'notion', unread: false, diverges: false, notes: [] })
   })
 
-  it('when ancestry or the remote refs cannot be read, the note does not guess', () => {
+  it('the version both share tells who changed it; when it cannot be read, the note does not guess', () => {
     const dir = tmp()
     put(dir, '.universe.json', universeJson())
     const answer = batch([commitItem(C1), commitItem(C2), blobItem(universeJson()), blobItem(universeJson(NOTION_A))])
+    const notes = (others: Record<string, GovernanceGitResult>): string => readGovernanceSource(dir, stub(ok(answer), others).run).notes.join(' ')
+    const base = ok(`${C1}\n`)
+    expect(notes({ 'merge-base': base, 'cat-file-base': ok(batch([blobItem(universeJson(NOTION_A))])) })).toContain('does not have the change made in the default branch of its remote')
+    expect(notes({ 'merge-base': base, 'cat-file-base': ok(batch([blobItem(universeJson())])), 'for-each-ref': ok('') })).toContain('HEAD has a change that was not sent')
+    expect(notes({ 'merge-base': base, 'cat-file-base': ok(batch([blobItem(universeJson())])), 'for-each-ref': ok('refs/remotes/origin/main\n') })).toContain('If the change in HEAD is already merged into the default branch of the remote, run rsct_universe_sync')
+    expect(notes({ 'merge-base': base, 'cat-file-base': ok(batch([blobItem(universeJson())])), 'for-each-ref': failed(129, 'usage') })).toContain('If the change in HEAD is already merged')
     for (const others of [
-      { 'merge-base': failed(128, 'fatal: bad object'), 'for-each-ref': failed(128, 'fatal: bad object') },
-      { 'merge-base': failed(1, ''), 'for-each-ref': failed(129, 'usage') },
+      { 'merge-base': failed(128, 'fatal: bad object') },
+      { 'merge-base': failed(1, '') },
+      { 'merge-base': ok('not an id\n') },
+      { 'merge-base': base, 'cat-file-base': failed(128, 'fatal: bad object') },
+      { 'merge-base': base, 'cat-file-base': ok('HEAD:./.universe.json missing\n') },
+      { 'merge-base': base, 'cat-file-base': ok(batch([blobItem(universeJson({ source: 'nowhere' }))])) },
+      { 'merge-base': base, 'cat-file-base': ok(batch([blobItem('{ broken')])) },
+      { 'merge-base': ok('\n'), 'cat-file-base': ok(batch([blobItem(universeJson(NOTION_A))])) },
     ]) {
-      const r = readGovernanceSource(dir, stub(ok(answer), others).run)
-      expect(r.source).toBe('universe')
-      expect(r.notes.join(' ')).toContain('If the change in HEAD is already merged into the default branch of the remote, run rsct_universe_sync')
-      expect(r.notes.join(' ')).not.toContain('behind the default branch')
-      expect(r.notes.join(' ')).not.toContain('was not sent')
+      const text = notes(others)
+      expect(text).toContain('HEAD and the default branch of the remote both changed it, or their common version could not be read')
+      expect(text).not.toContain('does not have the change')
+      expect(text).not.toContain('was not sent')
     }
+  })
+
+  it('a common version that cannot be parsed is not taken for an invalid setting', () => {
+    const dir = tmp()
+    put(dir, '.universe.json', universeJson())
+    const answer = batch([commitItem(C1), commitItem(C2), blobItem(universeJson()), blobItem(universeJson({ source: 'nowhere' }))])
+    const r = readGovernanceSource(dir, stub(ok(answer), { 'merge-base': ok(`${C1}\n`), 'cat-file-base': ok(batch([blobItem('{ broken')])) }).run)
+    expect(r.notes.join(' ')).toContain('HEAD and the default branch of the remote both changed it, or their common version could not be read')
+    expect(r.notes.join(' ')).not.toContain('does not have the change')
+  })
+
+  it('an unrelated local commit on an older base is not taken for a change to the source', () => {
+    const { universe, first } = repo(universeJson())
+    put(universe, '.universe.json', universeJson(NOTION_A))
+    const second = commit(universe, 'switch')
+    git(universe, 'update-ref', 'refs/rsct/default', second)
+    git(universe, 'reset', '-q', '--hard', first)
+    put(universe, 'notes.md', 'local\n')
+    commit(universe, 'unrelated')
+    const r = readGovernanceSource(universe)
+    expect(r.source).toBe('notion')
+    expect(r.notes.join(' ')).toContain('does not have the change made in the default branch of its remote')
+    expect(r.notes.join(' ')).not.toContain('was not sent')
   })
 
   it('a working tree edit on top of the default branch takes effect only once merged there', () => {
@@ -294,7 +466,7 @@ describe('readGovernanceSource: which version decides', () => {
     put(universe, '.universe.json', universeJson(NOTION_A))
     const r = readGovernanceSource(universe)
     expect(r.source).toBe('notion')
-    expect(r.notes.join(' ')).toContain('behind the default branch of its remote')
+    expect(r.notes.join(' ')).toContain('does not have the change made in the default branch of its remote')
     expect(r.notes.join(' ')).not.toContain('working tree has a change')
   })
 
@@ -358,7 +530,7 @@ describe('readGovernanceSource: which version decides', () => {
     git(universe, 'reset', '-q', '--hard', first)
     const r = readGovernanceSource(universe)
     expect(r).toMatchObject({ source: 'notion', rootId: ROOT_A, diverges: true })
-    expect(r.notes.join(' ')).toContain('behind the default branch of its remote')
+    expect(r.notes.join(' ')).toContain('does not have the change made in the default branch of its remote')
     expect(r.notes.join(' ')).not.toContain('working tree has a change')
   })
 
