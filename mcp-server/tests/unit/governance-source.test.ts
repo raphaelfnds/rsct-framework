@@ -363,6 +363,20 @@ describe('readGovernanceSource: which version decides', () => {
     expect(readGovernanceSource(universe)).toMatchObject({ source: 'notion', rootId: ROOT_A, unread: false, diverges: false })
   })
 
+  it('with HEAD committed, a default branch copy that is not a commit, or whose commit is gone, is said', () => {
+    const { universe, first } = repo(universeJson(NOTION_A))
+    put(universe, '.universe.json', universeJson())
+    commit(universe, 'back')
+    const note = "The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there."
+    git(universe, 'update-ref', 'refs/rsct/default', git(universe, 'hash-object', '-w', '.universe.json'))
+    expect(readGovernanceSource(universe)).toMatchObject({ source: 'universe', unread: true, shown: true, notes: [note] })
+    git(universe, 'update-ref', 'refs/rsct/default', first)
+    const object = join(universe, '.git', 'objects', first.slice(0, 2), first.slice(2))
+    chmodSync(object, 0o644)
+    rmSync(object)
+    expect(readGovernanceSource(universe)).toMatchObject({ source: 'universe', unread: true, shown: true, notes: [note] })
+  })
+
   it('with HEAD without a commit, a default branch copy that is not a commit is said', () => {
     const { universe } = repo(universeJson())
     git(universe, 'checkout', '-q', '--orphan', 'fresh')
@@ -591,7 +605,7 @@ describe('readGovernanceSource: which version decides', () => {
       SSH_ASKPASS_REQUIRE: 'never',
       GIT_NO_LAZY_FETCH: '1',
       LC_ALL: 'C',
-      GIT_CEILING_DIRECTORIES: `/p${delimiter}/w`,
+      GIT_CEILING_DIRECTORIES: '/p',
     })
     expect(governanceGitEnv({ PATH: '/bin', GIT_CEILING_DIRECTORIES: '' }, '/p').GIT_CEILING_DIRECTORIES).toBe('/p')
   })
@@ -642,7 +656,7 @@ describe('readGovernanceSource: which version decides', () => {
       const note = readGovernanceSource(dir, stub(failed(128, stderr)).run).notes[0] ?? ''
       return note.slice('git could not read the universe ('.length, note.length - '), so RSCT read only its working tree.'.length)
     }
-    const codes = [7, 0x85, 0x9b, 0xad, 0x61c, 0x180e, 0x200b, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202e, 0x2060, 0x2064, 0x2066, 0x2069, 0xfe0f, 0xfeff, 0xe0041, 0xe007f]
+    const codes = [7, 0x85, 0x9b, 0xad, 0x34f, 0x61c, 0x115f, 0x180b, 0x180e, 0x200b, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202e, 0x2060, 0x2062, 0x2064, 0x2066, 0x2069, 0x206a, 0x3164, 0xfe0f, 0xfe07, 0xfeff, 0xffa0, 0xfff9, 0x1d173, 0xe0041, 0xe007f, 0xe0100, 0xe01ef]
     const hidden = codes.map((c) => String.fromCodePoint(c)).join('')
     expect(message(`warning: first\nfatal: "a${hidden}b"\nfatal: second\nlast`)).toBe(`fatal: 'a${' '.repeat(codes.length)}b'`)
     expect(message('warning: only this\n\n')).toBe('warning: only this')

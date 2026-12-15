@@ -78,12 +78,12 @@ const SCRUBBED_ENV = new Set([
   'GIT_ASKPASS',
   'SSH_ASKPASS',
 ])
-const HIDDEN_IN_MESSAGE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufe00-\ufe0f\ufeff\u{e0000}-\u{e007f}]/gu
+const HIDDEN_IN_MESSAGE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu
 
 const UNIVERSE_SETTING: Setting = { source: 'universe', url: null, root: null, problem: null, saysNotion: false, fileLevel: false }
 
 export function governanceGitEnv(base: NodeJS.ProcessEnv, ceiling: string | null): NodeJS.ProcessEnv {
-  const userCeiling = base.GIT_CEILING_DIRECTORIES ?? Object.entries(base).find(([name]) => name.toUpperCase() === 'GIT_CEILING_DIRECTORIES')?.[1]
+  const userCeiling = base.GIT_CEILING_DIRECTORIES
   const pinned: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: '0',
     GCM_INTERACTIVE: 'never',
@@ -338,7 +338,7 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
       head = items[1]?.type === 'commit' ? items[1].oid : null
       const headProblem = head === null ? headWithoutCommit(git) : null
       if (headProblem !== null) unread.push(headProblem)
-      if (head === null && main === null && git(['rev-parse', '--verify', '-q', UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
+      if (main === null && git(['rev-parse', '--verify', '-q', UNIVERSE_DEFAULT_REF]).exitCode !== 1) {
         unread.push("The default branch of the universe's remote, as last fetched, points at something git cannot read as a commit, so RSCT cannot tell what it says there.")
       }
       for (const [where, rev, item] of [['default branch', main, items[2]], ['HEAD', head, items[3]]] as const) {
