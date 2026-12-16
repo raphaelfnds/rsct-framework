@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { readFileSync, statSync, readdirSync, accessSync, constants, existsSync } from 'fs';
+import { readFileSync, statSync, realpathSync, readdirSync, accessSync, constants, existsSync } from 'fs';
 import { homedir } from 'os';
 import { resolve, join, dirname, basename, posix, isAbsolute } from 'path';
 import { spawnSync } from 'child_process';
@@ -569,6 +569,707 @@ function readDatabaseSwitches(start, reader = defaultPackageReader) {
   if (!parsed.ok) return ON;
   return { database: parsed.json.database_guard !== false, test: parsed.json.database_test_guard !== false };
 }
+var KEY_READ_RULE = "Read(~/.rsct/keys/**)";
+var MAY_NAME = /rsct/i;
+var MAY_SPLIT = /rsct|keys/i;
+var MAY_REACH = /rsct|[*?[{$%`]/i;
+var KEYS_PATH = /\.rsct[. ]*[\\/]+(?:\.[\\/]+)*keys\b/i;
+var RSCT_HOME_KEYS = /\$(?:\{RSCT_HOME(?::?[-=?][^}]*)?\}|RSCT_HOME\b)[\\/]+(?:\.[\\/]+)*keys\b/i;
+var QUOTED_RSCT = /(["'`])(?:[^"'`\n]*[\\/])?\.rsct[\\/. ]*\1/i;
+var QUOTED_KEYS = /(["'`])[\\/]?keys(?:[\\/][^"'`\n]*)?\1/i;
+var HOME_PREFIX = /^(?:~|\$(?:HOME|USERPROFILE|HOMEPATH|HOMEDRIVE\$HOMEPATH|env:(?:USERPROFILE|HOME|HOMEPATH|HOMEDRIVE\$env:HOMEPATH))|\$\{(?:HOME|USERPROFILE|HOMEPATH)(?::?[-=?][^}]*)?\}|\$\{env:(?:USERPROFILE|HOME|HOMEPATH)\}|\$\{env:HOMEDRIVE\}\$\{env:HOMEPATH\}|\$\{HOMEDRIVE\}\$\{HOMEPATH\}|%(?:USERPROFILE|HOMEPATH|HOMEDRIVE%%HOMEPATH)%)(?=$|[\\/])/i;
+var RSCT_PREFIX = /^(?:\$RSCT_HOME|\$\{RSCT_HOME(?::?[-=?][^}]*)?\})(?=$|[\\/])/i;
+var DYNAMIC_PIECE = /[$%`]/;
+var DYNAMIC_SPAN = /\$\{[^}]*\}|\$\([^)]*\)?|\$\w+(?::\w+)?|\$[@*#?$!-]|%[^%]+%|`[^`]*`?/g;
+var ROOTED = /^(?:[\\/~$%]|[a-zA-Z]:[\\/])/;
+var GLOB_PIECE = /[*?[{]/;
+var DOT_GLOB = /(?:^|[\\/])\.[^\\/]*[*?[{]/;
+var NOT_RSCT = /^(?!\.rsct$).*$/s;
+var LEAVES_BASE = /^(?:[\\/~$%]|[a-zA-Z]:[\\/])/;
+var MAX_PATH_CHARS = 4096;
+var MAX_PIECES = 256;
+var MAX_BRACES = 64;
+var NULL_TARGETS = /* @__PURE__ */ new Set(["/dev/null", "nul", "nul:", "$null"]);
+var GREP_FAMILY = /* @__PURE__ */ new Set(["grep", "egrep", "fgrep", "ggrep", "gegrep", "gfgrep", "rgrep", "zgrep", "zegrep", "zfgrep", "ugrep", "ug"]);
+var GREP_SHORT = "efmABCdD";
+var GREP_LONG = /* @__PURE__ */ new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "--group-separator"]);
+var RG_SHORT = "efgtTmABCjrEMd";
+var SEARCH_LONG = /* @__PURE__ */ new Set([
+  ...GREP_LONG,
+  "--glob",
+  "--iglob",
+  "--type",
+  "--type-not",
+  "--threads",
+  "--replace",
+  "--encoding",
+  "--max-columns",
+  "--max-depth",
+  "--ignore-file",
+  "--pre",
+  "--pre-glob",
+  "--sort",
+  "--sortr",
+  "--path-separator",
+  "--type-add",
+  "--type-clear",
+  "--context-separator",
+  "--field-match-separator",
+  "--field-context-separator",
+  "--dfa-size-limit",
+  "--regex-size-limit",
+  "--max-filesize",
+  "--engine",
+  "--colors",
+  "--hostname-bin",
+  "--hyperlink-format",
+  "--ignore-dir",
+  "--ignore",
+  "--depth",
+  "--path-to-ignore",
+  "--pager",
+  "--file-search-regex",
+  "--match",
+  "--type-set"
+]);
+var RG_LONG = new Set([...SEARCH_LONG, "--color", "--maxdepth", "--generate"].filter((f) => f !== "--ignore"));
+var COUNTED_LONG = /* @__PURE__ */ new Set(["--after", "--before", "--context", "--proximate"]);
+var OTHER_LONG = new Set([...SEARCH_LONG].filter((f) => !COUNTED_LONG.has(f)));
+var OTHER_SEARCHERS = /* @__PURE__ */ new Set(["ag", "ack", "ack-grep", "pt", "sift"]);
+var DIFF_LONG = /* @__PURE__ */ new Set(["--exclude", "--exclude-from", "--ignore-matching-lines", "--show-function-line", "--label", "--starting-file", "--width", "--ifdef", "--to-file", "--from-file", "--unified", "--context", "--tabsize", "--horizon-lines", "--line-format", "--old-line-format", "--new-line-format", "--unchanged-line-format", "--old-group-format", "--new-group-format", "--changed-group-format", "--unchanged-group-format", "--palette"]);
+var FD_LONG = /* @__PURE__ */ new Set(["--and", "--extension", "--type", "--max-depth", "--min-depth", "--exact-depth", "--exclude", "--threads", "--color", "--size", "--changed-within", "--changed-before", "--change-newer-than", "--change-older-than", "--owner", "--base-directory", "--search-path", "--path-separator", "--ignore-file", "--max-results", "--format", "--batch-size"]);
+var TAR_LONG = /* @__PURE__ */ new Set(["--file", "--directory", "--files-from", "--exclude-from", "--exclude", "--newer", "--after-date", "--label", "--owner", "--group", "--mode", "--mtime", "--transform", "--use-compress-program", "--blocking-factor", "--index-file", "--listed-incremental", "--suffix", "--volno-file", "--tape-length", "--rsh-command", "--info-script", "--format"]);
+var COPY_LONG = /* @__PURE__ */ new Set(["--target-directory", "--suffix"]);
+var RSYNC_LONG = /* @__PURE__ */ new Set(["--exclude", "--include", "--filter", "--rsh", "--rsync-path", "--log-file", "--files-from", "--password-file", "--link-dest", "--compare-dest", "--copy-dest", "--partial-dir", "--temp-dir", "--chown", "--chmod", "--usermap", "--groupmap", "--port", "--timeout", "--contimeout", "--bwlimit", "--max-size", "--min-size", "--block-size", "--backup-dir", "--suffix", "--out-format", "--info", "--debug", "--exclude-from", "--include-from", "--remote-option", "--modify-window"]);
+var FIND_EXEC = /* @__PURE__ */ new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+var FIND_FILE_OUTPUT = /* @__PURE__ */ new Set(["-fprint", "-fprint0", "-fprintf", "-fls"]);
+var GCI_VALUES = ["path", "literalpath", "pspath", "lp", "filter", "include", "exclude", "depth", "attributes"];
+var COPY_ITEM_VALUES = ["path", "literalpath", "pspath", "lp", "destination", "filter", "include", "exclude", "credential", "tosession", "fromsession"];
+var COMPRESS_VALUES = ["path", "literalpath", "pspath", "lp", "destinationpath", "compressionlevel"];
+var PATH_PARAMS = ["path", "literalpath", "pspath"];
+var COMMON_VALUES = ["erroraction", "warningaction", "informationaction", "progressaction", "errorvariable", "warningvariable", "informationvariable", "outvariable", "outbuffer", "pipelinevariable", "ea", "infa", "proga", "ev", "wv", "iv", "ov", "ob", "pv"];
+var ITEM_GETTERS = /* @__PURE__ */ new Set(["get-item", "gi", "get-childitem", "gci"]);
+var PATH_GETTERS = /* @__PURE__ */ new Set(["resolve-path", "rvpa", "convert-path", "cvpa"]);
+var JOIN_VALUES = ["path", "childpath", "additionalchildpath"];
+function defaultKeyHomes(env = process.env) {
+  const homes = [homedir(), env.HOME, env.USERPROFILE].filter((h) => typeof h === "string" && h.length > 0);
+  return [.../* @__PURE__ */ new Set([...homes, ...homes.map(realHome)])];
+}
+function realHome(home) {
+  try {
+    return realpathSync(home);
+  } catch {
+    return home;
+  }
+}
+function keyFolders(homes, platform) {
+  const windows = platform === "win32";
+  const rsct = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const home of homes) {
+    const pieces = splitPath(`${home}/.rsct`, windows);
+    if (pieces === null) continue;
+    const id = pieces.join("/");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    rsct.push(pieces);
+  }
+  return { windows, homes: [...homes], rsct, keys: rsct.map((r) => [...r, "keys"]), near: /* @__PURE__ */ new Map(), pieces: /* @__PURE__ */ new Map(), far: /* @__PURE__ */ new Map(), stays: /* @__PURE__ */ new Map() };
+}
+function namesKeyFolder(text) {
+  if (!MAY_NAME.test(text)) return false;
+  const t = text.split(KEY_READ_RULE).join(" ");
+  return KEYS_PATH.test(t) || RSCT_HOME_KEYS.test(t) || QUOTED_RSCT.test(t) && QUOTED_KEYS.test(t);
+}
+function splitsKeyFolder(values) {
+  let rsct = false;
+  let keys = false;
+  for (const value of values) {
+    if (!MAY_SPLIT.test(value)) continue;
+    const w = value.replace(/\\/g, "/").replace(/\/+$/, "").replace(/[. ]+$/, "").toLowerCase();
+    if (w === ".rsct" || w.endsWith("/.rsct")) rsct = true;
+    if (w === "keys" || w.startsWith("keys/") || w === "./keys" || w.startsWith("./keys/")) keys = true;
+  }
+  return rsct && keys;
+}
+function reachesKeyFolder(value, base, folders) {
+  if (!MAY_REACH.test(value) && !nearKeys(base, folders)) return false;
+  const at = cachedPiece(folders);
+  return patternsOf(value, base, folders).some((p) => folders.keys.some((k) => within(p, k, at)));
+}
+function nearKeys(base, folders) {
+  if (base === void 0) return false;
+  let near = folders.near.get(base);
+  if (near === void 0) {
+    near = insideRsctFolder(base, void 0, folders);
+    folders.near.set(base, near);
+  }
+  return near;
+}
+function coversRsctFolder(value, base, folders) {
+  const at = cachedPiece(folders);
+  return patternsOf(value, base, folders).some((p) => folders.rsct.some((r) => upTo(p, r, at)) || folders.keys.some((k) => within(p, k, at)));
+}
+function insideRsctFolder(value, base, folders) {
+  const at = cachedPiece(folders);
+  return patternsOf(value, base, folders).some((p) => folders.rsct.some((r) => within(p, r, at)));
+}
+function entersRsctFolder(value, base, folders) {
+  return wordPaths(value, base, folders.homes).some((path) => {
+    const pieces = splitPath(path, folders.windows);
+    const at = cachedPiece(folders);
+    return pieces !== null && folders.rsct.some((r) => within(pieces, r, (c) => c !== "**" && DYNAMIC_PIECE.test(c) ? NOT_RSCT : at(c)));
+  });
+}
+function nextKeyBases(target, bases, folders) {
+  const paths = [...new Set(bases.flatMap((b) => wordPaths(target, b, folders.homes)))];
+  return paths.length > 0 ? paths : null;
+}
+function isOpaque(value) {
+  return /^[$%`]/.test(value) && HOME_PREFIX.exec(value) === null;
+}
+function isNullTarget(value) {
+  return NULL_TARGETS.has(value.toLowerCase());
+}
+function pipedItemRoots(name, args, fed = null) {
+  if (name === "join-path") return joinedPath(powerShellScan(args, JOIN_VALUES));
+  if (!ITEM_GETTERS.has(name) && !PATH_GETTERS.has(name) && name !== "ls" && name !== "dir") return null;
+  const roots = powerShellRoots(powerShellScan(args, GCI_VALUES));
+  if (roots.length > 0) return roots;
+  if (fed !== null) return [...fed];
+  return name === "get-item" || name === "gi" || PATH_GETTERS.has(name) ? null : ["."];
+}
+function traversalOf(name, args, dialect, piped) {
+  const powershell = dialect === "powershell";
+  const fed = (roots) => roots.length === 0 && piped !== void 0 ? [...piped] : roots;
+  if (GREP_FAMILY.has(name)) {
+    const s = scan(args, GREP_SHORT, GREP_LONG);
+    const always = name === "ugrep" || name === "ug" || name === "rgrep";
+    const recursive = always || s.short.has("r") || s.short.has("R") || s.long.includes("--recursive") || s.long.includes("--dereference-recursive") || s.valued.some(([f, v]) => (f === "-d" || f === "--directories") && v === "recurse");
+    if (!recursive) return null;
+    return { roots: searchRoots(s, explicitPattern(s)), lists: false };
+  }
+  if (name === "rg") {
+    const s = scan(args, RG_SHORT, RG_LONG);
+    const files = s.long.includes("--files");
+    return { roots: searchRoots(s, files || explicitPattern(s)), lists: files };
+  }
+  if (OTHER_SEARCHERS.has(name)) {
+    const values = name === "ag" ? "mGgp" : "mGg";
+    const readings = [args, countedArgs(args)].map((a) => scan(a, values, OTHER_LONG));
+    const files = readings.some((s) => s.valued.some(([f]) => f === "-g")) || (name === "ack" || name === "ack-grep") && readings[0].short.has("f");
+    return { roots: [...new Set(readings.flatMap((s) => searchRoots(s, files || s.valued.some(([f]) => f === "--match"))))], lists: files };
+  }
+  if (name === "git") return gitTraversal(args);
+  if (name === "diff" || name === "gdiff" || name === "colordiff") {
+    const s = scan(args, "UCxXIFLSWD", DIFF_LONG);
+    if (!s.short.has("r") && !s.long.includes("--recursive")) return null;
+    const files = s.valued.filter(([f]) => f === "--to-file" || f === "--from-file").map(([, v]) => v);
+    return { roots: [...s.operands, ...files], lists: false };
+  }
+  if (name === "find" && !powershell || name === "gfind") return findTraversal(args);
+  if (name === "fd" || name === "fdfind") return fdTraversal(args);
+  if (name === "tar" || name === "bsdtar" || name === "gtar") return tarTraversal(args);
+  if (name === "zip") {
+    const s = scan(zipSources(args), "bntPZsO", /* @__PURE__ */ new Set());
+    const recursive = s.short.has("r") || s.short.has("R") || s.long.includes("--recurse-paths") || s.long.includes("--recurse-patterns");
+    const patterns = s.short.has("R") || s.long.includes("--recurse-patterns");
+    return recursive ? { roots: patterns ? [...s.operands.slice(1), "."] : s.operands.slice(1), lists: false } : null;
+  }
+  if (name === "7z" || name === "7za" || name === "7zz" || name === "7zr") {
+    const ops = args.filter((a) => !a.startsWith("-"));
+    const recursive = args.some((a) => /^-r0?$/i.test(a));
+    return ops[0] === "a" || ops[0] === "u" ? { roots: recursive ? ops.slice(2).map(wildcardParent) : ops.slice(2), lists: false } : null;
+  }
+  if (name === "cp" && !powershell || name === "gcp") {
+    const s = scan(args, "tS", COPY_LONG);
+    const recursive = s.short.has("r") || s.short.has("R") || s.short.has("a") || s.long.includes("--recursive") || s.long.includes("--archive");
+    return recursive ? { roots: sources(s), lists: false } : null;
+  }
+  if (name === "mv" && !powershell || name === "gmv") return { roots: sources(scan(args, "tS", COPY_LONG)), lists: false };
+  if (name === "ln" || name === "gln") {
+    const s = scan(args, "tS", COPY_LONG);
+    return { roots: s.operands.length === 1 ? s.operands : sources(s), lists: false };
+  }
+  if (name === "rsync") {
+    const s = scan(args, "efBTM", RSYNC_LONG);
+    const recursive = s.short.has("r") || s.short.has("a") || s.long.includes("--recursive") || s.long.includes("--archive");
+    return recursive ? { roots: s.operands.slice(0, -1).filter(isLocal), lists: false } : null;
+  }
+  if (name === "scp") {
+    const s = scan(args, "cFiJlmoPSDX", /* @__PURE__ */ new Set());
+    return s.short.has("r") ? { roots: s.operands.slice(0, -1).filter(isLocal), lists: false } : null;
+  }
+  if (name === "ditto") return { roots: scan(args, "", /* @__PURE__ */ new Set(["--arch"])).operands.slice(0, -1), lists: false };
+  if (name === "get-childitem" || name === "gci" || powershell && (name === "ls" || name === "dir")) {
+    const p = powerShellScan(args, GCI_VALUES);
+    const recursive = recurses(p, true) || p.named.some(([n]) => isPrefix(n, "depth"));
+    if (!recursive) return null;
+    const roots = fed(powerShellRoots(p)).map(wildcardParent);
+    return { roots: roots.length > 0 ? roots : ["."], lists: true };
+  }
+  if (name === "copy-item" || name === "cpi" || name === "copy" || powershell && name === "cp") {
+    const p = powerShellScan(args, COPY_ITEM_VALUES);
+    return recurses(p, false) ? { roots: fed(powerShellRoots(p)), lists: false } : null;
+  }
+  if (name === "move-item" || name === "mi" || name === "move" || powershell && name === "mv") {
+    return { roots: fed(powerShellRoots(powerShellScan(args, COPY_ITEM_VALUES))), lists: false };
+  }
+  if (name === "compress-archive") return { roots: fed(powerShellRoots(powerShellScan(args, COMPRESS_VALUES))), lists: false };
+  if (name === "robocopy" || name === "xcopy") {
+    const positional = args.filter((a) => slashPieces(a) === null);
+    const recursive = args.some((a) => slashPieces(a)?.some((x) => x === "s" || x === "e" || x === "mir") === true);
+    return recursive && positional.length > 0 ? { roots: [wildcardParent(positional[0])], lists: false } : null;
+  }
+  if (name === "findstr") {
+    const options = args.filter(isSlashOption);
+    if (!options.some((o) => /^\/\/?[a-z]*s[a-z]*$/i.test(o))) return null;
+    const positional = args.filter((a) => !isSlashOption(a));
+    const specs = options.some((o) => /^\/\/?[cg]:/i.test(o)) ? positional : positional.slice(1);
+    const folders = options.filter((o) => /^\/\/?d:/i.test(o)).flatMap((o) => o.slice(o.indexOf(":") + 1).split(";"));
+    return { roots: folders.length > 0 ? folders : specs.map(specRoot), lists: false };
+  }
+  if (name === "dir" && !powershell) {
+    if (!args.some((a) => slashPieces(a)?.includes("s") === true)) return null;
+    const positional = args.filter((a) => slashPieces(a) === null);
+    return { roots: positional.length > 0 ? positional.map(wildcardParent) : ["."], lists: true };
+  }
+  return null;
+}
+function scan(args, shortValues, longValues) {
+  const operands = [];
+  const short = /* @__PURE__ */ new Set();
+  const long = [];
+  const valued = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--") {
+      operands.push(...args.slice(k + 1));
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq === -1 ? a : a.slice(0, eq);
+      long.push(name);
+      if (eq !== -1) valued.push([name, a.slice(eq + 1)]);
+      else if (longValues.has(name) && k + 1 < args.length) valued.push([name, args[++k]]);
+      continue;
+    }
+    if (a.length > 1 && a.startsWith("-")) {
+      const letters = a.slice(1);
+      for (let j = 0; j < letters.length; j++) {
+        const l = letters[j];
+        short.add(l);
+        if (shortValues.includes(l)) {
+          const attached = letters.slice(j + 1);
+          if (attached.length > 0) valued.push([`-${l}`, attached]);
+          else if (k + 1 < args.length) valued.push([`-${l}`, args[++k]]);
+          break;
+        }
+      }
+      continue;
+    }
+    operands.push(a);
+  }
+  return { operands, short, long, valued };
+}
+function countedArgs(args) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if ((/^-[A-Za-z]*[ABCp]$/.test(a) || COUNTED_LONG.has(a)) && /^\d+$/.test(args[k + 1] ?? "")) out.push(`${a}=${args[++k]}`);
+    else out.push(a);
+  }
+  return out;
+}
+function zipSources(args) {
+  let list = false;
+  return args.filter((a) => {
+    if (a.startsWith("-")) list = /^(?:-[xi]|--exclude|--include)$/.test(a);
+    return !list;
+  });
+}
+function explicitPattern(s) {
+  return s.valued.some(([f]) => f === "-e" || f === "-f" || f === "--regexp" || f === "--file");
+}
+function searchRoots(s, explicit) {
+  const roots = explicit ? s.operands : s.operands.slice(1);
+  return roots.length > 0 ? roots : ["."];
+}
+function sources(s) {
+  return s.valued.some(([f]) => f === "-t" || f === "--target-directory") ? s.operands : s.operands.slice(0, -1);
+}
+function isLocal(p) {
+  return /^[a-zA-Z]:[\\/]/.test(p) || !/^[^\\/]*:/.test(p);
+}
+function gitTraversal(args) {
+  let k = 0;
+  let dir;
+  while (k < args.length && args[k].startsWith("-")) {
+    const a = args[k];
+    if (a === "-C" && k + 1 < args.length) {
+      const v = args[k + 1];
+      dir = dir === void 0 || ROOTED.test(v) ? v : joinPath(dir, v);
+    }
+    if (/^-[Cc]$/.test(a) || a === "--git-dir" || a === "--work-tree" || a === "--namespace") k++;
+    k++;
+  }
+  const t = gitVerb(args[k], args.slice(k + 1));
+  return t === null || dir === void 0 ? t : { ...t, roots: t.roots.map((r) => ROOTED.test(r) ? r : joinPath(dir, r)) };
+}
+function gitVerb(verb, rest) {
+  const noIndex = rest.includes("--no-index");
+  const others = rest.filter((a) => a !== "--no-index");
+  if (verb === "grep" && noIndex) {
+    const s = scan(others, GREP_SHORT, GREP_LONG);
+    return { roots: searchRoots(s, explicitPattern(s)), lists: false };
+  }
+  if (verb !== "diff") return null;
+  const operands = scan(others, "UlSO", DIFF_LONG).operands;
+  return noIndex || operands.length === 2 ? { roots: operands, lists: false } : null;
+}
+function findTraversal(args) {
+  let k = 0;
+  const roots = [];
+  while (k < args.length && /^-(?:[HLPEXdsx]+|O\d*|D|f)$/.test(args[k])) {
+    if (args[k] === "-f" && k + 1 < args.length) roots.push(args[k + 1]);
+    if (args[k] === "-D" || args[k] === "-f") k++;
+    k++;
+  }
+  if (args[k] === "--") k++;
+  while (k < args.length && !/^[-(!)]/.test(args[k]) && args[k] !== "\\(") roots.push(args[k++]);
+  return { roots: roots.length > 0 ? roots : ["."], lists: !args.some((a) => FIND_EXEC.has(a) || FIND_FILE_OUTPUT.has(a)) };
+}
+function fdTraversal(args) {
+  const execAt = args.findIndex((a) => /^(?:-x|-X|--exec|--exec-batch)$/.test(a) || /^--exec(?:-batch)?=/.test(a));
+  const end = execAt === -1 ? -1 : args.indexOf(";", execAt + 1);
+  const s = scan(execAt === -1 ? args : [...args.slice(0, execAt), ...end === -1 ? [] : args.slice(end + 1)], "etdEjcSo", FD_LONG);
+  const extra = s.valued.filter(([f]) => f === "--search-path" || f === "--base-directory").map(([, v]) => v);
+  const roots = [...s.operands.slice(1), ...extra];
+  return { roots: roots.length > 0 ? roots : ["."], lists: execAt === -1 };
+}
+function nextDir(dir, value) {
+  return ROOTED.test(value) || dir === "." ? value : joinPath(dir, value);
+}
+function tarTraversal(args) {
+  let creates = false;
+  let dir = ".";
+  const roots = [];
+  let k = 0;
+  if (args.length > 0 && !args[0].startsWith("-")) {
+    k = 1;
+    for (const l of args[0]) {
+      if ("cru".includes(l)) creates = true;
+      if (l === "C") {
+        const v = args[k++];
+        if (v !== void 0) dir = nextDir(dir, v);
+      } else if ("fbTXN".includes(l)) k++;
+    }
+  }
+  for (; k < args.length; k++) {
+    const a = args[k];
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq === -1 ? a : a.slice(0, eq);
+      if (name === "--create" || name === "--append" || name === "--update") creates = true;
+      const value = eq !== -1 ? a.slice(eq + 1) : TAR_LONG.has(name) ? args[++k] : void 0;
+      if (name === "--directory" && value !== void 0) dir = nextDir(dir, value);
+      continue;
+    }
+    if (a.length > 1 && a.startsWith("-")) {
+      const letters = a.slice(1);
+      for (let j = 0; j < letters.length; j++) {
+        const l = letters[j];
+        if ("cru".includes(l)) creates = true;
+        if ("CfbTXN".includes(l)) {
+          const attached = letters.slice(j + 1);
+          const value = attached.length > 0 ? attached : args[++k];
+          if (l === "C" && value !== void 0) dir = nextDir(dir, value);
+          break;
+        }
+      }
+      continue;
+    }
+    for (const form of braceForms(a) ?? [a]) roots.push(ROOTED.test(form) ? form : joinPath(dir, form));
+  }
+  return creates ? { roots, lists: false } : null;
+}
+function powerShellScan(args, own) {
+  const values = [...own, ...COMMON_VALUES];
+  const named = [];
+  const switches = [];
+  const positional = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    const m = /^-([A-Za-z][\w-]*)(?::(.*))?$/.exec(a);
+    if (m === null) {
+      positional.push(a);
+      continue;
+    }
+    const name = m[1].toLowerCase();
+    if (m[2] !== void 0) named.push([name, m[2]]);
+    else if (values.some((v) => isPrefix(name, v)) && k + 1 < args.length) named.push([name, args[++k]]);
+    else switches.push(name);
+  }
+  return { named, switches, positional };
+}
+function joinedPath(p) {
+  const named = (full) => p.named.find(([n]) => isPrefix(n, full))?.[1];
+  const parts = [named("path") ?? p.positional[0], named("childpath") ?? p.positional[named("path") === void 0 ? 1 : 0], named("additionalchildpath")];
+  const given = parts.filter((x) => x !== void 0 && x.length > 0);
+  return given.length > 0 ? [given.join("/")] : null;
+}
+function powerShellRoots(p) {
+  const values = p.named.filter(([n]) => n === "lp" || PATH_PARAMS.some((v) => isPrefix(n, v))).map(([, v]) => v);
+  if (values.length === 0 && p.positional.length > 0) values.push(p.positional[0]);
+  return values.flatMap((v) => v.split(",")).map((v) => v.trim().replace(/^(["'])([\s\S]*)\1$/, "$2")).filter((v) => v.length > 0);
+}
+function isPrefix(name, full) {
+  return name.length > 0 && full.startsWith(name);
+}
+function slashPieces(a) {
+  if (/^\/\/?[a-z](?:\/[a-z])+$/i.test(a)) return a.split("/").filter((x) => x.length > 0).map((x) => x.toLowerCase());
+  return isSlashOption(a) ? [a.replace(/^\/\/?/, "").replace(/:[\s\S]*$/, "").toLowerCase()] : null;
+}
+function isSlashOption(a) {
+  return /^\/\/?[A-Za-z?]+(?::.*)?$/.test(a);
+}
+function recurses(p, alias) {
+  const named = (n) => isPrefix(n, "recurse") || alias && n === "s";
+  return p.switches.some(named) || p.named.some(([n, v]) => named(n) && v.trim().toLowerCase() !== "$false");
+}
+function specRoot(spec) {
+  const s = spec.replace(/\\/g, "/");
+  const at = s.lastIndexOf("/");
+  const last = s.slice(at + 1);
+  if (!/[*?]/.test(last)) return s;
+  return at === -1 ? "." : at === 0 ? "/" : s.slice(0, at);
+}
+function wildcardParent(path) {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (!/[*?[]/.test(path.slice(at + 1))) return path;
+  const drive = /^[a-zA-Z]:/.test(path);
+  if (at === -1) return drive ? path.slice(0, 2) : ".";
+  return at === 0 || at === 2 && drive ? path.slice(0, at + 1) : path.slice(0, at);
+}
+function patternsOf(value, base, folders) {
+  if (base !== void 0 && farFromRsct(base, folders) && staysUnder(value, folders)) return [];
+  const out = [];
+  for (const path of wordPaths(value, base, folders.homes)) {
+    const pieces = splitPath(path, folders.windows);
+    if (pieces !== null) out.push(pieces);
+  }
+  return out;
+}
+function farFromRsct(base, folders) {
+  let far = folders.far.get(base);
+  if (far === void 0) {
+    const pieces = folders.windows && /^[\\/]mnt[\\/]*$/.test(base) ? null : splitPath(base, folders.windows);
+    const at = cachedPiece(folders);
+    far = pieces !== null && !folders.rsct.some((r) => upTo(pieces, r, at) || within(pieces, r, at));
+    folders.far.set(base, far);
+  }
+  return far;
+}
+function staysUnder(value, folders) {
+  let stays = folders.stays.get(value);
+  if (stays === void 0) {
+    stays = pathForms(value).every((form) => !LEAVES_BASE.test(form) && !form.split(/[\\/]/).includes(".."));
+    folders.stays.set(value, stays);
+  }
+  return stays;
+}
+function cachedPiece(folders) {
+  return (c) => {
+    let piece2 = folders.pieces.get(c);
+    if (piece2 === void 0) {
+      piece2 = pieceOf(c);
+      folders.pieces.set(c, piece2);
+    }
+    return piece2;
+  };
+}
+function wordPaths(value, base, homes) {
+  if (value.length === 0 || value.length > MAX_PATH_CHARS || /[\r\n]/.test(value)) return [];
+  return pathForms(value).flatMap((v) => plainPaths(v, base, homes));
+}
+function pathForms(value) {
+  const forms = braceForms(value) ?? [value];
+  const dotted = forms.flatMap((v) => dotForms(v) ?? [v]);
+  return dotted.length > MAX_BRACES ? forms : dotted;
+}
+function dotForms(value) {
+  if (!DOT_GLOB.test(value)) return null;
+  let forms = [""];
+  for (const part of value.split(/([\\/])/)) {
+    const piece2 = part.startsWith(".") && GLOB_PIECE.test(part) ? pieceOf(part) : part;
+    const alts = piece2 instanceof RegExp ? [part, ...["..", "."].filter((d) => piece2.test(d))] : [part];
+    forms = forms.flatMap((f) => alts.map((a) => f + a));
+    if (forms.length > MAX_BRACES) return null;
+  }
+  return forms;
+}
+function plainPaths(value, base, homes) {
+  const home = HOME_PREFIX.exec(value);
+  if (home !== null) return homes.map((h) => `${h}/${value.slice(home[0].length)}`);
+  const rsct = RSCT_PREFIX.exec(value);
+  if (rsct !== null) return homes.map((h) => `${h}/.rsct/${value.slice(rsct[0].length)}`);
+  if (/^[$%`]/.test(value)) return [];
+  const drive = base === void 0 ? null : /^[a-zA-Z]:/.exec(base);
+  if (drive !== null && /^[\\/](?![\\/])/.test(value) && !/^[\\/](?:mnt[\\/])?[a-zA-Z](?=$|[\\/])/.test(value)) return [`${drive[0]}${value}`];
+  if (/^(?:[\\/]|[a-zA-Z]:[\\/])/.test(value)) return [value];
+  return base === void 0 ? [] : [joinPath(base, value)];
+}
+function braceForms(value) {
+  let forms = [value];
+  for (let grew = false; ; grew = true) {
+    const next = [];
+    for (const form of forms) {
+      next.push(...leadingBraces(form) ?? [form]);
+      if (next.length > MAX_BRACES) return null;
+    }
+    if (next.length === forms.length) return grew ? forms : null;
+    forms = next;
+  }
+}
+function leadingBraces(value) {
+  if (!value.startsWith("{")) return null;
+  let depth = 0;
+  const cuts = [];
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (c === "{") depth++;
+    else if (c === "," && depth === 1) cuts.push(i);
+    else if (c === "}" && --depth === 0) {
+      if (cuts.length === 0 || cuts.length >= MAX_BRACES) return null;
+      const rest = value.slice(i + 1);
+      return [1, ...cuts.map((k) => k + 1)].map((from, n) => value.slice(from, n < cuts.length ? cuts[n] : i) + rest);
+    }
+  }
+  return null;
+}
+function joinPath(base, rest) {
+  return /[\\/]$/.test(base) ? `${base}${rest}` : `${base}/${rest}`;
+}
+function splitPath(path, windows) {
+  if (path.length > MAX_PATH_CHARS) return null;
+  let p = path.replace(/\\/g, "/");
+  if (windows) p = p.replace(/^\/mnt\/([a-zA-Z])(?=\/|$)/, "$1:").replace(/^\/([a-zA-Z])(?=\/|$)/, "$1:");
+  let root;
+  let rest;
+  const drive = /^([a-zA-Z]):(?=\/|$)/.exec(p);
+  if (drive !== null) {
+    root = `${drive[1].toLowerCase()}:`;
+    rest = p.slice(2);
+  } else if (windows && p.startsWith("//")) {
+    root = "//";
+    rest = p.slice(2);
+  } else if (p.startsWith("/")) {
+    root = windows ? "?:" : "";
+    rest = p.slice(1);
+  } else return null;
+  const out = [root];
+  for (const c of rest.split("/")) {
+    if (c === "" || c === ".") continue;
+    if (c === "..") {
+      if (out.length > 1) out.pop();
+      continue;
+    }
+    const t = c.replace(/[. ]+$/, "");
+    out.push((t.length > 0 ? t : c).toLowerCase());
+    if (out.length > MAX_PIECES) return null;
+  }
+  return out;
+}
+function pieceOf(c) {
+  if (c === "**") return "**";
+  const s = (DYNAMIC_PIECE.test(c) ? fixedPart(c) : c).replace(/\{\}/g, "*");
+  if (!GLOB_PIECE.test(s)) return s;
+  try {
+    return new RegExp(`^${globSource(s)}$`, "is");
+  } catch {
+    return /^.*$/s;
+  }
+}
+function fixedPart(c) {
+  const s = c.replace(DYNAMIC_SPAN, "*");
+  return /[$`]/.test(s) ? "*" : s;
+}
+function globSource(s) {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "*") out += ".*";
+    else if (ch === "?") out += ".";
+    else if (ch === "[") {
+      const end = s.indexOf("]", i + 2);
+      if (end === -1) {
+        out += "\\[";
+        continue;
+      }
+      let body = s.slice(i + 1, end);
+      if (body.startsWith("!")) body = `^${body.slice(1)}`;
+      out += `[${body.replace(/\\/g, "\\\\")}]`;
+      i = end;
+    } else if (ch === "{") {
+      const end = closingBrace(s, i);
+      if (end === -1) {
+        out += "\\{";
+        continue;
+      }
+      out += `(?:${splitTop(s.slice(i + 1, end)).map(globSource).join("|")})`;
+      i = end;
+    } else out += ch.replace(/[.+^$()|\\\]}]/g, "\\$&");
+  }
+  return out;
+}
+function closingBrace(s, at) {
+  let depth = 0;
+  for (let i = at; i < s.length; i++) {
+    if (s[i] === "{") depth++;
+    else if (s[i] === "}" && --depth === 0) return i;
+  }
+  return -1;
+}
+function splitTop(s) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "{") depth++;
+    else if (s[i] === "}") depth--;
+    else if (s[i] === "," && depth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+function pieceMatches(p, name) {
+  if (p === "**") return true;
+  return typeof p === "string" ? p === name : p.test(name);
+}
+function within(p, t, at, pi = 0, ti = 0) {
+  if (ti === t.length) return true;
+  if (pi === p.length) return false;
+  const piece2 = at(p[pi]);
+  if (piece2 === "**") return within(p, t, at, pi + 1, ti) || within(p, t, at, pi, ti + 1);
+  return pieceMatches(piece2, t[ti]) && within(p, t, at, pi + 1, ti + 1);
+}
+function upTo(p, t, pieceAt) {
+  const failed = /* @__PURE__ */ new Set();
+  const go = (pi, ti) => {
+    if (pi === p.length) return true;
+    const at = pi * (t.length + 1) + ti;
+    if (failed.has(at)) return false;
+    const piece2 = pieceAt(p[pi]);
+    const ok = piece2 === "**" ? go(pi + 1, ti) || ti < t.length && go(pi, ti + 1) : ti < t.length && pieceMatches(piece2, t[ti]) && go(pi + 1, ti + 1);
+    if (!ok) failed.add(at);
+    return ok;
+  };
+  return go(0, 0);
+}
 
 // src/lib/cmd-strict.ts
 var VALUE = "$RSCT_CMD_VALUE";
@@ -766,6 +1467,7 @@ function folderLine(name, args, rooted) {
   if (targets.length > 1) return [FOLDER_UNKNOWN];
   const t = targets[0].v;
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN];
+  if (!withD && /^[a-z]:[\\/]/i.test(t)) return [`${FOLDER_UNKNOWN} ${q(t)}`];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN];
   const host = hostFolder(t);
   return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, FOLDER_UNKNOWN, t, rooted)];
@@ -796,6 +1498,8 @@ function plainLines(words, redir, folderKnown, rooted) {
   if (words.length === 0) return [];
   const head = words[0];
   if (FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1), rooted);
+  const glued = folderKnown && words.length === 1 ? /^(?:cd|chdir)(\.\.|\\)$/i.exec(head.raw) : null;
+  if (glued !== null) return [`${FOLDER_UNKNOWN} ${q(glued[1])}`];
   if (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v)) return [FOLDER_UNKNOWN];
   const rest = words.slice(1).map((w) => q(w.v));
   return [[q(head.v), ...rest].join(" ") + redir, ...head.q ? [] : slashCut(head.v, rest, redir)];
@@ -1325,6 +2029,7 @@ function folderLine2(name, args, rooted) {
   if (targets.length > 1 || targets[0].dyn) return [FOLDER_UNKNOWN2];
   const t = targets[0].v;
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN2];
+  if (!withD && /^[a-z]:[\\/]/i.test(t)) return [`${FOLDER_UNKNOWN2} ${q2(t)}`];
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN2];
   const host = hostFolder(t);
   return host === null ? [FOLDER_UNKNOWN2] : [rootedLine(`cd -- ${q2(host)}`, FOLDER_UNKNOWN2, t, rooted)];
@@ -1344,6 +2049,8 @@ function plainLines2(words, redir, folderKnown, real, rooted) {
   if (words.length === 0) return [];
   const head = words[0];
   if (!head.dyn && FOLDER_NAMES2.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN2] : folderLine2(head.v.toLowerCase(), words.slice(1), rooted);
+  const glued = folderKnown && words.length === 1 ? /^(?:cd|chdir)(\.\.|\\)$/i.exec(head.raw) : null;
+  if (glued !== null) return [`${FOLDER_UNKNOWN2} ${q2(glued[1])}`];
   if (!head.dyn && (FOLDER_GLUED2.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN2];
   const rest = words.slice(1).map(quote);
   const lines = [[program(head, real), ...rest].join(" ") + redir];
@@ -2554,6 +3261,7 @@ function addedSubstitutionsIn(text, dialect) {
   }
   return found;
 }
+var DYNAMIC_KEY = "$(_)";
 function lex(text, dialect, chain = false, mainArithmetic = false) {
   const tokens = [];
   const nested = [];
@@ -2563,6 +3271,7 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
     nested.push({ ...n, at: tokens.length });
   };
   let word = "";
+  let keyWord = "";
   let inWord = false;
   let expansion = true;
   let quoted = false;
@@ -2572,6 +3281,7 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
   let bare = "";
   let spliced = false;
   let redirectIn = false;
+  let redirectSide = false;
   let i = 0;
   let parenDepth = 0;
   let pendingPipes = [];
@@ -2581,18 +3291,22 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
       const token = { kind: "word", value: word, expansion: pattern !== null || expansion && word.length > 0 };
       if (pattern === "glob") token.glob = true;
       if (spliced) token.spliced = true;
+      if (keyWord !== word) token.keyValue = keyWord;
       if (spliced && dialect === "powershell" && MEMBER_EXPANSION.test(word)) token.member = true;
       if (quoted) token.quoted = true;
       if (string) token.string = true;
       if (afterComma) token.listed = true;
       if (redirectTarget) token.redirect = true;
       if (redirectIn) token.stdin = true;
+      if (redirectSide) token.side = true;
       tokens.push(token);
       redirectTarget = false;
       redirectIn = false;
+      redirectSide = false;
       afterComma = false;
     }
     word = "";
+    keyWord = "";
     bare = "";
     spliced = false;
     inWord = false;
@@ -2639,8 +3353,9 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
     sep();
     if (subshell) markScope("closes");
   };
-  const literal = (s) => {
+  const literal = (s, key = s) => {
     word += s;
+    keyWord += key;
     inWord = true;
     if (s.length > 0) expansion = false;
   };
@@ -2648,8 +3363,9 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
     literal(c);
     bare += c;
   };
-  const splice = (s) => {
+  const splice = (s, key = s) => {
     word += s;
+    keyWord += key;
     inWord = true;
     spliced = true;
   };
@@ -2734,6 +3450,7 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
       if (dialect === "powershell" && !inWord) string = true;
       let j = i + 1;
       let value = "";
+      let keyValue = "";
       const escape = dialect === "powershell" ? "`" : "\\";
       const startJ = j;
       let substitutions = 0;
@@ -2749,17 +3466,20 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
           }
           if (dialect === "bash" && !BASH_QUOTED_ESCAPES.has(e)) {
             value += d;
+            keyValue += d;
             literalChars = true;
             j++;
             continue;
           }
           value += e;
+          keyValue += e;
           literalChars = true;
           j += 2;
           continue;
         }
         if (dialect === "powershell" && d === '"' && text[j + 1] === '"') {
           value += '"';
+          keyValue += '"';
           literalChars = true;
           j += 2;
           continue;
@@ -2770,6 +3490,7 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
           pushNested({ text: inner, dialect });
           for (const s of arithmeticReading(text, j, end, dialect)) pushNested({ text: s, dialect });
           value += inner;
+          keyValue += DYNAMIC_KEY;
           substitutions++;
           j = end;
           continue;
@@ -2778,12 +3499,14 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
           const { inner, end } = readBacktick(text, j + 1);
           pushNested({ text: inner, dialect });
           value += inner;
+          keyValue += DYNAMIC_KEY;
           substitutions++;
           j = end;
           continue;
         }
         if (d === "$" && /^\$[\w{(@*#?!$-]/.test(text.slice(j, j + 2))) expands = true;
         value += d;
+        keyValue += d;
         literalChars = true;
         j++;
       }
@@ -2791,10 +3514,11 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
       const variable = /^\$(\{[^}]*\}|[A-Za-z_]\w*(?::\w+)?|[@*#?$!0-9-])$/.test(rawInner);
       if (!inWord && (variable || substitutions === 1 && !literalChars)) {
         word = variable ? rawInner : value;
+        keyWord = variable ? rawInner : keyValue;
         inWord = true;
         if (!/^\$(@|\{[^}]*\[@\]\})$/.test(rawInner)) quoted = true;
       } else {
-        literal(value);
+        literal(value, keyValue);
         if (substitutions > 0 || expands) spliced = true;
       }
       i = j + 1;
@@ -2821,7 +3545,7 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
       }
       const { inner, end } = readBacktick(text, i + 1);
       pushNested({ text: inner, dialect });
-      splice(inner);
+      splice(inner, DYNAMIC_KEY);
       i = end;
       continue;
     }
@@ -2837,7 +3561,7 @@ function lex(text, dialect, chain = false, mainArithmetic = false) {
         const { inner, end } = readBalanced(text, i + 2, "(", ")");
         pushNested({ text: inner, dialect });
         for (const s of arithmeticReading(text, i, end, dialect)) pushNested({ text: s, dialect });
-        splice(inner);
+        splice(inner, DYNAMIC_KEY);
         i = end;
         continue;
       }
@@ -2908,8 +3632,11 @@ ${next}@`;
     }
     if (c === "<" || c === ">") {
       const input = c === "<" && text[i + 1] !== ">";
+      let fd;
       if (inWord && (/^\d+$/.test(word) || dialect === "powershell" && word === "*")) {
+        fd = word;
         word = "";
+        keyWord = "";
         bare = "";
         spliced = false;
         inWord = false;
@@ -2926,6 +3653,7 @@ ${next}@`;
         if (text[i] === "&") i++;
         redirectTarget = true;
         if (input) redirectIn = true;
+        else if (fd !== void 0 && fd !== "1" && fd !== "*") redirectSide = true;
       }
       continue;
     }
@@ -3001,6 +3729,11 @@ ${next}@`;
     }
     if (c === ";" || c === "&" || c === "{" || c === "}") {
       sep();
+      if (dialect === "powershell" && (c === "{" || c === "}")) {
+        const side = c === "{" ? "blocks" : "unblocks";
+        const mark = tokens[tokens.length - 1];
+        if (mark?.kind === "sep") mark[side] = (mark[side] ?? 0) + 1;
+      }
       const last = tokens[tokens.length - 1];
       if (dialect === "powershell" && c === "&" && next !== "&" && !(chain && text[i - 1] === "&") && last?.kind === "sep") last.call = true;
       i++;
@@ -3014,6 +3747,7 @@ ${next}@`;
     if (dialect === "powershell" && c === "@" && !inWord && /[A-Za-z_]/.test(next ?? "")) {
       const m = /^@\w+/.exec(text.slice(i));
       word += m[0];
+      keyWord += m[0];
       inWord = true;
       i += m[0].length;
       continue;
@@ -3037,6 +3771,7 @@ function splitCommands(tokens, firstPiped = false) {
       let current = commands[commands.length - 1];
       if (current.tokens.length > 0) {
         current.closes += t.closes ?? 0;
+        if (t.unblocks !== void 0) current.unblocks = (current.unblocks ?? 0) + t.unblocks;
         current = { tokens: [], piped: t.pipe === true, opens: 0, closes: 0, from: k + 1, ...t.call === true ? { called: true } : {} };
         commands.push(current);
       } else {
@@ -3045,6 +3780,7 @@ function splitCommands(tokens, firstPiped = false) {
         if (previous !== void 0) previous.closes += t.closes ?? 0;
       }
       current.opens += t.opens ?? 0;
+      if (t.blocks !== void 0) current.blocks = (current.blocks ?? 0) + t.blocks;
       continue;
     }
     commands[commands.length - 1].tokens.push(t);
@@ -3091,42 +3827,72 @@ function feedGroups(commands) {
   }
   return any;
 }
-function programPositions(values, program2, dialect, launchers = false, walked) {
+var UNSURE_VALUE_OPTIONS = /* @__PURE__ */ new Map([["xargs", /* @__PURE__ */ new Set(["--max-lines", "--eof"])]]);
+var MAYBE_VALUE_OPTIONS = /* @__PURE__ */ new Map([["xargs", /* @__PURE__ */ new Set(["-J", "-R", "-S"])], ["stdbuf", /* @__PURE__ */ new Set(["--input", "--output", "--error"])], ["sudo", /* @__PURE__ */ new Set(["-R", "--chroot"])]]);
+function mayTakeNext(x, name, valueOptions) {
+  const sure = [...valueOptions ?? []];
+  const takes = [...sure, ...MAYBE_VALUE_OPTIONS.get(name) ?? []];
+  if (takes.includes(x)) return true;
+  if (/^--[A-Za-z][\w-]*$/.test(x)) return takes.some((o) => o.startsWith(x));
+  if (!/^-[A-Za-z0-9]{2,}$/.test(x)) return false;
+  return [sure, takes].some((set) => [...x.slice(1)].findIndex((c) => set.includes(`-${c}`)) === x.length - 2);
+}
+var MAX_RUNNER_READINGS = 64;
+function denyReadings() {
+  return deny2(`a command whose wrapper options can be read in more than ${MAX_RUNNER_READINGS} ways is refused: the guard cannot judge it in time. Write each option apart with its value (-t -I {} instead of -tI {})`);
+}
+function programEnds(values, program2) {
+  return programPositions(values, program2, "bash", false, void 0, true).at.flatMap((on, p) => on && !isRunnerName(programName(values[p]), "bash") ? [p] : []);
+}
+function programPositions(values, program2, dialect, launchers = false, walked, every = false) {
   const at = [];
   const xargs = [];
   if (program2 === -1) return { at, xargs };
-  let viaXargs = false;
-  let k = program2;
-  while (k < values.length) {
-    if (walked !== void 0) {
-      if (walked.has(k)) break;
-      walked.add(k);
-    }
-    const name = programName(values[k]);
-    at[k] = true;
-    xargs[k] = viaXargs;
-    if (!(isRunnerName(name, dialect) || launchers && name === "winpty") || name === "command" && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? "")) break;
-    if (name === "xargs") viaXargs = true;
-    const valueOptions = RUNNER_VALUE_OPTIONS.get(name);
-    let positionals = RUNNER_POSITIONALS.get(name) ?? 0;
-    k++;
+  const todo = [{ k: program2, name: null, viaXargs: false, positionals: 0 }];
+  const seen = /* @__PURE__ */ new Set();
+  while (todo.length > 0) {
+    let { k, name, viaXargs, positionals } = todo.pop();
     while (k < values.length) {
+      if (every) {
+        const key = `${k} ${name} ${viaXargs} ${positionals}`;
+        if (seen.has(key)) break;
+        seen.add(key);
+      }
+      if (name === null) {
+        if (walked !== void 0) {
+          if (walked.has(k)) break;
+          walked.add(k);
+        }
+        const here = programName(values[k]);
+        at[k] = true;
+        xargs[k] = xargs[k] === true || viaXargs;
+        if (!(isRunnerName(here, dialect) || launchers && here === "winpty") || here === "command" && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? "")) break;
+        if (here === "xargs") viaXargs = true;
+        name = here;
+        positionals = RUNNER_POSITIONALS.get(here) ?? 0;
+        k++;
+        continue;
+      }
       const x = values[k];
       if (x.startsWith("-") && x !== "-") {
         if (launchers && name === "env" && ENV_SPLIT_FLAG.separate.test(x) && k + 1 < values.length) at[k + 1] = true;
-        k += valueOptions?.has(x) ? 2 : 1;
+        const valueOptions = RUNNER_VALUE_OPTIONS.get(name);
+        const takes = valueOptions?.has(x) === true;
+        if (every && (takes ? UNSURE_VALUE_OPTIONS.get(name)?.has(x) === true : mayTakeNext(x, name, valueOptions))) todo.push({ k: k + (takes ? 1 : 2), name, viaXargs, positionals });
+        k += takes ? 2 : 1;
         continue;
       }
       if (name === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(x)) {
         k++;
         continue;
       }
+      if (every && (name === "sudo" || name === "time") && /^[A-Za-z_][A-Za-z0-9_]*=/.test(x)) todo.push({ k: k + 1, name, viaXargs, positionals });
       if (positionals > 0) {
         positionals--;
         k++;
         continue;
       }
-      break;
+      name = null;
     }
   }
   return { at, xargs };
@@ -3180,7 +3946,7 @@ var SELF_JUDGED_PROGRAMS = /* @__PURE__ */ new Set([
   "."
 ]);
 var SHELL_BUILTINS = /* @__PURE__ */ new Set(["[", "[[", "test", "export", "declare", "local", "readonly", "typeset", "set", "unset", "alias"]);
-var FIND_EXEC = /* @__PURE__ */ new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+var FIND_EXEC2 = /* @__PURE__ */ new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 function denyDb(reason) {
   return deny2(`${reason}, so it is refused from the terminal: the developer runs it in their own terminal where a database change is their decision`);
 }
@@ -3198,6 +3964,7 @@ var RUN_WRAPPERS = /* @__PURE__ */ new Set(["uv", "poetry", "pipenv", "pdm", "ry
 var RUN_VALUE_OPTIONS = /* @__PURE__ */ new Set(["--with", "--python", "-p", "--project", "-C", "--directory", "--env", "-e", "--config", "-c", "-f", "--env-file"]);
 var ENV_CMD_VALUES = /* @__PURE__ */ new Set(["-f", "--file", "-e", "--environments", "--rc-file"]);
 var MAX_UNWRAP_DEPTH = 8;
+var MAX_UNWRAP_ENTRIES = 256;
 function scriptPathOf(word) {
   return /[\\/]/.test(word) || programName(word) === "artisan" ? word : null;
 }
@@ -3209,22 +3976,29 @@ function minimistCommandAt(values) {
   }
   return k;
 }
-function dbUnwrap(name, args, scriptPath, depth = 0) {
+function dbUnwrap(name, args, scriptPath, depth = 0, entered = /* @__PURE__ */ new Set(), unwraps = { left: MAX_UNWRAP_ENTRIES }) {
   const here = { name, args, scriptPath };
   if (depth >= MAX_UNWRAP_DEPTH) return [{ ...here, tooDeep: true }];
   const values = args.map((w) => w.value);
-  const enter = (at2) => {
+  const enter = (at2, once = true) => {
     if (at2 < 0 || at2 >= values.length) return [here];
     if (isDynamicProgramWord(args[at2])) return [{ name: values[at2], args: args.slice(at2 + 1), scriptPath, dynamic: args[at2] }];
-    return dbUnwrap(programName(values[at2]), args.slice(at2 + 1), scriptPathOf(values[at2]) ?? scriptPath, depth + 1);
+    const path = scriptPathOf(values[at2]) ?? scriptPath;
+    const key = `${args.length - at2} ${depth} ${path}`;
+    if (once && entered.has(key)) return [];
+    if (unwraps.left <= 0) return [{ ...here, tooMany: true }];
+    unwraps.left--;
+    entered.add(key);
+    return dbUnwrap(programName(values[at2]), args.slice(at2 + 1), path, depth + 1, entered, unwraps);
   };
   const inner = execInnerCommand(name, args);
   if (inner !== null && inner.length > 0) return enter(args.length - inner.length);
   if (RUNNERS3.has(name)) {
-    const marks = programPositions([name, ...values], 0, "bash").at;
-    const idx = marks.lastIndexOf(true);
-    if (idx > 0) return enter(idx - 1);
-    return [here];
+    const all = [name, ...values];
+    const idx = programPositions(all, 0, "bash").at.lastIndexOf(true);
+    const ends = [.../* @__PURE__ */ new Set([idx, ...programEnds(all, 0)])].filter((p) => p > 0);
+    if (ends.length > MAX_RUNNER_READINGS + 1) return [{ ...here, tooMany: true }];
+    return ends.length > 0 ? ends.flatMap((p) => p === idx ? enter(p - 1) : enter(p - 1).map((u) => ({ ...u, other: true }))) : [here];
   }
   if (RUN_WRAPPERS.has(name)) {
     const r = values.indexOf("run");
@@ -3243,7 +4017,7 @@ function dbUnwrap(name, args, scriptPath, depth = 0) {
       const script2 = programName(values[at2] ?? "");
       return script2 === "artisan" || LARAVEL_TEST.has(script2);
     });
-    if (laravel.length > 0) return laravel.flatMap((at2) => enter(at2).map((u) => ({ ...u, php: [...args.slice(0, at2), ...u.php ?? []] })));
+    if (laravel.length > 0) return laravel.flatMap((at2) => enter(at2, false).map((u) => ({ ...u, php: [...args.slice(0, at2), ...u.php ?? []] })));
   }
   const flag = INTERPRETER_FLAGS.get(PYTHON_NAME.test(name) ? "python" : name);
   const at = PHP_NAME.test(name) ? -1 : flag !== void 0 ? scriptIndex(values, flag) : -1;
@@ -3259,7 +4033,7 @@ function dbUnwrap(name, args, scriptPath, depth = 0) {
   if (name === "dotenv") {
     const dash = values.indexOf("--");
     if (dash !== -1) return enter(dash + 1);
-    return [.../* @__PURE__ */ new Set([skipOptions(values, 0, DOTENV_VALUES), minimistCommandAt(values)])].flatMap(enter);
+    return [.../* @__PURE__ */ new Set([skipOptions(values, 0, DOTENV_VALUES), minimistCommandAt(values)])].flatMap((at2) => enter(at2));
   }
   if (name === "sail" && values.length > 0) {
     const sub = values[0].toLowerCase();
@@ -3274,19 +4048,23 @@ function dbUnwrap(name, args, scriptPath, depth = 0) {
 function fromDbVerdict(v) {
   return v.ok ? ALLOW : denyDb(v.reason);
 }
-function databaseVerdict(rawName, rawArgs, bodies, piped, ctx, programWord) {
-  for (const u of dbUnwrap(rawName, rawArgs, scriptPathOf(programWord))) {
-    const v = unwrappedVerdict(u, bodies, piped, ctx);
+function databaseVerdict(rawName, rawArgs, bodies, piped, ctx, programWord, unwraps) {
+  for (const u of dbUnwrap(rawName, rawArgs, scriptPathOf(programWord), 0, /* @__PURE__ */ new Set(), unwraps)) {
+    const here = u.other === true ? folderApart(ctx) : ctx;
+    const v = unwrappedVerdict(u, bodies, piped, here);
     if (isDeny(v)) return v;
     if (u.name !== rawName && u.tooDeep !== true) {
       const call = managerCall(u.name, u.args);
       if (call !== null) {
-        const mv = judgeManager(call, ctx, piped);
+        const mv = judgeManager(call, here, piped);
         if (isDeny(mv)) return mv;
       }
     }
   }
   return ALLOW;
+}
+function folderApart(ctx) {
+  return { ...ctx, folder: { ...ctx.folder, stack: [...ctx.folder.stack] } };
 }
 function replFromPipe(name, sub, piped) {
   if (!piped || REPL_COMMANDS.get(name)?.has(sub) !== true) return ALLOW;
@@ -3340,6 +4118,7 @@ function dynamicVerbVerdict(name, args, ctx) {
 }
 function unwrappedVerdict(u, bodies, piped, ctx) {
   if (u.tooDeep) return denyDb(`the command runs through more than ${MAX_UNWRAP_DEPTH} wrappers, too many to read`);
+  if (u.tooMany) return denyReadings();
   const v = u.dynamic !== void 0 ? ALLOW : knownToolVerdict(u, bodies, piped, ctx);
   if (isDeny(v)) return v;
   const late = u.dynamic !== void 0 ? dynamicProgramVerdict(u.dynamic, u.args, piped) : dynamicVerbVerdict(u.name, u.args, ctx);
@@ -3846,7 +4625,7 @@ function literalGitVerdict(name, args, bodies, dialect) {
   }
   if (name === "find") {
     for (let k = 0; k < args.length; k++) {
-      if (!FIND_EXEC.has(values[k])) {
+      if (!FIND_EXEC2.has(values[k])) {
         const v = judgeCode(values[k]);
         if (isDeny(v)) return v;
         continue;
@@ -4007,11 +4786,11 @@ function judgeDynamicProgram(after) {
   const verb = args[at]?.toLowerCase();
   const alias = verb === void 0 ? void 0 : scanGitOptions(args).aliases[verb]?.replace(/^\s*!/, "");
   const viaAlias = alias !== void 0 && (BLOCKED_GIT_VERBS.has(alias.trim().split(/\s+/)[0].toLowerCase()) || CODE_GIT_TEXT.test(alias));
-  const gitVerb = viaAlias || verb !== void 0 && BLOCKED_GIT_VERBS.has(verb) && !isAllowedForm(verb, args.slice(0, at), args.slice(at + 1), after.slice(at + 1).map(isDynamicWord));
+  const gitVerb2 = viaAlias || verb !== void 0 && BLOCKED_GIT_VERBS.has(verb) && !isAllowedForm(verb, args.slice(0, at), args.slice(at + 1), after.slice(at + 1).map(isDynamicWord));
   const ghFirst = args.find((a, k) => !a.startsWith("-") && !GH_VALUE_OPTIONS.has(args[k - 1] ?? ""));
   const ghMerge = ghFirst?.toLowerCase() === "pr" && isDeny(judgeGh(args, after.map(isDynamicWord)));
-  if (!gitVerb && !ghMerge) return ALLOW;
-  return deny2(`a command name built from a variable, a substitution or a brace or glob pattern is followed by '${gitVerb ? args[at] : "pr merge"}'; the guard cannot read which program that is, so the command was refused \u2014 write the program name out`);
+  if (!gitVerb2 && !ghMerge) return ALLOW;
+  return deny2(`a command name built from a variable, a substitution or a brace or glob pattern is followed by '${gitVerb2 ? args[at] : "pr merge"}'; the guard cannot read which program that is, so the command was refused \u2014 write the program name out`);
 }
 function startProcessParam(word) {
   const m = /^-([A-Za-z]+)(?::(.*))?$/s.exec(word);
@@ -4050,7 +4829,7 @@ function judgeStartProcess(after, ctx) {
     else program2 = w;
   }
   if (program2 === null) return ALLOW;
-  const toToken = (x) => ({ kind: "word", value: x.value, expansion: x.expansion, ...x.spliced ? { spliced: true } : {}, ...x.member ? { member: true } : {}, ...x.listed ? { listed: true } : {} });
+  const toToken = (x) => ({ kind: "word", value: x.value, ...x.keyValue !== void 0 ? { keyValue: x.keyValue } : {}, expansion: x.expansion, ...x.spliced ? { spliced: true } : {}, ...x.member ? { member: true } : {}, ...x.listed ? { listed: true } : {} });
   const v = judgeCommandWords([program2, ...splitJoined(args)].map(toToken), "powershell", ctx, false, true);
   if (isDeny(v)) return v;
   const windows = args.flatMap((w) => !w.expansion && /\s/.test(w.value) ? splitWindowsCommandLine(w.value).map((value) => ({ value, expansion: false })) : [w]);
@@ -4062,6 +4841,8 @@ function bodiesOf(command) {
 function switchKeyVerdict(text) {
   const decoded = decodeUnicodeEscapes(text);
   if (HOOKS_OFF_KEY.test(text) || HOOKS_OFF_KEY.test(decoded)) return denyHooksOff();
+  const hex = decoded.replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  if (namesKeyFolder(text) || decoded !== text && namesKeyFolder(decoded) || hex !== decoded && namesKeyFolder(hex)) return denyKeyFolder();
   if (DATABASE_SWITCH_KEY.test(text) || DATABASE_SWITCH_KEY.test(decoded)) {
     return deny2("a command that mentions database_guard or database_test_guard is refused: switching the database guard off is the developer's own edit of .rsct.json");
   }
@@ -4076,10 +4857,10 @@ function judgeText(text, dialect, ctx, firstPiped = false) {
   const lexed = lex(text, dialect);
   const commands = splitCommands(lexed.tokens, firstPiped);
   const words = commands.map((c) => wordsOf(c.tokens).map((w) => w.value).join(" ")).join("\n");
-  const inner = { ...ctx, depth: ctx.depth + 1, folder: { start, current: here, stack: [] }, units: [...ctx.units, { text, dialect, words }] };
+  const inner = { ...ctx, depth: ctx.depth + 1, folder: folderAt(start, here, ctx.folder.keyBases), units: [...ctx.units, { text, dialect, words }] };
   const nestedAt = commands.map(() => []);
   for (const n of lexed.nested) {
-    const v2 = judgeText(n.text, n.dialect, inner, n.piped === true);
+    const v2 = judgeText(n.text, n.dialect, { ...inner, captured: true }, n.piped === true);
     if (isDeny(v2)) return v2;
     const k = commandAt(commands, n.at);
     if (k !== -1) nestedAt[k].push(n);
@@ -4090,13 +4871,13 @@ function judgeText(text, dialect, ctx, firstPiped = false) {
   const v = judgeCommandList(commands, dialect, inner, nestedAt, here);
   if (!isDeny(v) && arithmetic) mainArithmeticReading(text, dialect, ctx, lexed, firstPiped, start, here, unitBefore);
   if (!isDeny(v) && fed) {
-    const late = judgeCommandList(commands, dialect, { ...inner, folder: { start, current: here, stack: [] }, unit: unitBefore }, nestedAt, here, true);
+    const late = judgeCommandList(commands, dialect, { ...inner, folder: folderAt(start, here, ctx.folder.keyBases), unit: unitBefore }, nestedAt, here, true);
     if (isDeny(late)) ctx.late.verdict ??= late;
   }
   if (isDeny(v) || dialect !== "powershell") return v;
   const launched = launchCallsVerdict(text, inner);
   if (isDeny(launched)) ctx.late.verdict ??= launched;
-  const fresh = () => ({ ...inner, folder: { start, current: here, stack: [] }, unit: { wrote: new Set(unitBefore.wrote), wroteUnknown: unitBefore.wroteUnknown } });
+  const fresh = () => ({ ...inner, folder: folderAt(start, here, ctx.folder.keyBases), unit: { wrote: new Set(unitBefore.wrote), wroteUnknown: unitBefore.wroteUnknown } });
   powerShellPasses(commands, nestedAt, false, fresh, here, ctx);
   const relexed = text.includes("&&") ? lex(text, dialect, true) : lexed;
   if (!sameTokens(relexed.tokens, lexed.tokens)) {
@@ -4120,7 +4901,7 @@ function mainArithmeticReading(text, dialect, ctx, lexed, firstPiped, start, her
   const inner = {
     ...ctx,
     depth: ctx.depth + 1,
-    folder: { start, current: here, stack: [] },
+    folder: folderAt(start, here, ctx.folder.keyBases),
     unit: { wrote: new Set(unitBefore.wrote), wroteUnknown: unitBefore.wroteUnknown },
     units: [...ctx.units, { text, dialect, words, arithmetic: true }]
   };
@@ -4149,7 +4930,7 @@ function powerShellPasses(commands, nestedAt, whole, fresh, here, ctx) {
   const stripped = commands.map((c) => {
     const tokens = withoutPowerShellPrefix(c.tokens);
     if (tokens === "long") long = true;
-    return tokens === null || tokens === "long" ? c : { ...c, tokens };
+    return tokens === null || tokens === "long" ? c : { ...c, tokens, assigned: true };
   });
   if (long) {
     ctx.late.verdict ??= deny2(`a PowerShell statement assigns more than ${MAX_POWERSHELL_ASSIGNS} times in a row before its command, more than the guard reads; write it plainly`);
@@ -4411,26 +5192,48 @@ function commandAt(commands, at) {
 }
 function judgeCommandList(commands, dialect, inner, nestedAt, here, groups = false) {
   const saved = [];
+  const keysHere = inner.folder.keyBases;
+  let items = null;
+  const held = [];
   for (let k = 0; k < commands.length; k++) {
     const command = commands[k];
-    for (let n = 0; n < command.opens; n++) saved.push(inner.folder.current);
+    for (let n = 0; n < (command.blocks ?? 0); n++) held.push(items);
+    for (let n = 0; n < command.opens; n++) saved.push({ current: inner.folder.current, keyBases: inner.folder.keyBases });
     const before = inner.folder.current;
+    const keysBefore = inner.folder.keyBases;
     const piped = groups && (command.piped || command.fed === true);
     const feed = groups ? command.feed : void 0;
     const given = piped ? { pipe: true, file: false, bodies: [] } : feed;
-    if (groups ? given !== void 0 : before !== here) {
+    if (groups ? given !== void 0 : before !== here || inner.folder.keyBases !== keysHere) {
       for (const n of nestedAt[k]) {
-        const v2 = judgeText(n.text, n.dialect, { ...inner, folder: { start: before ?? inner.folder.start, current: before, stack: [] }, ...given !== void 0 ? { input: given } : {} }, n.piped === true);
+        const v2 = judgeText(n.text, n.dialect, { ...inner, captured: true, folder: folderAt(before ?? inner.folder.start, before, inner.folder.keyBases), ...given !== void 0 ? { input: given } : {} }, n.piped === true);
         if (isDeny(v2)) {
           inner.late.verdict ??= v2;
           break;
         }
       }
     }
-    const v = judgeCommandWords(command.tokens, dialect, feed !== void 0 ? { ...inner, input: feed } : inner, command.piped || piped, command.called === true && !assignsAfterBackground(command.tokens));
+    const fedIn = feed !== void 0 ? { ...inner, input: feed } : inner;
+    const marked = command.assigned === true ? { ...fedIn, captured: true } : fedIn;
+    const fedItems = command.piped && items !== null ? { ...marked, pipeRoots: items } : marked;
+    const block = held[held.length - 1];
+    const own = block !== void 0 && block !== null ? { ...fedItems, blockItems: block } : fedItems;
+    items = dialect === "powershell" ? pathMember(command.tokens) ? items : itemRootsOf(command.tokens, command.piped ? items : null) : null;
+    const v = judgeCommandWords(command.tokens, dialect, commands[k + 1]?.piped === true ? { ...own, feeds: true } : own, command.piped || piped, command.called === true && !assignsAfterBackground(command.tokens));
     if (isDeny(v)) return v;
-    if (dialect === "bash" && (command.piped && !(groups && command.opens > 0) || commands[k + 1]?.piped === true)) inner.folder.current = before;
-    for (let n = 0; n < command.closes && saved.length > 0; n++) inner.folder.current = saved.pop();
+    for (let n = 0; n < (command.unblocks ?? 0) && held.length > 0; n++) {
+      const outer = held.pop();
+      items = outer === null ? items : items === null ? outer : [...outer, ...items];
+    }
+    if (dialect === "bash" && (command.piped && !(groups && command.opens > 0) || commands[k + 1]?.piped === true)) {
+      inner.folder.current = before;
+      setKeyBases(inner.folder, keysBefore);
+    }
+    for (let n = 0; n < command.closes && saved.length > 0; n++) {
+      const back = saved.pop();
+      inner.folder.current = back.current;
+      setKeyBases(inner.folder, back.keyBases);
+    }
   }
   return ALLOW;
 }
@@ -4527,11 +5330,17 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
     if (programName(x) === "command" && /^-[a-zA-Z]*[vV]/.test(values[k + 1] ?? "")) chain = false;
     else if (!WRAPPERS.has(programName(x)) && !(k > program2 && x.startsWith("-"))) chain = false;
   }
-  const runner = programPositions(values, program2, dialect);
-  const main = runner.at.lastIndexOf(true);
+  const sure = programPositions(values, program2, dialect);
+  const runner = sure.at.some((on, p) => on && isRunnerName(programName(values[p]), dialect)) ? programPositions(values, program2, dialect, false, void 0, true) : sure;
+  if (runner.at.filter((on, p) => on && sure.at[p] !== true).length > MAX_RUNNER_READINGS) return denyReadings();
+  const main = sure.at.lastIndexOf(true);
   const priorUnit = main !== -1 && programName(values[main]) === "find" ? { wrote: new Set(ctx.unit.wrote), wroteUnknown: ctx.unit.wroteUnknown } : ctx.unit;
-  recordPackageWrites(command, values, bodies, runner.at, ctx);
+  recordPackageWrites(command, values, bodies, sure.at, ctx);
+  const keyWords = keyWordsVerdict(command, values, dialect, ctx);
+  if (isDeny(keyWords)) return keyWords;
   let pending = null;
+  const unwraps = { left: MAX_UNWRAP_ENTRIES };
+  const timeStarts = words.slice(0, Math.max(program2, 0)).every((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x.value));
   for (let i = 0; i < words.length; i++) {
     if (ctx.now() > ctx.workDeadline) return denySlow();
     const w = words[i];
@@ -4557,16 +5366,20 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
       if (isDeny(reader)) return reader;
       const literal = literalGitVerdict(name, after, given?.script === true ? ownBodies : bodies, dialect);
       if (isDeny(literal)) return literal;
+      const here = sure.at[i] === true ? ctx : folderApart(ctx);
       if (ctx.database) {
-        const db = databaseVerdict(name, after, bodies, piped || stdinFile || bodies.length > 0, ctx, w.value);
+        const db = databaseVerdict(name, after, bodies, piped || stdinFile || bodies.length > 0, here, w.value, unwraps);
         if (isDeny(db)) return db;
       }
       const call = managerCall(name, after);
       if (call !== null) {
-        const v2 = judgeManager(call, ctx, piped);
+        const v2 = judgeManager(call, here, piped);
         if (isDeny(v2)) return v2;
       }
-      if ((dialect === "bash" ? BASH_FOLDER_CHANGES : POWERSHELL_FOLDER_CHANGES).has(name)) changeFolder(name, after, dialect, ctx.folder);
+      const glued = dialect === "powershell" && !isDynamicWord(w) ? /^cd(\.\.|\\)$/i.exec(w.value) : null;
+      const keyRun = glued !== null ? keyFolderChange("cd", [{ value: glued[1], expansion: false }], dialect, keyBases(here.folder), here) : keyRunVerdict(name, after, dialect, command, here, values.slice(program2, i).some((v2, p) => sure.at[program2 + p] === true && !(RUNS_IN_THIS_SHELL.has(v2) && (v2 !== "time" || p === 0 && timeStarts))));
+      if (isDeny(keyRun)) return keyRun;
+      if (sure.at[i] === true && (dialect === "bash" ? BASH_FOLDER_CHANGES : POWERSHELL_FOLDER_CHANGES).has(name)) changeFolder(name, after, dialect, ctx.folder);
     }
     if (isWholeExpansion(w) && i + 1 < words.length && mayNameGatedVerb(values[i + 1])) {
       const v2 = judgeDynamicProgram(words.slice(i + 1));
@@ -4635,7 +5448,9 @@ function judgeCommandWords(command, dialect, outer, ownPiped = false, called = f
   }
   if (pending !== null) ctx.late.verdict ??= pending;
   const late = definitionVerdict(words, main, dialect);
-  const habit = isDeny(late) ? late : habitVerdict(words, main, dialect, ctx, priorUnit);
+  const others = runner.at.flatMap((on, p) => on && p !== main && !isRunnerName(programName(values[p]), dialect) ? [p] : []);
+  const judged = others.length > 0 ? freshJudged() : void 0;
+  const habit = isDeny(late) ? late : [main, ...others].reduce((v, p) => isDeny(v) ? v : habitVerdict(words, p, dialect, ctx, p === main ? priorUnit : ctx.unit, judged), ALLOW);
   const raw = isDeny(habit) || dialect !== "powershell" ? habit : stopParsingVerdict(words, ctx);
   if (isDeny(raw)) ctx.late.verdict ??= raw;
   return ALLOW;
@@ -4893,7 +5708,10 @@ var PARALLEL_VALUES = /* @__PURE__ */ new Set([
   "--ssh"
 ]);
 var PARALLEL_SOURCES = /* @__PURE__ */ new Set([":::", "::::", ":::+", "::::+"]);
-function habitVerdict(words, main, dialect, ctx, priorUnit) {
+function freshJudged() {
+  return { states: /* @__PURE__ */ new Map(), plain: /* @__PURE__ */ new Set(), database: /* @__PURE__ */ new Set(), lines: /* @__PURE__ */ new Set() };
+}
+function habitVerdict(words, main, dialect, ctx, priorUnit, judged) {
   if (main === -1) return ALLOW;
   if (isDynamicWord(words[main])) return ALLOW;
   const plain = wordCtx(ctx);
@@ -4909,7 +5727,7 @@ function habitVerdict(words, main, dialect, ctx, priorUnit) {
   if (dialect === "powershell" && name.startsWith("write-")) return ALLOW;
   if (dialect === "powershell" && (POWERSHELL_EXIT_WORDS.has(name) || after[0] !== void 0 && !isDynamicWord(after[0]) && after[0].value === "=")) return ALLOW;
   if (name === "git") return gitConfigCommands(after).map((c) => judgeText(c, "bash", plain)).find(isDeny) ?? ALLOW;
-  return everyWordVerdict(words, main, plain);
+  return everyWordVerdict(words, main, plain, judged);
 }
 function wordCtx(ctx) {
   const plain = {
@@ -4921,30 +5739,56 @@ function wordCtx(ctx) {
   return plain;
 }
 var ARGUMENT_WINDOW = 64;
-function everyWordVerdict(words, main, ctx) {
+var MAX_WINDOW_UNWRAPS = 64;
+function everyWordVerdict(words, main, ctx, judged) {
+  let mark = null;
+  let id = 0;
+  const once = (kind, k, judge) => {
+    if (judged === void 0) return judge();
+    const seen = judged[kind];
+    const before = stateMark(ctx);
+    if (mark === null || !sameMark(before, mark)) {
+      mark = before;
+      const state = JSON.stringify([wordState(ctx), ctx.folder.keyStack ?? null]);
+      id = judged.states.get(state) ?? judged.states.size;
+      judged.states.set(state, id);
+    }
+    const key = `${id}:${k}`;
+    if (seen.has(key)) return ALLOW;
+    const v = judge();
+    if (!isDeny(v) && sameMark(stateMark(ctx), before)) seen.add(key);
+    return v;
+  };
   for (let k = main + 1; k < words.length; k++) {
     if (ctx.now() > ctx.workDeadline) return denySlow();
     const w = words[k];
     if (isDynamicWord(w)) continue;
     const name = programName(w.value);
     const after = words.slice(k + 1, k + 1 + ARGUMENT_WINDOW);
-    const reader = scriptReaderVerdict(name, after, ctx);
-    if (isDeny(reader)) return reader;
-    const call = managerCall(name, after);
-    if (call !== null) {
-      const v = wordManagerVerdict(call, ctx);
-      if (isDeny(v)) return v;
-    }
+    const plain = once("plain", k, () => {
+      const reader = scriptReaderVerdict(name, after, ctx);
+      if (isDeny(reader)) return reader;
+      const call = managerCall(name, after);
+      return call === null ? ALLOW : wordManagerVerdict(call, ctx);
+    });
+    if (isDeny(plain)) return plain;
     if (ctx.database && !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name) && !(DB_CLIENTS.get(name)?.mode === "sqlite" && !after.some(mayBeSqliteInput))) {
-      const v = wordDatabaseVerdict(name, MYSQL_CLIENTS.has(name) ? after.filter(isMysqlStatementWord) : after, ctx, w.value);
+      const v = once("database", k, () => wordDatabaseVerdict(name, MYSQL_CLIENTS.has(name) ? after.filter(isMysqlStatementWord) : after, ctx, w.value, { left: MAX_WINDOW_UNWRAPS }));
       if (isDeny(v)) return v;
     }
     if (/\s/.test(w.value)) {
-      const v = argumentLineVerdict(w.value, ctx);
+      const v = once("lines", k, () => argumentLineVerdict(w.value, ctx));
       if (isDeny(v)) return v;
     }
   }
   return ALLOW;
+}
+function stateMark(ctx) {
+  const f = ctx.folder;
+  return [ctx.unit.wrote.size, ctx.unit.wroteUnknown, f.current, f.start, f.stack, f.keyBases, f.keyStack];
+}
+function sameMark(a, b) {
+  return a.every((x, i) => x === b[i]);
 }
 function internedId(pkg, of, full, content) {
   const known = pkg.idsOf.get(of) ?? {};
@@ -4992,7 +5836,10 @@ function folderKey(folder) {
   return folder === void 0 ? null : textKey(folder);
 }
 function wordState(ctx) {
-  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit), ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null]);
+  return JSON.stringify([folderKey(ctx.folder.current), folderKey(ctx.folder.start), stackKey(ctx.folder.stack), wroteKey(ctx.unit), ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null, keyState(ctx)]);
+}
+function keyState(ctx) {
+  return JSON.stringify([ctx.feeds === true, ctx.captured === true, ctx.pipeRoots ?? null, ctx.blockItems ?? null, ctx.folder.keyBases ?? null]);
 }
 function wordManagerVerdict(call, ctx) {
   const before = wordState(ctx);
@@ -5008,22 +5855,40 @@ function argumentLineVerdict(text, ctx) {
     const words = wordsOf(c.tokens);
     const program2 = words.findIndex((x) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(x.value) && !SHELL_KEYWORDS.has(x.value));
     if (program2 === -1) continue;
-    const main = programPositions(words.map((w) => w.value), program2, "bash").at.lastIndexOf(true);
-    for (let k = main; k < words.length; k++) {
+    const values = words.map((w) => w.value);
+    const main = programPositions(values, program2, "bash").at.lastIndexOf(true);
+    const ends = /* @__PURE__ */ new Set([main, ...programEnds(values, program2)]);
+    if (ends.size > MAX_RUNNER_READINGS + 1) return denyReadings();
+    const last = Math.max(...ends);
+    const unwraps = { left: MAX_UNWRAP_ENTRIES };
+    for (let k = Math.min(...ends); k < words.length; k++) {
       if (ctx.now() > ctx.workDeadline) return denySlow();
       const w = words[k];
       if (isDynamicWord(w)) continue;
       const name = programName(w.value);
-      const after = k === main ? words.slice(k + 1) : words.slice(k + 1, k + 1 + ARGUMENT_WINDOW);
-      const reader = scriptReaderVerdict(name, after, ctx);
-      if (isDeny(reader)) return reader;
-      const call = managerCall(name, after);
-      if (call !== null) {
-        const v = wordManagerVerdict(call, ctx);
+      const window = words.slice(k + 1, k + 1 + ARGUMENT_WINDOW);
+      const whole = ends.has(k);
+      const tail = whole ? words.slice(k + 1) : window;
+      const cut = whole && k !== main && window.length < tail.length;
+      const views = cut ? [[tail, false], [window, k > main]] : [[tail, k >= main]];
+      for (const [after, asBefore] of views) {
+        const here = asBefore ? ctx : folderApart(ctx);
+        const reader = scriptReaderVerdict(name, after, here);
+        if (isDeny(reader)) return reader;
+        const call = managerCall(name, after);
+        if (call !== null) {
+          const v = wordManagerVerdict(call, here);
+          if (isDeny(v)) return v;
+        }
+      }
+      if (!ctx.database) continue;
+      const statements = MYSQL_CLIENTS.has(name) ? window.filter(isMysqlStatementWord) : null;
+      if (whole) {
+        const v = wordDatabaseVerdict(name, tail, ctx, w.value, unwraps);
         if (isDeny(v)) return v;
       }
-      if (ctx.database && (k === main || !isOptionValue(words, k, main) && !ARGUMENT_DB_SKIP.has(name))) {
-        const v = wordDatabaseVerdict(name, k > main && MYSQL_CLIENTS.has(name) ? after.filter(isMysqlStatementWord) : after, ctx, w.value);
+      if ((!whole || k !== main && (cut || statements !== null)) && !isOptionValue(words, k, last) && !ARGUMENT_DB_SKIP.has(name)) {
+        const v = wordDatabaseVerdict(name, statements ?? window, ctx, w.value, { left: MAX_WINDOW_UNWRAPS });
         if (isDeny(v)) return v;
       }
     }
@@ -5042,8 +5907,9 @@ function mayBeSqliteInput(w) {
 function isMysqlStatementWord(w) {
   return isDynamicWord(w) || !w.value.startsWith("--") || /^--(?:execute|init-command)(?:=|$)/.test(w.value);
 }
-function wordDatabaseVerdict(name, args, ctx, programWord) {
-  for (const u of dbUnwrap(name, args, scriptPathOf(programWord))) {
+function wordDatabaseVerdict(name, args, ctx, programWord, unwraps) {
+  for (const u of dbUnwrap(name, args, scriptPathOf(programWord), 0, /* @__PURE__ */ new Set(), unwraps)) {
+    if (u.tooMany === true) return denyReadings();
     if (u.tooDeep === true || u.dynamic !== void 0) continue;
     const v = knownToolVerdict(u, [], false, ctx);
     if (isDeny(v)) return v;
@@ -5210,7 +6076,7 @@ function parallelLaunch(args, pkg) {
   let end = k;
   while (end < args.length && !isSource(args[end])) end++;
   const command = args.slice(k, end).map((w) => w.value).join(" ");
-  const sources = [];
+  const sources2 = [];
   let fromFile = false;
   for (let j = end; j < args.length; j++) {
     const w = args[j];
@@ -5218,18 +6084,18 @@ function parallelLaunch(args, pkg) {
       fromFile = w.value.startsWith("::::");
       continue;
     }
-    if (!fromFile) sources.push(w);
+    if (!fromFile) sources2.push(w);
   }
   if (command === "") {
     if (argFile) return "file";
     if (end >= args.length) return "reads";
     if (args.slice(end).some((w) => isSource(w) && w.value.startsWith("::::"))) return "file";
-    return { at: [], texts: sources };
+    return { at: [], texts: sources2 };
   }
   const texts = [{ value: command, expansion: false }];
   const commandBytes = Buffer.byteLength(command, "utf8");
   const holes = command.split("{}").length - 1;
-  for (const s of sources) {
+  for (const s of sources2) {
     const valueBytes = Buffer.byteLength(s.value, "utf8");
     pkg.bytes += holes > 0 ? commandBytes + holes * (valueBytes - 2) : commandBytes + 1 + valueBytes;
     if (pkg.bytes > MAX_COMMAND_BYTES) return "large";
@@ -5248,7 +6114,7 @@ function findVerdict(args, dialect, ctx) {
   if (roots.length === 0) roots.push({ value: ".", expansion: false });
   const base = ctx.folder.current ?? ctx.folder.start;
   for (; k < args.length; k++) {
-    if (isDynamicWord(args[k]) || !FIND_EXEC.has(values[k])) continue;
+    if (isDynamicWord(args[k]) || !FIND_EXEC2.has(values[k])) continue;
     let end = k + 1;
     while (end < args.length && (isDynamicWord(args[end]) || values[end] !== ";" && values[end] !== "+")) end++;
     const span = args.slice(k + 1, end).map(wordToken);
@@ -5271,20 +6137,7 @@ function changeFolder(name, args, dialect, folder) {
     }
     return;
   }
-  let target;
-  for (let k = 0; k < args.length; k++) {
-    const a = args[k].value;
-    if (a === "--") {
-      target = args[k + 1];
-      break;
-    }
-    if (a.startsWith("-") && a !== "-") {
-      if (dialect === "powershell" && /^-stackname$/i.test(a)) k++;
-      continue;
-    }
-    target = args[k];
-    break;
-  }
+  const target = folderTarget(args, dialect);
   if (name === "pushd" || name === "push-location") folder.stack = [...folder.stack, folder.current];
   if (target === void 0) {
     if (name === "pushd") folder.current = void 0;
@@ -5294,6 +6147,42 @@ function changeFolder(name, args, dialect, folder) {
     const next = resolveFolder(folder.current, target.value);
     folder.current = next !== void 0 && next.length <= MAX_FOLDER_LENGTH ? next : void 0;
   }
+}
+function folderTarget(args, dialect) {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k].value;
+    if (a === "--") return args[k + 1];
+    if (a.startsWith("-") && a !== "-") {
+      const joined = dialect === "powershell" ? /^-([A-Za-z]+):([\s\S]+)$/.exec(a) : null;
+      if (joined !== null && isFolderParam(joined[1].toLowerCase())) return { ...args[k], value: joined[2], keyValue: keyText(args[k]).slice(joined[1].length + 2) };
+      if (dialect === "powershell" && /^-stackname$/i.test(a)) k++;
+      continue;
+    }
+    return args[k];
+  }
+  return void 0;
+}
+function keyText(w) {
+  return w.keyValue ?? w.value;
+}
+var PIPE_ITEM = /^\$(?:_|PSItem)(?:\.(?:FullName|PSPath|Path|ProviderPath))?$/i;
+var PATH_MEMBER = /^\.(?:FullName|PSPath|Path|ProviderPath)$/i;
+function isPipeItem(w) {
+  const raw = keyText(w);
+  return PIPE_ITEM.test(raw) || raw === DYNAMIC_KEY && PIPE_ITEM.test(w.value);
+}
+function keyArgs(words, blockItems, merge = true, item) {
+  const out = [];
+  for (const w of words) {
+    const raw = keyText(w);
+    const value = blockItems !== void 0 && isPipeItem(w) ? item ?? blockItems.join(",") : raw;
+    if (merge && w.listed === true && out.length > 0) out[out.length - 1] += `,${value}`;
+    else out.push(value);
+  }
+  return out;
+}
+function isFolderParam(name) {
+  return name.length >= 3 && "path".startsWith(name) || "literalpath".startsWith(name) || name.length >= 2 && "pspath".startsWith(name) || name === "lp";
 }
 function copyDestination(args) {
   const flag = args.findIndex((a) => /^-(destination|t)$/i.test(a) || a === "--target-directory");
@@ -5351,6 +6240,7 @@ function wordToken(w) {
   return {
     kind: "word",
     value: w.value,
+    ...w.keyValue !== void 0 ? { keyValue: w.keyValue } : {},
     expansion: w.expansion,
     ...w.spliced ? { spliced: true } : {},
     ...w.member ? { member: true } : {},
@@ -5519,7 +6409,7 @@ function judgePackageScripts(manager, plan, dir, ctx) {
 }
 function judgeScriptName(manager, path, json, name, ctx) {
   const running = `${path}\0${name}`;
-  const key = `${running}\0${unitsId(ctx.units, false, ctx.pkg)}\0${inputKey(ctx)}\0${ctx.foreign ?? ""}\0${folderKey(ctx.foreignAt?.folder) ?? ""}\0${ctx.foreignAt?.units ?? ""}`;
+  const key = `${running}\0${unitsId(ctx.units, false, ctx.pkg)}\0${inputKey(ctx)}\0${ctx.foreign ?? ""}\0${folderKey(ctx.foreignAt?.folder) ?? ""}\0${ctx.foreignAt?.units ?? ""}\0${keyState(ctx)}`;
   if (ctx.pkg.memo.has(key)) return ctx.pkg.memo.get(key) ?? ALLOW;
   const texts = scriptTexts(manager, json, name);
   if (ctx.pkg.memo.has(running)) return texts.some((t) => /\b(?:init|init-db|clone)\b/.test(t)) ? judgePlantingNames("init or clone", ctx.units) : ALLOW;
@@ -5955,10 +6845,10 @@ function judgeGitPlanting(verb, globals, rest, dynamic, units) {
 }
 function judgeGit(args, ctx, inlineAliases, dynamic = []) {
   const flags = args.map((_, k) => dynamic[k] === true);
-  const scan = scanGitOptions(args);
-  const aliases = { ...inlineAliases, ...scan.aliases };
-  const gitDir = scan.gitDir;
-  const j = scan.verbIndex;
+  const scan2 = scanGitOptions(args);
+  const aliases = { ...inlineAliases, ...scan2.aliases };
+  const gitDir = scan2.gitDir;
+  const j = scan2.verbIndex;
   const verbWord = args[j];
   if (verbWord === void 0) return ALLOW;
   if (flags[j]) {
@@ -6129,7 +7019,7 @@ function judgeCmdTexts(texts, ctx) {
   return ALLOW;
 }
 function cmdMemoKey(t, ctx) {
-  return textKey(JSON.stringify(["cmd", t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null, ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null]));
+  return textKey(JSON.stringify(["cmd", t.source, textKey(t.text), ctx.depth, ctx.aliasDepth, folderKey(ctx.folder.current), folderKey(ctx.folder.start), plantingFact(ctx.units), wroteKey(ctx.unit), inputKey(ctx), ctx.database && ctx.databaseTestGuard ? lineEnvKey(ctx.units) : null, ctx.foreign ?? null, folderKey(ctx.foreignAt?.folder), ctx.foreignAt?.units ?? null, ctx.reading ?? null, keyState(ctx)]));
 }
 var inputKeys = /* @__PURE__ */ new WeakMap();
 function inputKey(ctx) {
@@ -6327,6 +7217,132 @@ function loginShellReading(name, args, bodies, piped, ctx) {
   if (piped) ctx.late.verdict ??= denyReader(name);
   scriptBodies(bodies, (b) => judgeText(b, "bash", asScript(ctx)), ctx);
 }
+function denyKeyFolder() {
+  return deny2("a command that names the folder where RSCT keeps keys (~/.rsct/keys) is refused: the agent must not read, copy or change those keys. Ask the developer; they run it in their own terminal");
+}
+var ITEM_PASSERS = /* @__PURE__ */ new Set(["where-object", "where", "?", "select-object", "select", "sort-object", "sort", "foreach-object", "foreach", "%", "tee-object", "tee"]);
+function pathMember(tokens) {
+  const own = wordsOf(tokens);
+  return own.length === 1 && PATH_MEMBER.test(keyText(own[0]));
+}
+function itemRootsOf(tokens, fed) {
+  const own = wordsOf(tokens);
+  const words = keyArgs(own, void 0);
+  if (words.length === 0) return null;
+  const first = own[0];
+  if (first.string === true || first.value.startsWith("$")) {
+    const items = keyArgs(own, void 0, false);
+    return items.some((v) => !isOpaque(v)) ? items : null;
+  }
+  const name = programName(words[0]);
+  return fed !== null && ITEM_PASSERS.has(name) ? fed : pipedItemRoots(name, words.slice(1), fed);
+}
+function folderAt(start, current, keyBases2) {
+  return keyBases2 === void 0 ? { start, current, stack: [] } : { start, current, stack: [], keyBases: keyBases2 };
+}
+function keyBases(folder) {
+  const bases = [.../* @__PURE__ */ new Set([...folder.current !== void 0 ? [folder.current] : [], ...folder.keyBases ?? []])];
+  return bases.length > 0 ? bases : [void 0];
+}
+function keyWordsVerdict(command, values, dialect, ctx) {
+  if (splitsKeyFolder(values)) return denyKeyFolder();
+  const bases = keyBases(ctx.folder);
+  for (const t of command) {
+    if (t.kind !== "word") continue;
+    if (ctx.now() > ctx.workDeadline) return denySlow();
+    const raw = keyText(t);
+    const eq = raw.startsWith("-") ? raw.search(dialect === "powershell" ? /[=:]/ : /=/) : -1;
+    const assigned = ASSIGNED.exec(raw);
+    const values2 = assigned !== null ? assignedValues(assigned[1]) : [raw.startsWith("-") ? eq === -1 ? "" : raw.slice(eq + 1) : raw];
+    for (const value of values2) {
+      if (value.length > 0 && bases.some((base) => reachesKeyFolder(value, base, ctx.keyFolders))) return denyKeyFolder();
+    }
+  }
+  return ALLOW;
+}
+var ASSIGNED = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=([\s\S]*)$/;
+function assignedValues(value) {
+  if (!value.startsWith("(") || !value.endsWith(")")) return [value];
+  return value.slice(1, -1).split(/\s+/).map((e) => e.replace(/["']/g, "")).filter((e) => e.length > 0);
+}
+function keyRunVerdict(name, after, dialect, command, ctx, wrapped = false) {
+  const bases = keyBases(ctx.folder);
+  const args = keyArgs(after, ctx.blockItems);
+  if ((dialect === "bash" ? BASH_FOLDER_CHANGES : POWERSHELL_FOLDER_CHANGES).has(name)) {
+    const v = keyFolderChange(name, after, dialect, bases, ctx, wrapped);
+    if (isDeny(v)) return v;
+  }
+  const each = ctx.blockItems !== void 0 && after.some(isPipeItem) ? ctx.blockItems : [];
+  const grouped = dialect === "powershell" && args.some((a) => /^["']|,/.test(a)) ? [args.flatMap(listItems)] : [];
+  const readings = [args, ...grouped, ...each.map((item) => keyArgs(after, ctx.blockItems, true, item))];
+  if (!readings.some((a) => keyTraversalReaches(name, a, dialect, command, ctx, bases))) return ALLOW;
+  return deny2(`'${name}' here would read, copy or pass on what is under a folder that holds RSCT's keys folder (~/.rsct/keys), which the agent must not read. Name a folder that does not contain ~/.rsct, or ask the developer to run it in their own terminal`);
+}
+function listItems(value) {
+  return value.split(",").map((v) => v.trim().replace(/^(["'])([\s\S]*)\1$/, "$2")).filter((v) => v.length > 0);
+}
+function keyTraversalReaches(name, args, dialect, command, ctx, bases) {
+  const t = traversalOf(name, args, dialect, ctx.pipeRoots);
+  if (t === null) return false;
+  if (t.lists && listsToScreen(args, dialect, command, ctx)) return false;
+  return t.roots.some((r) => bases.some((base) => coversRsctFolder(r, base, ctx.keyFolders)));
+}
+function denyRsctFolderChange() {
+  return deny2("a change of folder into ~/.rsct is refused: from there RSCT's keys folder (~/.rsct/keys) is one relative path away, and the agent must not read those keys. Name the file you need under ~/.rsct from where you are, or ask the developer");
+}
+function keyFolderChange(name, after, dialect, bases, ctx, wrapped = false) {
+  const folder = ctx.folder;
+  const kept = bases.filter((b) => b !== void 0);
+  if (name === "popd" || name === "pop-location") {
+    const stack = folder.keyStack ?? [];
+    if (stack.length > 0) {
+      const popped = stack[stack.length - 1];
+      setKeyBases(folder, wrapped ? [.../* @__PURE__ */ new Set([...kept, ...popped ?? []])] : popped);
+      if (!wrapped) folder.keyStack = stack.slice(0, -1);
+    }
+    return ALLOW;
+  }
+  const named = folderTarget(after, dialect);
+  const marker = named?.value === "$RSCT_CMD_VALUE";
+  const hint = marker ? after[after.indexOf(named) + 1] : void 0;
+  if (hint !== void 0 && ctx.reading === "guessed") return keyFolderMaybe(hint.value, bases, ctx);
+  const bare = marker && hint === void 0;
+  const target = hint !== void 0 ? keyText(hint) : named === void 0 || bare ? void 0 : keyText(named);
+  if (target !== void 0 && bases.some((base) => entersRsctFolder(target, base, ctx.keyFolders))) return denyRsctFolderChange();
+  const pushes = name === "pushd" || name === "push-location";
+  if (pushes && !wrapped) folder.keyStack = [...folder.keyStack ?? [], kept];
+  if (target === void 0 && dialect === "powershell" && pushes) return ALLOW;
+  const home = target === void 0 && !pushes && !(bare && ctx.reading === "guessed");
+  const moved = home ? [...ctx.keyFolders.homes] : target === void 0 || target === "-" ? void 0 : nextKeyBases(target, bases, ctx.keyFolders) ?? void 0;
+  const stays = wrapped || hint !== void 0 || bare || home && dialect === "powershell" || dialect === "bash" && named !== void 0 && after.indexOf(named) + 1 < after.length;
+  setKeyBases(folder, stays ? [.../* @__PURE__ */ new Set([...kept, ...moved ?? []])] : moved);
+  return ALLOW;
+}
+function keyFolderMaybe(place, bases, ctx) {
+  if (bases.some((base) => entersRsctFolder(place, base, ctx.keyFolders))) return denyRsctFolderChange();
+  const drive = /^[a-z]:/i.exec(place)?.[0].toLowerCase();
+  const next = bases.flatMap((base) => {
+    const moved = nextKeyBases(place, [base], ctx.keyFolders) ?? [];
+    if (base === void 0 || drive === void 0) return moved;
+    const here = /^[a-z]:/i.exec(base)?.[0].toLowerCase();
+    return here === drive ? moved : here === void 0 ? [base, ...moved] : [base];
+  });
+  setKeyBases(ctx.folder, next.length > 0 ? [...new Set(next)] : void 0);
+  return ALLOW;
+}
+var MAX_KEY_BASES = 64;
+var RUNS_IN_THIS_SHELL = /* @__PURE__ */ new Set(["command", "builtin", "time", "&", "."]);
+function setKeyBases(folder, bases) {
+  if (bases === void 0 || bases.length > MAX_KEY_BASES) delete folder.keyBases;
+  else folder.keyBases = bases;
+}
+function listsToScreen(args, dialect, command, ctx) {
+  if (ctx.feeds === true || ctx.captured === true) return false;
+  if (command.some((x) => x.kind === "word" && x.redirect === true && x.stdin !== true && x.side !== true && !isNullTarget(x.value))) return false;
+  if (dialect !== "powershell") return true;
+  return !(ctx.units[ctx.units.length - 1]?.words ?? "").includes("\n") && !args.some((a) => POWERSHELL_CAPTURE.test(a));
+}
+var POWERSHELL_CAPTURE = /^-(?:outv[a-z]*|ov|pi[a-z]*|pv)(?::|$)/i;
 function denyHooksOff() {
   return deny2("a command that mentions disableAllHooks is refused: switching Claude Code hooks off is the developer's own edit");
 }
@@ -6376,7 +7392,8 @@ function judgeCommand(text, options = {}) {
     units: [],
     late: { verdict: null },
     platform: options.platform ?? process.platform,
-    hostDialect: options.dialect ?? "bash"
+    hostDialect: options.dialect ?? "bash",
+    keyFolders: keyFolders(options.homes ?? defaultKeyHomes(), options.platform ?? process.platform)
   };
   let v;
   try {
@@ -6429,7 +7446,8 @@ function decideTerminal(rawStdin, env, cwd, judge = {}) {
       dialect,
       cwd: callCwd,
       database: switches.database,
-      databaseTestGuard: switches.test
+      databaseTestGuard: switches.test,
+      homes: defaultKeyHomes(env)
     });
     if (verdict.verdict === "allow") return { exitCode: 0, message: null };
     return refuse2(verdict.reason);

@@ -27292,6 +27292,8 @@ var SECRET_KEY_PATTERN = /\b(jwt[._-]?secret|api[._-]?key|secret|token|password|
 var SECRET_VALUE_PATTERNS = [
   /^sk-[a-zA-Z0-9]{20,}$/,
   /^AKIA[0-9A-Z]{16}$/,
+  /^ntn_[A-Za-z0-9]{40,}$/,
+  /^secret_[A-Za-z0-9]{40,}$/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/
 ];
 function maskIfSecret(key, value) {
@@ -27309,6 +27311,8 @@ function maskIfSecret(key, value) {
 var LINE_VALUE_PATTERNS = [
   /\bsk-[a-zA-Z0-9]{20,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
+  /\bntn_[A-Za-z0-9]{40,}\b/,
+  /\bsecret_[A-Za-z0-9]{40,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/
 ];
 function compileExtraPatterns(patternStrings) {

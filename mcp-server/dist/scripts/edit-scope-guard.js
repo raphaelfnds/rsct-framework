@@ -4898,6 +4898,49 @@ function judgeProtectedPath(absolutePath) {
     current = up;
   }
 }
+var KEY_READ_RULE = "Read(~/.rsct/keys/**)";
+var GREP_LONG = /* @__PURE__ */ new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "--group-separator"]);
+var SEARCH_LONG = /* @__PURE__ */ new Set([
+  ...GREP_LONG,
+  "--glob",
+  "--iglob",
+  "--type",
+  "--type-not",
+  "--threads",
+  "--replace",
+  "--encoding",
+  "--max-columns",
+  "--max-depth",
+  "--ignore-file",
+  "--pre",
+  "--pre-glob",
+  "--sort",
+  "--sortr",
+  "--path-separator",
+  "--type-add",
+  "--type-clear",
+  "--context-separator",
+  "--field-match-separator",
+  "--field-context-separator",
+  "--dfa-size-limit",
+  "--regex-size-limit",
+  "--max-filesize",
+  "--engine",
+  "--colors",
+  "--hostname-bin",
+  "--hyperlink-format",
+  "--ignore-dir",
+  "--ignore",
+  "--depth",
+  "--path-to-ignore",
+  "--pager",
+  "--file-search-regex",
+  "--match",
+  "--type-set"
+]);
+new Set([...SEARCH_LONG, "--color", "--maxdepth", "--generate"].filter((f) => f !== "--ignore"));
+var COUNTED_LONG = /* @__PURE__ */ new Set(["--after", "--before", "--context", "--proximate"]);
+new Set([...SEARCH_LONG].filter((f) => !COUNTED_LONG.has(f)));
 var MANAGERS = /* @__PURE__ */ new Map([
   ["npm", "npm"],
   ["pnpm", "pnpm"],
@@ -5299,6 +5342,12 @@ function rsctEntries(json) {
   }
   return found;
 }
+function holdsKeyRule(json) {
+  const permissions = json?.permissions;
+  if (!permissions || typeof permissions !== "object" || Array.isArray(permissions)) return false;
+  const deny = permissions.deny;
+  return Array.isArray(deny) && deny.includes(KEY_READ_RULE);
+}
 function hooksShape(hooks) {
   if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) return stable(hooks);
   const shaped = {};
@@ -5388,6 +5437,12 @@ function judgeSettingsWrite(toolName, input, filePath, read = readOrNull, config
         };
       }
     }
+  }
+  if (holdsKeyRule(beforeJson) && !holdsKeyRule(afterJson)) {
+    return {
+      block: true,
+      reason: `this write would remove ${KEY_READ_RULE} from permissions.deny, or leave the file unreadable, and that rule keeps the agent out of the folder where RSCT keeps keys; that is the developer's own edit, or /rsct-uninstall`
+    };
   }
   if (!afterJson) {
     if (/"env"\s*:/i.test(decodedAfter)) {
