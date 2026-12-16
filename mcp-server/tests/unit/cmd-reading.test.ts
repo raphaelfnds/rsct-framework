@@ -302,6 +302,20 @@ describe('cmdReadings — folder changes in the imitation', () => {
     expect(anyHas(text, UNKNOWN)).toBe(true)
   })
 
+  it('names the folder of a cd to a drive without /d after the folder it does not know, for the keys check (reddens if the imitation drops it)', () => {
+    expect(anyHas(r`cd D:\w & x`, `${UNKNOWN} 'D:\\w'\n'x'`)).toBe(true)
+    expect(anyHas('cd D:foo & x', `${UNKNOWN} '`)).toBe(false)
+  })
+
+  it('names the folder of a glued cd.. or cd\\ after the folder it does not know, for the keys check (reddens if the imitation drops it)', () => {
+    expect(anyHas('cd.. & x', `${UNKNOWN} '..'\n'x'`)).toBe(true)
+    expect(anyHas(r`cd\ & x`, `${UNKNOWN} '\\'\n'x'`)).toBe(true)
+    expect(anyHas('CHDIR.. & x', `${UNKNOWN} '..'\n'x'`)).toBe(true)
+    expect(anyHas(r`cd\Users & x`, `${UNKNOWN} '`)).toBe(false)
+    expect(anyHas('if 1==1 cd.. & x', `${UNKNOWN} '`)).toBe(false)
+    expect(anyHas('cd.. y & x', `${UNKNOWN} '`)).toBe(false)
+  })
+
   it('runs a command started with start /d in a folder it does not know (reddens if the imitation drops the folder of start /d)', () => {
     expect(anyHas(r`start /d C:\w x`, `( ${UNKNOWN} && 'x' )`)).toBe(true)
     expect(anyHas('start /d %W% x', `( ${UNKNOWN} && `)).toBe(true)

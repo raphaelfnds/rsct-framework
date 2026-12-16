@@ -12,6 +12,54 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The agent cannot read the folder where RSCT keeps keys** (#164, ADR-056). `/rsct-setup` adds
+  `Read(~/.rsct/keys/**)` to `permissions.deny` in `.claude/settings.json`, so Claude Code refuses
+  the agent's `Read`, `Grep` and `Glob` there. The edit guard refuses a write that removes that rule,
+  and `/rsct-uninstall` removes it. In every RSCT project, the terminal guard refuses a command that
+  names `~/.rsct/keys`, reaches it through a glob, a home variable or a relative path, or changes
+  folder into `~/.rsct`. It also refuses a recursive read, copy or archive whose source is `~/.rsct`
+  or a folder above it (`grep -r`, `rg`, `find … -exec`, `tar`, `cp -r`, `Get-ChildItem -Recurse`
+  piped on or kept in a variable, `Get-Item ~\.rsct | Copy-Item -Recurse`, `robocopy`, `dir /s`, and
+  the others the server README lists), also when the folder comes in a PowerShell comma list, a
+  leading brace (`{~/.ssh,~/.rsct}`), `$_` in a script block or a wildcard filter of a recursive walk
+  (`gci -r ~\*.json`). Listing names on the screen still passes.
+- The secrets scan and the masking of environment values recognise a Notion key (`ntn_…`, and the
+  older `secret_…`) (#164).
+- `uninstall-framework.sh` says, before it removes anything, that `~/.rsct/keys` goes with the rest
+  when it exists (#164).
+
+### Changed
+
+- **Upgrading:** run `/rsct-setup` in each project to get the rule and the new guard (#164). A
+  search, copy, archive or comparison of the home folder (`grep -r x ~`, `grep -r x` run there,
+  `tar czf x.tgz ~`, `git diff ~ /tmp/x`, or `grep -r x .*` from a project right under it) is now refused:
+  name the folder you mean. So is a copy, move, archive or recursive read of the `{}` of `find -exec`,
+  `xargs -I{}` or `parallel` run from the home folder (`find ~/Downloads -name '*.pdf' -exec mv {} ~/Docs/ \;`):
+  run it from the folder it works in. When `permissions` in `.claude/settings.json` is not an object or
+  `permissions.deny` is not a list, setup still registers the terminal guard, leaves them as they
+  are, and ends with an error that names the file; fix it and run `/rsct-setup` again. A
+  `settings.json` that is not a JSON object (`[]`, `null`) is left untouched with an error, as
+  malformed JSON is.
+- In PowerShell, `Set-Location -Path:<folder>` (a value joined by a colon, also `-LiteralPath:` and
+  `Push-Location -Path:`) now changes the folder the terminal guard follows, as PowerShell does: a
+  `npm run` after it is judged against that folder's `package.json`, not the home folder's (#164).
+- The terminal guard reads a wrapper option that may or may not take the next word both ways, so the
+  program after it is judged in each reading: `xargs -J`, `-R`, `-S`, `--max-lines` and `--eof`,
+  options written together whose last letter takes a value (`xargs -tI {}`, `sudo -Eu root`),
+  `stdbuf --output L`, `sudo -R` and long options shortened to a prefix (`timeout --sig KILL`). So
+  `ls | xargs -tI {} bash -c 'echo {}'` is now refused, as `ls | xargs -I {} sh -c 'echo {}'` already
+  was, and so is `echo 'git push' | sudo FOO=1 sh`, a program behind a variable `sudo` or `time` sets. The folder
+  the guard follows still moves only as before, and a `cd` behind a wrapper (`nice cd /tmp`, also
+  `FOO=1 time cd /tmp`), which does not change the shell's folder, keeps the folder before it for the keys
+  check. A `package.json` that the package manager, or a program run by `find -exec` or `watch`, writes in
+  another reading counts as written. A command in which more than 64 words are programs or wrappers only
+  in another reading, an argument line with more than 64 such programs, or one the database rule would
+  unwrap into more than 256 programs, or into more than 64 from one word and the 64 words after it, is
+  refused. A long command read in dozens of ways can take the guard seconds, and past its 5 s budget it
+  is refused, as any command it cannot judge in time (#164).
+
 ## [2.30.0] - 2026-12-14
 
 ### Added

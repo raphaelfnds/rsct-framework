@@ -205,6 +205,10 @@ if [ -n "$PRESENT_RSCT_HOME" ]; then
   if [ -n "$PRESENT_MCP_COPY" ]; then
     echo "             except $MCP_HOME — the rsct-mcp companion's files"
   fi
+  if [ -d "$RSCT_HOME/keys" ] || [ -L "$RSCT_HOME/keys" ]; then
+    echo "             including $RSCT_HOME/keys — the access keys saved for RSCT"
+    echo "             (a Notion key, for one). Copy them elsewhere first if you still need them."
+  fi
 fi
 for cmd in "${PRESENT_COMMANDS[@]}"; do
   echo "Will remove: $CLAUDE_COMMANDS_DIR/$cmd.md"

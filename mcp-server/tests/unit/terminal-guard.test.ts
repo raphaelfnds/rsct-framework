@@ -884,3 +884,110 @@ describe('judgeCommand — ANSI-C quoting (REVIEW #91)', () => {
     expect(verdictOf("echo $'it\\'s'")).toBe('allow')
   })
 })
+
+describe('judgeCommand — a wrapper option read both ways (#164)', () => {
+  const DB = { dialect: 'bash' as ShellDialect, resolveAlias: NO_ALIASES, database: true }
+
+  it('a word after xargs -J, -R or -S is still judged as the program, as it was before', () => {
+    expect(verdictOf('echo a | xargs -J sh echo x')).toBe('deny')
+    expect(verdictOf('echo a | xargs -R sh echo x')).toBe('deny')
+    expect(verdictOf('echo a | xargs -S sh echo x')).toBe('deny')
+  })
+
+  it('a program that --max-lines may leave as the next word is judged in an argument and in an argument line', () => {
+    expect(judgeCommand("foo xargs --max-lines psql -c 'drop table t'", DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "xargs --max-lines psql -c 'drop table t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand("foo xargs --max-lines psql -c 'select 1'", DB).verdict).toBe('allow')
+  })
+
+  it('a program found only in another reading of an argument line is judged as a whole and as before', () => {
+    expect(judgeCommand(`myprog "xargs -tI {} mysql -e '-- x' 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`myprog "sudo -Eu root mysql -e '-- x' 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "xargs -J A mysql -e '-- x' 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "xargs -J A sudo -u mysql -e '-- x' 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "xargs -tI {} -r mysql -e 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "xargs -tI {} psql ${'-v a=1 '.repeat(40)}-c 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "xargs -tI {} -r mysql -e 'select 1'"`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo "xargs -tI {} psql ${'-v a=1 '.repeat(40)}-c 'select 1'"`, DB).verdict).toBe('allow')
+    expect(judgeCommand('foo "xargs -tI {} migrate -path db -database postgres://x up"', DB).verdict).toBe('deny')
+    expect(judgeCommand('foo "xargs -tI {} migrate -path db -database postgres://x version"', DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo "sudo -Eu x django-admin migrate ${'a '.repeat(70)}--plan"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "time FOO=1 flask db upgrade ${'a '.repeat(70)}--sql"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "sudo -Eu x django-admin migrate --plan ${'a '.repeat(70)}"`, DB).verdict).toBe('allow')
+  })
+
+  it('a mysql word that ends no reading of an argument line is judged on its statements only, as before', () => {
+    expect(judgeCommand(`tmux send-keys -t db "ssh db mysql --table -e 'show tables'" Enter`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo "x mysql --table -e 'select 1'"`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo "x mariadb --ssl-mode REQUIRED -e 'select 1'"`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo "x mysql -e 'DROP TABLE t'"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "mysql -e '-- x' 'DROP TABLE t'"`, DB).verdict).toBe('allow')
+  })
+
+  it('stdbuf --output, sudo -R and abbreviated long options may take the next word too', () => {
+    expect(verdictOf("echo 'git push' | stdbuf --output L sh")).toBe('deny')
+    expect(verdictOf("echo 'git push' | sudo -R / sh")).toBe('deny')
+    expect(verdictOf("echo 'git push' | sudo -nR / sh")).toBe('deny')
+    expect(verdictOf("echo 'git push' | sudo -Ru root sh")).toBe('deny')
+    expect(verdictOf("echo 'git push' | timeout --sig KILL 5 sh")).toBe('deny')
+    expect(verdictOf("echo 'git push' | xargs -d '\\n' --max-a 1 sh -c")).toBe('deny')
+    expect(verdictOf('stdbuf --output=L ls')).toBe('allow')
+    expect(verdictOf('timeout --signal KILL 5 ls')).toBe('allow')
+    expect(verdictOf('sudo --preserve-env ls')).toBe('allow')
+    expect(verdictOf('xargs --null --max-args 1 echo < list')).toBe('allow')
+  })
+
+  it('wrappers behind wrappers in every reading are judged once each, within one budget per command and per argument line', () => {
+    const block = (n: number): string => 'xargs ' + '-tI uv '.repeat(n) + 'run '
+    expect(judgeCommand(block(5).repeat(4) + 'psql -c "SELECT 1"', DB).verdict).toBe('allow')
+    expect(judgeCommand(block(5).repeat(4) + 'psql -c "DROP TABLE t"', DB).verdict).toBe('deny')
+    expect(judgeCommand(block(40).repeat(4) + 'psql -c "SELECT 1"', DB)).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/more than 64 ways/) })
+    expect(judgeCommand(block(10).repeat(4) + 'psql -c "SELECT 1"', DB)).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/more than 64 ways/) })
+    expect(judgeCommand(`foo "${block(5).repeat(4)}psql -c 'SELECT 1'"`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo "${block(10).repeat(4)}psql -c 'SELECT 1'"`, DB)).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/more than 64 ways/) })
+  }, 30000)
+
+  it('a variable that sudo or time sets before the program does not hide it', () => {
+    expect(verdictOf("echo 'git push' | sudo FOO=1 sh")).toBe('deny')
+    expect(verdictOf("echo 'git push' | sudo -u root FOO=1 bash")).toBe('deny')
+    expect(verdictOf("echo 'git push' | time FOO=1 sh")).toBe('deny')
+    expect(judgeCommand("echo 'DROP TABLE t' | time FOO=1 psql", DB).verdict).toBe('deny')
+    expect(verdictOf('sudo FOO=1 ls')).toBe('allow')
+    expect(verdictOf('time LC_ALL=C ls')).toBe('allow')
+  })
+
+  it('a login shell or a script program found only in another reading is judged', () => {
+    expect(verdictOf("echo 'git push' | sudo -Eu root sudo -s")).toBe('deny')
+    expect(verdictOf("echo 'git push' | stdbuf --output L sudo -s")).toBe('deny')
+    expect(verdictOf("echo 'git push' | stdbuf --output L script")).toBe('deny')
+    expect(verdictOf('stdbuf --output L sudo -u www-data ls')).toBe('allow')
+  })
+
+  it('wrappers inside wrappers read in more than 64 ways are refused in time', () => {
+    const level = (l: string, n: number): string => `xargs ${Array.from({ length: n }, (_, i) => `-J ${l}${i}/uv`).join(' ')} run `
+    const many = { verdict: 'deny', reason: expect.stringMatching(/more than 64 ways/) }
+    expect(judgeCommand(`uv run xargs ${Array.from({ length: 505 }, (_, i) => `-J p${i}/uv`).join(' ')} run xargs ${'-J uv '.repeat(505)}run psql -c SELECT`, DB)).toMatchObject(many)
+    expect(judgeCommand(`uv run ${['p', 'q', 'r'].map((l) => level(l, 41)).join('')}psql -c SELECT`, DB)).toMatchObject(many)
+    expect(judgeCommand(`foo "uv run ${['p', 'q', 'r'].map((l) => level(l, 41)).join('')}psql -c SELECT"`, DB)).toMatchObject(many)
+    expect(judgeCommand(`foo "uv run xargs ${Array.from({ length: 1500 }, (_, i) => `-J p${i}/uv`).join(' ')} run xargs ${'-J uv '.repeat(1500)}run psql -c SELECT"`, DB)).toMatchObject(many)
+    expect(judgeCommand(`foo "${'xargs -J herd '.repeat(32)}${'nice '.repeat(8000)}psql -c SELECT"`, DB)).toMatchObject(many)
+    expect(judgeCommand(`xargs ${'-J foo '.repeat(63)}bar "${'xargs -J herd '.repeat(32)}${'nice '.repeat(1000)}psql -c SELECT"`, DB)).toMatchObject(many)
+    expect(judgeCommand(`xargs ${'-J uv '.repeat(63)}run ${level('b', 64)}xargs ${'-I x '.repeat(880)}psql -c "SELECT 1"`, DB)).toMatchObject(many)
+    expect(judgeCommand(`uv run ${level('p', 65)}psql -c SELECT`, DB)).toMatchObject(many)
+    expect(judgeCommand(`uv run ${level('p', 64)}psql -c SELECT`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`uv run ${['p', 'q'].map((l) => level(l, 12)).join('')}psql -c SELECT`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`uv run ${['p', 'q'].map((l) => level(l, 12)).join('')}psql -c "DROP TABLE t"`, DB).verdict).toBe('deny')
+    expect(judgeCommand(`foo "x ${'herd sudo -R '.repeat(5000)}"`, DB)).toMatchObject(many)
+    expect(judgeCommand(`foo ${'herd xargs -J '.repeat(682)}`, DB)).toMatchObject(many)
+    expect(judgeCommand(`foo "x ${'herd sudo -R '.repeat(3)}psql -c SELECT"`, DB).verdict).toBe('allow')
+    expect(judgeCommand(`foo x ${'herd xargs -J '.repeat(3)}psql -c "DROP TABLE t"`, DB).verdict).toBe('deny')
+  }, 30000)
+
+  it('more than 64 readings of wrapper options is refused, 64 is read', () => {
+    expect(verdictOf(`echo x | xargs ${'-tn 1 '.repeat(64)}echo hi`)).toBe('allow')
+    expect(verdictOf(`echo x | xargs ${'-tn 1 '.repeat(65)}echo hi`)).toBe('deny')
+    expect(judgeCommand(`foo "${'xargs -tI herd '.repeat(200)}psql -c SELECT"`, DB)).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/more than 64 ways/) })
+    expect(verdictOf(`foo "xargs ${'-tn 1 '.repeat(64)}echo hi"`)).toBe('allow')
+    expect(verdictOf(`foo "xargs ${'-tn 1 '.repeat(65)}echo hi"`)).toBe('deny')
+  })
+})

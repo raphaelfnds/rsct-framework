@@ -14,6 +14,8 @@ export const SECRET_KEY_PATTERN =
 export const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /^sk-[a-zA-Z0-9]{20,}$/,
   /^AKIA[0-9A-Z]{16}$/,
+  /^ntn_[A-Za-z0-9]{40,}$/,
+  /^secret_[A-Za-z0-9]{40,}$/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const
 
@@ -44,6 +46,8 @@ export function maskIfSecret(key: string, value: string): MaskResult {
 const LINE_VALUE_PATTERNS: readonly RegExp[] = [
   /\bsk-[a-zA-Z0-9]{20,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
+  /\bntn_[A-Za-z0-9]{40,}\b/,
+  /\bsecret_[A-Za-z0-9]{40,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
 ] as const
 

@@ -183,6 +183,13 @@ describe('terminal guard — a Laravel test run that changes how PHP or Laravel 
   )
 
   it.each([
+    'winpty sudo -Eu uv -Eg run --python php -c/tmp/evil.ini artisan test',
+    'winpty stdbuf --output uv --error run --python php -c/tmp/evil.ini artisan test',
+  ])('refuses %s, where another reading of the wrapper options reaches the same artisan through php (#164)', (command) => {
+    expect(judge(command, APP).verdict).toBe('deny')
+  })
+
+  it.each([
     'php -d auto_prepend_file=/tmp/x.php vendor/bin/phpunit',
     'php -dauto_prepend_file=/tmp/x.php artisan test',
     'php --define auto_prepend_file=/tmp/x.php artisan test',
@@ -293,4 +300,14 @@ describe('terminal guard — the Laravel environment reading only adds refusals'
       expect(judge(command, APP).verdict).toBe('allow')
     },
   )
+})
+
+describe('terminal guard — a Laravel test run another reading judges after its own change of folder (#164)', () => {
+  const NESTED = project({ ...BASE, 'sub/composer.json': BASE['composer.json']!, 'sub/artisan': BASE.artisan!, 'sub/vendor/autoload.php': '<?php\n', 'sub/phpunit.xml': PHPUNIT(THROWAWAY_ENV), 'sub/bootstrap/cache/config.php': '<?php return [];\n' })
+
+  it('is judged in the folder that reading reached', () => {
+    expect(reason('xargs --max-lines V "npx cd sub" php artisan test', NESTED)).toMatch(/bootstrap\/cache\/config\.php is present/)
+    expect(judge('xargs --max-lines V "npx ls sub" php artisan test', NESTED).verdict).toBe('allow')
+    expect(judge('php artisan test', NESTED).verdict).toBe('allow')
+  })
 })

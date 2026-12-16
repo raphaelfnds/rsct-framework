@@ -445,3 +445,100 @@ describe('terminal guard — backslashes inside bash double quotes', () => {
     expect(judge('sh -c "git \\\\ push"').verdict).toBe('allow')
   })
 })
+
+describe('terminal guard — a change of folder behind a wrapper option read both ways (#164)', () => {
+  it.each([
+    'xargs -J x cd /tmp; npm run release',
+    'xargs -R 1 cd /tmp; npm run release',
+    'xargs -S 255 cd /tmp; npm run release',
+    'xargs -J x pushd /tmp; npm run release',
+    'xargs -J x cd /tmp && composer deploy',
+    'sudo FOO=1 cd /tmp; npm run release',
+    'xargs -J x npx cd packages/web; npm run release',
+    'sudo FOO=1 npx cd packages/web; npm run release',
+  ])('the folder moves only where it moved before: %s is refused', (command) => {
+    expect(judge(command).verdict).toBe('deny')
+  })
+
+  it('a program found only in another reading does not move the folder the next command is judged in', () => {
+    expect(judge('xargs -J x nice npx cd packages/web; npm run release', { database: true }).verdict).toBe('deny')
+    for (const c of ['winpty xargs -J x npx cd packages/web; npm run release', 'uv run xargs -J x npx cd packages/web; npm run release', 'cross-env FOO=1 xargs -J x npx cd packages/web; npm run release', 'dotenv -- sudo -Eu root npx cd packages/web; npm run release', 'winpty stdbuf --output L npx cd packages/web && npm run release']) {
+      expect(judge(c, { database: true }).verdict, c).toBe('deny')
+    }
+    expect(judge('winpty npx cd packages/web; npm run release', { database: true }).verdict).toBe('allow')
+    expect(judge('nice npx cd packages/web; npm run release', { database: true }).verdict).toBe('allow')
+    expect(judge('npx cd packages/web; npm run release').verdict).toBe('allow')
+    expect(judge('xargs -J x npx cd packages/web').verdict).toBe('allow')
+  })
+
+  it.each([
+    'tmux send-keys "npm run build" Enter "npm pkg set scripts.build=x" Enter "npm run build" Enter',
+    'foo "npm run build" "npm pkg set scripts.build=x" "npm run build"',
+  ])('an argument line repeated after a package.json write is judged again: %s is refused', (command) => {
+    expect(judge(command).verdict).toBe('deny')
+  })
+
+  it('the same argument line without the write in between is still allowed', () => {
+    expect(judge('foo "npm run build" "npm test" "npm run build"').verdict).toBe('allow')
+  })
+
+  it('a word another reading judges after its own package.json write is judged again in that reading', () => {
+    expect(judge('xargs --max-lines V "npm pkg set scripts.build=x" "npm run build"').verdict).toBe('deny')
+    expect(judge('xargs --max-lines V "npm pkg set scripts.build=x" npm run build').verdict).toBe('deny')
+    expect(judge('xargs --max-lines V "npm test" "npm run build"').verdict).toBe('allow')
+    expect(judge('xargs --max-lines V "npm test" npm run build').verdict).toBe('allow')
+  })
+
+  it('an argument line after a change of folder in another argument line is judged in that folder, as before', () => {
+    expect(judge('xargs -J x foo "npx cd packages/web" "npm run release"').verdict).toBe('allow')
+    expect(judge('xargs -J x foo "npm run release"').verdict).toBe('deny')
+  })
+
+  it.each([
+    'tmux send-keys "xargs --eof npx cd packages/web; npm run release" Enter',
+    'tmux send-keys "xargs --max-lines npx cd packages/web; npm run release" Enter',
+    'tmux send-keys "xargs --eof npx cd packages/web" Enter "npm run release" Enter',
+    `tmux send-keys "xargs -J x npx ${'--yes '.repeat(64)}cd packages/web; npm run release" Enter`,
+  ])('a program found only in another reading of an argument line does not move the folder: %s is refused', (command) => {
+    expect(judge(command).verdict).toBe('deny')
+  })
+
+  it('an argument line moves the folder once, where it moved before', () => {
+    const tree = { '.git': null, 'package.json': pkg({ release: 'git push' }), 'w/w/package.json': pkg({ release: 'echo ok' }) }
+    expect(judge(`foo "xargs -J x npx cd w ${'a '.repeat(70)}" "npm run release"`, { tree }).verdict).toBe('deny')
+    expect(judge('tmux send-keys "npx cd packages/web; npm run release" Enter').verdict).toBe('allow')
+    expect(judge('tmux send-keys "xargs -J x npx cd packages/web; npm run release" Enter').verdict).toBe('allow')
+    expect(judge(`foo "xargs -J x npx cd packages/web ${'a '.repeat(70)}" "npm run release"`).verdict).toBe('allow')
+  })
+
+  it('a reading that starts from another state does not reuse what an earlier reading judged', () => {
+    expect(judge('xargs -J A -J find -J Y W -exec cp ../other/package.json . \\; "npm run build"').verdict).toBe('deny')
+    expect(judge('xargs -J A -J find -J Y W -exec cp ../other/x . \\; "npm run build"').verdict).toBe('allow')
+  })
+
+  it('a package file a launcher writes in another reading counts as written', () => {
+    expect(judge('xargs -J x find . -exec cp ../o/package.json . \\; ; npm run build').verdict).toBe('deny')
+    expect(judge('xargs -J x watch cp ../o/package.json . ; npm run build').verdict).toBe('deny')
+    expect(judge('xargs -J x find . -exec cp ../o/x . \\; ; npm run build').verdict).toBe('allow')
+    expect(judge('xargs -J x watch cp ../o/x . ; npm run build').verdict).toBe('allow')
+  })
+
+  it('a change of state early in a command with many readings is judged in time', () => {
+    const command = `sudo ${Array.from({ length: 63 }, (_, i) => `V${i}=1`).join(' ')} foo "npx cd packages/web" ${'env '.repeat(1975)}`
+    const start = performance.now()
+    expect(judge(command, { database: true }).verdict).toBe('allow')
+    expect(performance.now() - start).toBeLessThan(3000)
+  })
+
+  it('a package command that ends another reading of an argument line is judged on the next 64 words too, as before', () => {
+    expect(judge(`foo "xargs -J x npm run release ${'a '.repeat(70)}--prefix=packages/web"`).verdict).toBe('deny')
+    expect(judge(`foo "npm run release ${'a '.repeat(70)}--prefix=packages/web"`).verdict).toBe('allow')
+  })
+
+  it('a write and an alias definition after xargs -J are read where they were read before', () => {
+    expect(judge('xargs -J tee cat package.json; npm run build').verdict).toBe('deny')
+    expect(judge("xargs -J x echo 'BASH_ALIASES[ls]=git'").verdict).toBe('deny')
+    expect(judge('cd /tmp; npm run release').verdict).toBe('allow')
+    expect(judge('npm run build').verdict).toBe('allow')
+  })
+})

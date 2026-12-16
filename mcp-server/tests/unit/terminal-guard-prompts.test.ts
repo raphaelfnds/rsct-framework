@@ -42,5 +42,14 @@ describe('terminal guard — the framework\'s own prompt blocks still run', () =
         .map((b) => `${f}:${b.line} — ${b.v.verdict === 'deny' ? b.v.reason : ''}`)
       expect(refused).toEqual([])
     })
+
+    it(`allows every bash block of prompts/${f} run from a project under the home folder (#164)`, () => {
+      const options = { resolveAlias: () => ({ found: false as const }), database: true, cwd: '/home/dev/acme-api', homes: ['/home/dev'], platform: 'linux' }
+      const refused = bashBlocks(readFileSync(join(PROMPTS_DIR, f), 'utf8'))
+        .map((b) => ({ ...b, v: judgeCommand(b.code, options) }))
+        .filter((b) => b.v.verdict === 'deny')
+        .map((b) => `${f}:${b.line} — ${b.v.verdict === 'deny' ? b.v.reason : ''}`)
+      expect(refused).toEqual([])
+    })
   }
 })

@@ -485,6 +485,7 @@ function folderLine(name: string, args: CmdWord[], rooted: RootedFolders): strin
   if (targets.length > 1 || targets[0]!.dyn) return [FOLDER_UNKNOWN]
   const t = targets[0]!.v
   if (/^(\\\\|\/\/|\/d)/i.test(t)) return [FOLDER_UNKNOWN]
+  if (!withD && /^[a-z]:[\\/]/i.test(t)) return [`${FOLDER_UNKNOWN} ${q(t)}`]
   if (/^[a-z]:/i.test(t) && (!withD || !/^[a-z]:[\\/]/i.test(t))) return [FOLDER_UNKNOWN]
   const host = hostFolder(t)
   return host === null ? [FOLDER_UNKNOWN] : [rootedLine(`cd -- ${q(host)}`, FOLDER_UNKNOWN, t, rooted)]
@@ -507,6 +508,8 @@ function plainLines(words: CmdWord[], redir: string, folderKnown: boolean, real:
   if (words.length === 0) return []
   const head = words[0]!
   if (!head.dyn && FOLDER_NAMES.test(head.v)) return head.q || !folderKnown ? [FOLDER_UNKNOWN] : folderLine(head.v.toLowerCase(), words.slice(1), rooted)
+  const glued = folderKnown && words.length === 1 ? /^(?:cd|chdir)(\.\.|\\)$/i.exec(head.raw) : null
+  if (glued !== null) return [`${FOLDER_UNKNOWN} ${q(glued[1]!)}`]
   if (!head.dyn && (FOLDER_GLUED.test(head.raw) || /^[a-z]:$/i.test(head.v))) return [FOLDER_UNKNOWN]
   const rest = words.slice(1).map(quote)
   const lines = [[program(head, real), ...rest].join(' ') + redir]

@@ -603,3 +603,57 @@ describe('edit-scope hook — Claude Code files in the folder CLAUDE_CONFIG_DIR 
     expect(exitOf(join(root, 'other', 'commands', 'c.md'), '!`ls`\n', env, p)).toBe(0)
   })
 })
+
+describe('judgeSettingsWrite — the keys read rule stays in permissions.deny (#164)', () => {
+  const RULE = 'Read(~/.rsct/keys/**)'
+  const withRule = { permissions: { allow: ['Bash(ls)'], deny: ['Read(./.env)', RULE] } }
+  const write = (json: unknown): Record<string, unknown> => ({ content: JSON.stringify(json, null, 2) })
+
+  function files(): string[] {
+    return [join(project(null, withRule), '.claude', 'settings.json'), join(project(withRule), '.claude', 'settings.local.json')]
+  }
+
+  it('refuses a write that takes the rule out, changes it, or leaves the file unreadable', () => {
+    for (const file of files()) {
+      for (const after of [
+        { permissions: { allow: ['Bash(ls)'], deny: ['Read(./.env)'] } },
+        { permissions: { allow: ['Bash(ls)'] } },
+        {},
+        { permissions: { deny: RULE } },
+        { permissions: [RULE] },
+        { permissions: { deny: ['read(~/.rsct/keys/**)'] } },
+        { permissions: { deny: [` ${RULE}`] } },
+      ]) {
+        const v = judgeSettingsWrite('Write', write(after), file)
+        expect({ after, v }).toEqual({ after, v: { block: true, reason: expect.stringContaining(`would remove ${RULE} from permissions.deny`) } })
+      }
+      expect(blocked('Write', { content: `{"permissions": {"deny": ["${RULE}"]` }, file)).toBe(true)
+      expect(blocked('Edit', { old_string: `"${RULE}"`, new_string: '"Read(~/.rsct/keys/*)"' }, file)).toBe(true)
+      expect(blocked('MultiEdit', { edits: [{ old_string: `"${RULE}"`, new_string: '"x"' }, { old_string: '"x"', new_string: `"${RULE}"` }] }, file)).toBe(false)
+    }
+  })
+
+  it('allows a write that keeps the rule, wherever it sits in the list', () => {
+    for (const file of files()) {
+      expect(blocked('Write', write({ permissions: { deny: [RULE, 'Read(./.env)', 'Bash(rm:*)'] } }), file)).toBe(false)
+      expect(blocked('Edit', { old_string: '"Bash(ls)"', new_string: '"Bash(ls)", "Bash(npm test)"' }, file)).toBe(false)
+      expect(blocked('Write', write({ model: 'x', permissions: { deny: [RULE, RULE] } }), file)).toBe(false)
+    }
+  })
+
+  it('leaves a file that never held the rule to the other checks', () => {
+    const file = join(project({ permissions: { deny: ['Read(./.env)', 'Read(~/.rsct/keys/*)'] } }), '.claude', 'settings.local.json')
+    expect(blocked('Write', write({ permissions: { deny: [] } }), file)).toBe(false)
+    expect(blocked('Write', write({ permissions: { deny: [RULE] } }), file)).toBe(false)
+    expect(blocked('Write', write({}), join(project(null), '.claude', 'settings.json'))).toBe(false)
+  })
+
+  it('refuses through the edit-scope hook in a project with no .rsct.json', () => {
+    const root = project(null, withRule)
+    const file = join(root, '.claude', 'settings.json')
+    const d = decide(JSON.stringify({ tool_name: 'Write', tool_input: { file_path: file, content: '{}' }, cwd: root }), { CLAUDE_PROJECT_DIR: root }, root)
+    expect(d.exitCode).toBe(2)
+    expect(d.message).toContain('[rsct] Edit blocked (claude_settings)')
+    expect(d.message).toContain(RULE)
+  })
+})

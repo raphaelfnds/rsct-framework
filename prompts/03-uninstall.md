@@ -450,6 +450,7 @@ For each Category B item, the dev will choose:
 | `hooks.SessionStart[]` entries in `.claude/settings.json` matching the sanitizer marker | **remove** | yes (closes the §C-gated ceiling cleanly) | dev may choose to keep for staged uninstall |
 | `hooks.PreToolUse[]` entries matching the `edit-scope-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every edit |
 | `hooks.PreToolUse[]` entries matching the `terminal-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every terminal command |
+| The `Read(~/.rsct/keys/**)` entry in `permissions.deny`, in `.claude/settings.json` and `.claude/settings.local.json` (#164) | **remove** | yes (4.V.a1 — by exact value; `deny` and `permissions` go when they end up empty) | none — it belongs with the terminal guard that 4.V.a1 removes |
 | `.rsct/scripts/sanitize-permissions.js` | **remove** | yes | none — pure framework code |
 | `.rsct/scripts/edit-scope-guard.js` | **remove** | yes (with `.rsct/scripts/`) | none — pure framework code |
 | `.rsct/scripts/terminal-guard.js` | **remove** | yes (with `.rsct/scripts/`, after 4.V.a1) | none — pure framework code |
@@ -558,7 +559,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `.rsct/scripts/sanitize-permissions.js` | `01-setup.md: Phase 4.V.b executing canonical sanitizer script copy` | `remove` | `Phase 4.V.b removing .rsct/scripts/` | `none` | `.rsct/scripts/` |
 | SessionStart hook in `.claude/settings.json` | `01-setup.md: Phase 4.V.c executing canonical structured-merge SessionStart hook install` | `remove` | `Phase 4.V.a executing canonical structured-merge SessionStart hook scrub` | `bash/block-smoke.test.ts` | `SessionStart sanitizer hook` |
 | `.rsct/scripts/edit-scope-guard.js` and its PreToolUse hook | `01-setup.md: Phase 4.V.d executing canonical edit-scope guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
-| `.rsct/scripts/terminal-guard.js` and its PreToolUse hook | `01-setup.md: Phase 4.V.e executing canonical terminal guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
+| `.rsct/scripts/terminal-guard.js`, its PreToolUse hook and the keys read rule | `01-setup.md: Phase 4.V.e executing canonical terminal guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
 | `rsct` entry in `.mcp.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a2 scrubbing project-scope rsct from .mcp.json` | `bash/block-smoke.test.ts` | `rsct server entry in .mcp.json` |
 | `rsct` approval in `.claude/settings.local.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a3 scrubbing the project MCP approval` | `bash/block-smoke.test.ts` | `rsct approval in .claude/settings.local.json` |
 | `read-only` | `02-canonical-source.md: Phase 1.1 executing canonical discovery probe (remote/org/app/universe identity)` | `read-only` | `none` | `none` | `-` |
@@ -1356,7 +1357,10 @@ hook. The order matters: a registered guard whose script is gone refuses every
 call it matches (it fails closed), so the entries go first and the scripts
 after. Both guard entries go whenever this phase runs, from
 `.claude/settings.json` and from `.claude/settings.local.json` (where a
-developer may have moved them), because 4.V.b removes their scripts.
+developer may have moved them), because 4.V.b removes their scripts. The same
+step removes the exact `Read(~/.rsct/keys/**)` entry that setup 4.V.e added to
+`permissions.deny` (#164), from both files; `deny` and `permissions` go when
+they end up empty, and every other rule stays.
 
 ```bash
 echo "  CHECKPOINT: Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub"
@@ -1378,46 +1382,63 @@ for SETTINGS_PATH in "$(pwd)/.claude/settings.json" "$(pwd)/.claude/settings.loc
       console.error("WARN: " + target + " is malformed JSON — PreToolUse guard scrub skipped. The developer fixes it in their own editor.");
       process.exit(0);
     }
-    if (!settings.hooks || !Array.isArray(settings.hooks.PreToolUse)) {
-      console.log("No PreToolUse hooks present — nothing to scrub.");
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+      console.log("No RSCT entry in " + target + " — nothing to scrub.");
       process.exit(0);
     }
+    const KEY_RULE = "Read(~/.rsct/keys/**)";
+    let unruled = 0;
+    const perms = settings.permissions;
+    if (perms && typeof perms === "object" && !Array.isArray(perms) && Array.isArray(perms.deny)) {
+      const keptRules = perms.deny.filter(r => r !== KEY_RULE);
+      unruled = perms.deny.length - keptRules.length;
+      if (unruled > 0) {
+        if (keptRules.length > 0) perms.deny = keptRules;
+        else delete perms.deny;
+        if (Object.keys(perms).length === 0) delete settings.permissions;
+      }
+    }
     let removed = 0;
-    const remainingGroups = [];
-    for (const group of settings.hooks.PreToolUse) {
-      if (!group || !Array.isArray(group.hooks)) {
-        remainingGroups.push(group);
-        continue;
-      }
-      const keptHooks = group.hooks.filter(h => {
-        if (h && typeof h.command === "string" && MARKERS.some(m => h.command.indexOf(m) !== -1)) {
-          removed++;
-          return false;
+    if (settings.hooks && Array.isArray(settings.hooks.PreToolUse)) {
+      const remainingGroups = [];
+      for (const group of settings.hooks.PreToolUse) {
+        if (!group || !Array.isArray(group.hooks)) {
+          remainingGroups.push(group);
+          continue;
         }
-        return true;
-      });
-      if (keptHooks.length > 0) {
-        remainingGroups.push({ ...group, hooks: keptHooks });
+        const keptHooks = group.hooks.filter(h => {
+          if (h && typeof h.command === "string" && MARKERS.some(m => h.command.indexOf(m) !== -1)) {
+            removed++;
+            return false;
+          }
+          return true;
+        });
+        if (keptHooks.length > 0) {
+          remainingGroups.push({ ...group, hooks: keptHooks });
+        }
+      }
+      if (removed > 0) {
+        if (remainingGroups.length === 0) {
+          delete settings.hooks.PreToolUse;
+        } else {
+          settings.hooks.PreToolUse = remainingGroups;
+        }
+        if (Object.keys(settings.hooks).length === 0) {
+          delete settings.hooks;
+        }
       }
     }
-    if (remainingGroups.length === 0) {
-      delete settings.hooks.PreToolUse;
-    } else {
-      settings.hooks.PreToolUse = remainingGroups;
-    }
-    if (Object.keys(settings.hooks).length === 0) {
-      delete settings.hooks;
-    }
-    if (removed === 0) {
-      console.log("No RSCT PreToolUse guard hook in " + target + " — nothing to scrub.");
+    if (removed === 0 && unruled === 0) {
+      console.log("No RSCT PreToolUse guard hook or keys read rule in " + target + " — nothing to scrub.");
       process.exit(0);
     }
     if (Object.keys(settings).length === 0) {
       fs.unlinkSync(target);
-      console.log("Removed " + target + " (it held only the RSCT PreToolUse guard hook).");
+      console.log("Removed " + target + " (it held only RSCT entries).");
     } else {
       fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
-      console.log("Scrubbed " + removed + " RSCT PreToolUse guard hook entr" + (removed === 1 ? "y" : "ies") + " from " + target);
+      if (removed > 0) console.log("Scrubbed " + removed + " RSCT PreToolUse guard hook entr" + (removed === 1 ? "y" : "ies") + " from " + target);
+      if (unruled > 0) console.log("Removed " + KEY_RULE + " from permissions.deny in " + target);
     }
   ' "$SETTINGS_PATH"
 done
