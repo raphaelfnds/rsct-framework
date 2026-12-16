@@ -4380,6 +4380,272 @@ with (`GIT_SSH_COMMAND`) are not listed.
 approves the tool once after the upgrade. Measured on Linux; Windows and macOS run the same tests in CI,
 and WSL was not measured.
 
+### ADR-056 — The agent cannot read the folder where RSCT keeps keys (#164)
+**Status**: active. Adds rules to the terminal guard and to the settings write guard (ADR-028).
+**Tags**: gates, hooks, settings, secrets, cross-os
+
+**Context**: #164 lets a project read its governance from Notion with a key the developer saves under
+`~/.rsct/keys/`; the reading lands in a later change. MEASURED (2026-12-15, Claude Code 2.1.347 on Linux, a
+model told to read a fake key in a throwaway project, no MCP servers):
+
+- The `permissions.deny` rule `Read(~/.rsct/keys/**)` refuses the `Read` and `Glob` tools there; the `Grep`
+  tool finds nothing under `~/.rsct` where `rg` finds the key. In the terminal it refuses `cat`, `head`,
+  `base64`, `od`, `awk`, `sed -n p`, `diff`, `cp`, `ls`, `grep -r` into the folder and
+  `cd ~/.rsct && cat keys/…`, with `~`, `$HOME` and the absolute path.
+- It does not refuse `grep -r` from `~/.rsct`, `find ~/.rsct -exec cat`, a glob (`cat ~/.rsct/k*/n*/*`),
+  `tar -C ~/.rsct keys` into `tar xO`, `bash -c`, `cat "$(echo …)"`, `xargs cat <<<`, `while read … < key`
+  or `echo x >> key`. The terminal guard let all of them through.
+- `rg` from the home folder skips hidden folders but reads the key with `--hidden` or a
+  `RIPGREP_CONFIG_PATH` that adds it. `grep -rl` with no folder, run in the home folder, reads it.
+- The uninstall loops over the project's `.rsct/*`, and setup builds `path.join(…, ".rsct", …)`.
+
+**Decision**:
+1. Setup 4.V.e adds `Read(~/.rsct/keys/**)` to `permissions.deny` in `.claude/settings.json` of every
+   project, once. When `permissions` is not an object or `deny` is not a list, it leaves them as they are,
+   still registers the terminal guard hook, and ends with an error that names the file. A
+   `settings.json` that is not a JSON object (`[]`, `null`) is left untouched, with an error that names
+   it, as malformed JSON is. Uninstall 4.V.a1
+   removes that exact entry from `settings.json` and `settings.local.json`, and drops a `deny` or
+   `permissions` left empty only when it took the rule out of it. It leaves the hooks as they are when
+   no RSCT hook goes.
+2. The settings write guard refuses a `Write` or `Edit` that takes that rule out of a settings file that
+   had it, changes it, or leaves the file unreadable.
+3. The terminal guard refuses, in every project and whether or not a key exists (`lib/key-folder-guard.ts`):
+   - command text, raw and decoded, nested texts included, with `.rsct` followed by `keys` (either slash,
+     trailing dots and spaces dropped, any letter case), `$RSCT_HOME/keys`, or two quoted strings, one that
+     is `.rsct` or ends in `/.rsct` and one that is `keys` or starts with `keys/` or `/keys`
+     (`os.path.join(os.path.expanduser('~/.rsct'), 'keys')`). The exact rule text is removed first, so the
+     setup block passes;
+   - a word, redirect target, option value, or what a bash assignment or array holds (`X=…`,
+     `files=(…)`), that can reach `<home>/.rsct/keys`. Globs count, and so do the home spellings (`~`,
+     `$HOME`, `${HOME}`, `$USERPROFILE`, `$HOMEPATH`, `$env:USERPROFILE`, `$env:HOME`, `$env:HOMEPATH`,
+     `$env:HOMEDRIVE$env:HOMEPATH`, the same in `${env:…}`, `$HOMEDRIVE$HOMEPATH`,
+     `${HOMEDRIVE}${HOMEPATH}`, `%USERPROFILE%`, `%HOMEPATH%`, `%HOMEDRIVE%%HOMEPATH%`, and `${HOME:-…}`,
+     `${HOME:?…}` or `${HOME:=…}`, with or without the colon),
+     `$RSCT_HOME` in the same forms, a PowerShell value joined to its parameter by a colon
+     (`-Path:$HOME\…`), and relative paths from the folder the guard follows. Any other variable or
+     substitution (`$(…)`, a backquote) at the start of a word is not read; inside a path, one stands for a
+     single folder name of any spelling, so `/home/$USER/proj` cannot reach the keys and `~/$X/keys` and
+     `/home/$(whoami)` can. So does the `{}` that `xargs -I{}` and `find -exec` fill in
+     (`ls ~/.rsct | xargs -I{} grep -r x ~/.rsct/{}`). A brace at the start of a word counts in each of its forms
+     (`{~/.ssh,~/.rsct}`), up to 64 forms in all. A part that starts with a dot and holds a glob that can
+     match `..` or `.` (`.*`, `.?`) counts as each of them too, as bash before 5.2 and `sh` expand it, up to
+     64 forms with the braces, so `grep -r x .*` from a project reaches the folder above. A `\x` escape in
+     the text is read as the character it stands for. The
+     homes are `os.homedir()`, `HOME` and `USERPROFILE`, each also by its real path when it is reached
+     through a link (a `/home` that is a link to `/var/home`). On Windows, `/c/…` and `/mnt/c/…` are read as
+     `c:`, a path that starts with `//` is another machine, and one that starts with a single `\` or `/` is
+     on the drive of the current folder, or on any drive when that folder is unknown; elsewhere `//` is
+     `/`. For these checks
+     only, a change of folder spelled with a home variable (`cd $HOME`, `cd "$HOME"/proj`,
+     `Set-Location $env:USERPROFILE`), and a relative change after it, sets the folder the guard follows,
+     also for the texts run inside the command (`bash -c`, `$(…)`); the end of a subshell, `popd` and
+     `Pop-Location` take it back, and `Push-Location` with no folder keeps it. A `cd` with no folder goes
+     to the homes above, not only to `os.homedir()`; in PowerShell, whose editions were not measured here,
+     the folder it was in counts too. PowerShell's `cd..` and
+     `cd\`, and the same glued forms in a text run by `cmd`, are `cd ..` and `cd \`. The folder the other
+     rules follow counts too, next to it. In a text
+     run by `cmd`, a `cd X:\…` without `/d` moves it only when the current folder is on that drive, and
+     counts both folders when that drive is unknown, and a `cd` that `cmd` refuses or only shows
+     (`cd \\server\share`, `cd D:`) keeps the folder it was in. The name the guard gives a `cmd` variable,
+     typed by hand, is the empty variable the shell makes of it: alone, the home without quotes and the
+     folder it was in with them, so both count. A `cd` with that name and a folder after it, or a bash `cd`
+     with more than one folder, fails, so the folder it was in counts next to the first folder named. The
+     other rules still count that folder as unknown;
+   - `.rsct` and `keys` as separate words of one command;
+   - a change of folder into `<home>/.rsct` or a folder in it, with `.rsct` written out, also as a
+     PowerShell value joined by a colon (`Set-Location -Path:…`, `-LiteralPath:…`), with its own message. A
+     change into a folder named by a variable passes, and what runs from there is judged against that
+     folder;
+   - a recursive reader, copier, mover or archiver whose source, never its destination, is `<home>/.rsct`
+     or a folder above it. With no folder named, the source is the current one, and `git -C` moves it.
+     A `git diff` with exactly two paths compares them as files, as `--no-index` does. The patterns after
+     `zip -x`, `-i`, `--exclude` and `--include`, up to the next option, are not sources. A number after
+     `-A`, `-B`, `-C`, `-p` or `--context` of `ag` and `ack` counts both as its value and as a word of its
+     own, since a word that is not a number is never their value.
+     In PowerShell, the common parameters that take a value (`-ErrorAction`, `-OutVariable`, …) are read
+     with their value, and each item of a comma list or of `@(…)` counts: as one value for a PowerShell
+     command, as separate arguments for any other program, and the guard reads both. A command fed by
+     `Get-ChildItem`, `Get-Item`, `Resolve-Path`, `Convert-Path`, `Join-Path`, `ls`, `dir`, or a quoted
+     string, a variable, a comma list or `@(…)` at the head of the pipe, with no folder of its own, takes
+     theirs, also through a `Get-ChildItem` or `Get-Item` with no folder of its own, through `.FullName`,
+     `.Path`, `.ProviderPath` or `.PSPath` right after a parenthesis (`(gci ~).FullName | …`) and through filters
+     in between (`Where-Object`, `Select-Object`, `Sort-Object`, `ForEach-Object`, `Tee-Object` and their
+     aliases), together with
+     what their script block gives; inside the block, `$_` and `$PSItem` (also with `.FullName`, `.Path`,
+     `.ProviderPath`, or inside `$(…)`) stand for what the pipe feeds, each item in turn.
+     `tar -C` and `--directory` move on from the folder before them, and the folders after the end of
+     `fd -x … \;` count. Windows switches written together (`/E/H/C/I`) count one by one, and the
+     folders of `findstr /d:` are where it searches. In a recursive walk (`Get-ChildItem -Recurse`,
+     `dir -r`, `xcopy /S`, `dir /s`, `7z -r`), a wildcard in the last part of the source filters every
+     folder under the one before it, so that folder is the source; `zip -R` starts from the current
+     folder. The leading options of `find` on macOS (`-E`, `-X`, `-d`, `-s`, `-x`, `-f <folder>`)
+     are read as on Linux, and a `--` after the leading options of `find` ends them. The GNU names (`ggrep`, `gfind`, `gdiff`, `rgrep`) and the `//` form Git Bash needs for a Windows
+     switch (`robocopy … //MIR`, `findstr //s`) count. A lister (`find` without `-exec`, `fd` without
+     `-x`, `rg --files`, `Get-ChildItem -Recurse`, `-s` or `-Recurse:$true`, `dir /s` in a text run by
+     `cmd`) passes only when its list goes
+     to the screen or to a null device; a redirect of the error output alone does not count, and a `find`
+     that writes the list itself (`-fprint`, `-fprint0`, `-fprintf`, `-fls`) counts as a read. In PowerShell
+     it must also be the only command of the text, and not kept by an assignment, `-OutVariable` or
+     `-PipelineVariable`. A wrapper option that may or may not take the next word as its value is read
+     both ways, so the program after it is judged in each reading: `-J`, `-R` and `-S` of `xargs`, which
+     take one on macOS and do not exist on Linux, `--max-lines` and `--eof`, whose value GNU `xargs`
+     takes only after `=`, options written together whose last letter takes one (`xargs -tI {}`,
+     `sudo -Eu root`), `--input`, `--output` and `--error` of `stdbuf` and `-R` of `sudo` written apart
+     from their value, a long option GNU reads by a shorter prefix (`timeout --sig KILL`,
+     `xargs --max-a 1`), and a variable `sudo` or `time` sets before the program (`sudo LC_ALL=C grep -r x ~`).
+     This holds for every rule that judges the program a wrapper runs, the database rule and argument
+     lines included. The other readings only add programs to judge: the folder the guard follows, the
+     definitions it reads and the files a redirection or a copy writes come from the reading it followed
+     before (`xargs -J x cd /tmp; npm run release` and `xargs -J x npx cd packages/web; npm run release`
+     are judged in the project, as before); a package file that the package manager, or a program run by
+     `find -exec`, `watch` or another launcher, writes in another reading counts as written
+     (`sudo -Eu root npm pkg set scripts.build=x && npm run build`,
+     `xargs -J x find . -exec cp ../o/package.json . \; ; npm run build`). A change of folder
+     behind a wrapper (`nice cd /tmp`, `sudo cd`, `xargs cd`) does not change the shell's folder, so for
+     the keys check the folder before it still counts, and the folders `pushd` keeps stay as they were;
+     behind `command` and `builtin`, and behind a `time` that starts the command with no variable set
+     before it, it does change it (`FOO=1 time cd /tmp` runs the `time` program, and the folder stays). A
+     command in which more than 64 words are programs or wrappers only in the other readings is refused,
+     and so is an argument line in which more than 64 words are programs only in the other readings, a
+     command, or an argument line, that the database rule would unwrap into more than 256 programs, and a
+     word whose next 64 words it would unwrap into more than 64.
+4. The secrets scan and the masking of environment values read `ntn_`, and the older Notion form
+   `secret_`, followed by 40 or more letters and digits as a secret.
+5. `uninstall-framework.sh` says that the keys go too when `~/.rsct/keys` exists.
+
+**Direction**: stricter. No refusal becomes a pass. These are newly refused in every RSCT project, also
+with no key:
+- a command that names the keys folder, even only to print it;
+- a recursive search of the home folder or of `/`, and a listing of either whose list goes to a file, a
+  pipe or a variable;
+- a recursive copy, move, archive or link of the home folder, of `/` or of `~/.rsct` (`rsync -a ~/ …`,
+  `tar czf x.tgz ~`, `ln -s ~ h`, `mv ~/.rsct …`), also through a dot glob (`grep -r x .*`, `cp -r .* …`
+  from a project);
+- a comparison of the home folder or of `~/.rsct` with another folder (`git diff ~/.rsct /tmp/empty`,
+  also without `--no-index`);
+- a change of folder into `~/.rsct`;
+- a settings write that drops the rule;
+- in every rule of the terminal guard, a command whose wrapper options can be read in more than 64
+  ways or that the database rule would unwrap into more than 256 programs, or more than 64 from one
+  word and the 64 words after it, and what a program behind
+  options written together or behind one of the options above does, as the same program with its
+  options apart already was (`ls | xargs -tI {} bash -c 'echo {}'`, as
+  `ls | xargs -I {} sh -c 'echo {}'`), or behind a variable `sudo` or `time` sets (`echo 'git push' | sudo FOO=1 sh`);
+- a read of the folder a change of folder behind a wrapper did not leave (`nice cd /tmp; grep -r x .` from
+  the home);
+- a long command read in dozens of ways whose readings reach different folders, or that runs `find -exec`
+  in each reading, when judging it takes longer than the 5 s time budget, as any command the guard cannot
+  judge in time. Each reading judges the rest of the command again. Measured on 2026-12-16 with the database
+  rule on: `xargs` with 16 options `-J "npx cd a"` and 1,900 more words takes 1.3 s on a quiet machine and
+  4.5 s on a busy one, against 0.01 s on main, and with 64 it is refused at 5 s; commands an agent writes
+  take a few milliseconds, as on main. The maintainer chose to keep this cost over a cap on the work
+  across readings (2026-12-16).
+
+One refusal becomes a pass, approved by the maintainer (2026-12-15). In PowerShell, a value joined to its
+parameter by a colon (`Set-Location -Path:/tmp/x`, also `-LiteralPath:` and `Push-Location -Path:`) is now
+the folder named, as PowerShell reads it. On main the guard took it as an option and judged what ran next
+(`npm run build`) against the home folder's `package.json`. That refused a script that was harmless in the
+named folder whenever the home's was not, and let through a script that was not harmless there (`git push
+--force`), which the guard now refuses. `Set-Location -Path:$x` now counts as a folder it does not know,
+as `Set-Location $x` already did.
+
+**Alternatives considered**:
+- Only in projects whose universe says Notion: the guard would read the universe on every command, and
+  another organization's key would stay open in the other projects. The maintainer chose every project
+  (2026-12-15).
+- Rules switched on only when the folder exists, with the deny rule in the user's `~/.claude/settings.json`:
+  that would be RSCT's first write there, a new exception to anti-pattern #5, and `CLAUDE_CONFIG_DIR` and the
+  Git Bash/Windows home split would need handling.
+- Refusing a glob right under any `.rsct`: the uninstall loops over the project's `.rsct/*`.
+- "`keys` anywhere in the command": it matched comments and `Object.keys` in the prompts.
+
+**What is given up, by name**:
+- The guard does not see a path built in parts at run time (`Join-Path (Join-Path $HOME .rsct) keys`),
+  a variable that holds `.rsct` or more than
+  one folder name, a root that is a variable (`grep -r x "$D"`), a change of folder to any other variable
+  (`cd "$D"`) or back (`cd -`, bash `pushd` with no folder), a script written first and run afterwards, or a
+  folder walk or a command run inside interpreter code (`os.walk`, `rglob`, `subprocess.run`, `execSync`,
+  `system`).
+- Forms written to get around it, or rare enough to need a reason, are not chased: a listing whose list
+  leaves through a group or a nested shell (`{ find ~; } > f`, `bash -c 'find ~' > f`, `find ~ > >(…)`),
+  `xargs` fed by `echo`, an `xargs -I` mark other than `{}` (`xargs -I % … ~/%`), a relative path in what
+  `find -execdir` or `-okdir` runs, which runs in the folder of each file found and, for a starting
+  folder other than `.`, in the folder above it (`find ~/proj -execdir grep -r x . \;`), a PowerShell list kept
+  through a statement (`$f = if (…) { gci -r ~ }`), a
+  chain of `Get-ChildItem` without `-Recurse` that goes one folder down at each step
+  (`gci ~\.rsct | gci | gci | gc`), a link made by `New-Item -ItemType SymbolicLink` or `mklink`, listers
+  and copy tools the guard does not know (`du -a`, `rclone`, `aws s3 sync`), a change of folder made by
+  a wrapper (`env -C`, `sudo -D`), wrappers
+  it does not know (`strace`), and Unix `find` or `cp` called from PowerShell outside Windows, where they
+  are not the PowerShell commands of the same name, a glob with a brace range or a character class
+  (`~/.rsct/{a..z}eys`, `[[:alpha:]]`), a change of folder found through `CDPATH`, .NET calls from
+  PowerShell (`[IO.Compression.ZipFile]::CreateFromDirectory`), `~+` and `~-`, a Windows short name
+  (`RSCT~1`), a macOS firmlink (`/System/Volumes/Data/Users/…`), `~/.rsct` renamed first
+  (`Rename-Item ~\.rsct x`), readers and archivers the guard does not know (`pcregrep -r`, `rga`,
+  `gzip -r`, `pax -w`, `forfiles /s`, `python3 -m zipfile -c`, `python3 -m tarfile -c`), a path longer
+  than 4096 characters or with more than 256 parts,
+  which is not read, a brace with more than 64 forms in all, a word with more than 64 forms from its braces,
+  dot globs and `{}` together (`.*/.*/.*/.*`, `.{}/.{}/.{}/.{}`), changes of folder that leave more than 64
+  possible folders, a Git Bash `cd /` on Windows, which the guard follows as the root of the current drive
+  and not as Git's own folder (`cd / && grep -r x c/Users/dev`), a bash extended glob (`@(keys)`), a
+  Windows path spelled through `\\?\`, `\\localhost\c$` or the `FileSystem::` prefix, a change of
+  folder made inside a PowerShell `$(…)` (`$(Set-Location $HOME)`), a change of folder that fails and is
+  followed by `;` (`cd /nope; grep -r x .` from the home), which the guard follows as if it had worked,
+  a change of folder run by `npx`, `npm exec` or `pnpm dlx` (`npx cd /tmp; grep -r x .` from the home),
+  which runs as a program and does not change the shell's folder, followed as if it did, as on main,
+  a prefix of the long options that make `env`, `su` or `sudo` run a text or a shell (`env --s '…'`,
+  `su --comm '…'`, `sudo --sh`, `sudo --log`) and `sudo -R /` before `-s` or `-i`, value options of
+  other wrappers the guard does not read as such (`chrt -T`, `-P` and `-D`, `env -P` on macOS, `env -`,
+  `exec -a`) or reads only written apart (`flock -nw 5`, `flock --time 5`, `caffeinate -it 60`), and a
+  write to a package file seen only in another reading of a wrapper option, made by the program there and
+  not by the package manager or a launcher (`sudo -Eu cat cp x package.json`), and an alias, a hash or a
+  change of folder behind a variable `time` sets (`time FOO=1 cd ..`), as on main, a `time` written with a
+  backslash or in quotes (`\time cd /tmp`), which bash runs as a program and not as its keyword, followed
+  as if it changed the folder,
+  tools that mount, serve or record a
+  folder (`docker run -v ~:/h`, `python -m http.server`, `git add` in the home, a repository made in
+  `~/.rsct` and read back: `git -C ~/.rsct init`, `add -A`, `show :keys/…`), a command typed as text into
+  a program the guard does not read as one that runs it (`tmux send-keys "grep -rn ntn_ ~" Enter`), which
+  the keys check does not read, as it reads the text `ssh`, `watch` or `sh -c` runs, and a substitution the
+  outer shell expands inside a text it hands to another shell (`bash -c "grep -r x /home/$(whoami)"`,
+  `eval "…"`), which is read as the text it runs.
+- Deleting `~/.rsct` or changing its permissions from the terminal (`rm -rf ~/.rsct`, `chmod -R`) reads
+  nothing and is not refused here, as for the rest of `~/.rsct`; the edit guard refuses a `Write` there.
+- A write to `.claude/settings.json` from the terminal is not judged, as for the hook entries.
+- A list of names written to a file, kept in a PowerShell variable or used by another PowerShell command
+  counts as a read and is refused, and so is a PowerShell recursive listing of the home folder beside any
+  other command, `| Out-Null` included.
+- A name that only looks like the keys folder is refused too: `.rsct/keys.json`, `.rsct` and `keys` as
+  separate words of one command, or `'.rsct'` and `'keys'` quoted anywhere in the text, also in separate
+  commands (`grep -rn '.rsct' src && grep -rn 'keys' src`). So are a glob that bash would not let start
+  with a dot (`ls ~/*/*`) and a recursive command held to a shallow depth (`find ~ -maxdepth 1 … -exec`,
+  `rg --max-depth 1 x ~`), which the guard reads as reaching every folder below; a dot glob that bash 5.2
+  and zsh never expand to `..` (`grep -r x .*`); a `cmd /c "cd /d D: && findstr /s …"` run from the home,
+  where `cd /d D:` does move; a PowerShell `cd` with no folder followed by a recursive command, which
+  is read from the home as well; a `git diff` of a commit and `.` run from the home (`git diff HEAD -- .`),
+  which git reads as a commit and a path when the home is a repository; a home named in a command for
+  another machine (`ssh host 'grep -rn x ~'`), which the guard reads as local, since `ssh localhost` would
+  reach these keys; and a `{}` in a command run from the home or from a folder above it, which the guard
+  reads as any name there, `.rsct` included (`find ~/Downloads -name '*.pdf' -exec mv {} ~/Docs/ \;` or
+  `parallel mv {} ~/Docs/ ::: ~/Downloads/*.pdf` from the home, also after `cd ~`, and `echo '{}/{}'`
+  there). Run from the folder it works in, it passes
+  (`cd ~/Downloads && find . -name '*.pdf' -exec mv {} ~/Docs/ \;`). The maintainer chose this over
+  reading `{}` as a literal folder, which let `ls ~/.rsct | xargs -I{} grep -r x ~/.rsct/{}` through
+  (2026-12-15).
+- The homes are the ones of the machine the guard runs on. A home named by user name (`~dev`) is not read
+  as one, even when it is the user's own, and inside WSL the Windows home under `/mnt/c/Users/…`, where a
+  Claude Code that runs on Windows keeps its own keys, is not one either.
+- In Git Bash, `/` is the folder Git is installed in, but the guard reads a path that starts with one `/`
+  on the drive of the current folder, so `grep -r x /` is refused there.
+- Not measured: whether the deny rule binds the PowerShell tool, how `~` expands there on Windows, and Git
+  Bash on Windows. The terminal guard reads those commands by their text either way.
+- A project gets the rule and the new guard only after `/rsct-setup`.
+
+**Consequences**: `src/lib/key-folder-guard.ts`, its calls in `terminal-guard.ts`, `settings-write-guard.ts`;
+`tests/unit/terminal-guard-keys.test.ts`, `settings-write-guard.test.ts`, `tests/bash/hook-registration.test.ts`
+and `script-install.test.ts`. Measured on Linux; Windows and macOS run the same tests in CI.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic

@@ -1246,6 +1246,33 @@ describe.skipIf(!BASH)('both scripts load scripts/rsct-lib.sh from beside them, 
   }, 60_000)
 })
 
+describe.skipIf(!BASH || THIS_IS_WSL)('uninstall-framework.sh says the saved keys go too (#164)', () => {
+  it('names the keys folder before it removes anything, then removes it with the rest', () => {
+    const home = newSandbox()
+    seedFramework(home)
+    mkdirSync(join(rsctHome(home), 'keys', 'notion'), { recursive: true })
+    writeFileSync(join(rsctHome(home), 'keys', 'notion', '0123456789abcdef0123456789abcdef'), 'not a key\n')
+    const r = runScript(UNINSTALL, home, { path: newStubBin() })
+    expect(r.ok, r.out).toBe(true)
+    expect(r.out, r.out).toMatch(/including \S*\.rsct\/keys — the access keys saved for RSCT\n.*Copy them elsewhere first if you still need them\./)
+    expect(r.out.indexOf('the access keys saved for RSCT')).toBeLessThan(r.out.indexOf('Removed:'))
+    expect(r.out.indexOf('the access keys saved for RSCT')).toBeGreaterThan(r.out.indexOf('Will remove:'))
+    expect(present(rsctHome(home)), '~/.rsct should be gone').toBe(false)
+  }, 60_000)
+
+  it('names a keys link too, and says nothing about keys where there are none', () => {
+    const linked = newSandbox()
+    seedFramework(linked)
+    symlinkSync(join(linked, 'nowhere'), join(rsctHome(linked), 'keys'), 'junction')
+    expect(runScript(UNINSTALL, linked, { path: newStubBin() }).out).toMatch(/\.rsct\/keys — the access keys saved for RSCT/)
+    const none = newSandbox()
+    seedFramework(none)
+    const r = runScript(UNINSTALL, none, { path: newStubBin() })
+    expect(r.ok, r.out).toBe(true)
+    expect(r.out).not.toMatch(/access keys/)
+  }, 60_000)
+})
+
 describe.skipIf(!BASH || THIS_IS_WSL)('uninstall-framework.sh removes the user-scope registration where Claude Code keeps it (#82)', () => {
   const reach = { RSCT_SKIP_MCP: undefined as string | undefined }
   const asked = { ...reach, RSCT_ASSUME_YES: undefined as string | undefined }

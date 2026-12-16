@@ -1399,6 +1399,20 @@ passed together with its arguments in one string (`Start-Process git
 -ArgumentList 'commit -m x'`) is split and judged, and `Start-Process` is read
 as the command line it starts, whatever the order of its parameters. Array
 assignments, arithmetic and `find -exec … {}` are not mistaken for commands.
+A wrapper option that may or may not take the next word as its value (`xargs -J`,
+`-R`, `-S`, `--max-lines` and `--eof`, options written together whose last
+letter takes one, `xargs -tI {}`, `sudo -Eu root`, `stdbuf --output L`, `sudo -R`
+and a long option shortened to a prefix, `timeout --sig KILL`) is read both ways,
+and so is a variable `sudo` or `time` sets before the program (`sudo LC_ALL=C grep`). The
+other reading only adds programs to judge: the folder the guard follows comes
+from the reading it followed before; a `package.json` the package manager, or a
+program run by `find -exec` or `watch`, writes in it counts as written. A `cd` behind a wrapper (`nice cd /tmp`, also behind a
+`time` after a variable, `FOO=1 time cd /tmp`) does not change the shell's
+folder, so the keys check keeps the folder before it. A command in which more
+than 64 words are programs or wrappers only in another reading is refused, and
+so is an argument line with more than 64 such programs, and one, or an argument
+line, the database rule would unwrap into more than 256 programs, or into more
+than 64 from one word and the 64 words after it (#164).
 Recovery forms pass when nothing else follows
 the verb: `--abort`, `--quit`, `--continue` and `--skip` of merge, rebase,
 cherry-pick, revert and am. Text a program only prints or searches
@@ -1494,6 +1508,68 @@ It fails **closed**: a payload it cannot read, a terminal call with no command
 text and a fault inside it exit 2. A `Monitor` call that watches a WebSocket
 (`ws`) runs no command and passes. It enforces whenever its hook runs, whether
 or not `.rsct.json` is present or valid. It writes nothing.
+
+**The keys folder (#164, ADR-056).** `~/.rsct/keys` holds the access keys saved for RSCT.
+Setup adds `Read(~/.rsct/keys/**)` to `permissions.deny` in
+`.claude/settings.json`, so Claude Code refuses the agent's `Read`, `Grep` and
+`Glob` there, and the edit guard refuses a write that removes that rule. In
+every project, the terminal guard refuses:
+
+- a command whose text names the folder, as `.rsct/keys` (either slash, any
+  letter case), `$RSCT_HOME/keys`, or quoted strings for `.rsct` (also
+  `'~/.rsct'`) and `keys` (also `'/keys/…'`) in one piece of code. This covers `bash -c`, `$(…)`, heredocs, interpreter code,
+  `\x` escapes and PowerShell. The exact rule text above is the only exception;
+- a word, or what a bash assignment or array holds, that reaches the folder
+  through a glob (`~/.rsct/k*/*`), a home variable (`$HOME`, `${HOME:-…}`,
+  `$env:USERPROFILE`, `${env:USERPROFILE}`, `$env:HOMEPATH`, `$HOMEDRIVE$HOMEPATH`,
+  `%USERPROFILE%`, `%HOMEPATH%`) or a relative path, also in each form of a brace
+  at the start of a word (`{~/.ssh,~/.rsct}`) and of a dot glob, which bash before
+  5.2 and `sh` expand to `.` and `..` too (`grep -r x .*`). Any other variable or `$(…)` inside a path,
+  and the `{}` that `xargs -I{}`, `find -exec` and `parallel` fill in, stands for one folder name, so `~/$X/keys` and
+  `/home/$(whoami)/.rsct/k*/*` are refused and `/home/$USER/proj` passes. A copy, move, archive or
+  recursive read of a `{}` run from the home folder (`find ~/Downloads -name '*.pdf' -exec mv {} ~/Docs/ \;`)
+  is refused for that reason; run it from the folder it works in (`cd ~/Downloads && find . …`). On Windows, `\Users\dev` is on the drive of
+  the current folder;
+- the words `.rsct` and `keys` apart in one command (`tar -C ~/.rsct keys`);
+- a change of folder into `~/.rsct`, written out (also `Set-Location -Path:…`,
+  and `cd C:\…` without `/d` in a text run by `cmd`). After `cd ~/$X` or
+  `cd "$HOME"/proj` the guard judges what runs against that folder instead,
+  `cd..` and `cd\` in PowerShell and `cmd` count as `cd ..` and `cd \`, and a
+  bash `cd` with two folders, which fails, keeps the folder it was in too. A `cd`
+  with no folder goes to every home the guard knows;
+- a recursive read, copy, move or archive whose source is `~/.rsct` or a folder
+  above it, such as the home folder or `/`. With no folder named, the source is
+  the current one, and `git -C` moves it. It reads `grep -r` (and `ggrep`,
+  `rgrep`), `ugrep`, `rg`, `ag`, `ack`, `git grep --no-index`, `git diff` of two
+  paths (also without `--no-index`), `diff -r`, `find` (and `gfind`) with `-exec`,
+  `fd -x`, `tar`, `zip -r` (not the patterns after `-x` or `-i`), `7z a`,
+  `cp -r`, `mv`, `rsync -r`, `scp -r` and `ditto`. On the PowerShell and cmd side
+  it reads `Get-ChildItem -Recurse` (or `-s`), `Copy-Item -Recurse`,
+  `Compress-Archive`, `robocopy`, `xcopy /s` and `findstr /s`, also with the `//`
+  switches Git Bash needs or written together (`/E/H/C/I`), the folders of
+  `findstr /d:`, and `dir /s` run by `cmd`. Each item of a PowerShell comma list
+  or `@(…)` counts. A PowerShell command fed by `Get-ChildItem`, `Get-Item`,
+  `Resolve-Path`, `Convert-Path`, `Join-Path`, or a quoted string or variable
+  at the head of the pipe (`$HOME | Get-ChildItem -Recurse`) takes their
+  folder, also through a `Get-ChildItem` or `Get-Item` with no folder of its own,
+  through `.FullName`, `.Path`, `.ProviderPath` or `.PSPath` right after a
+  parenthesis (`(gci ~).FullName | …`) and through `Where-Object`,
+  `Select-Object` and other filters, where
+  `$_` in a script block (also `$_.Path` or `$($_.FullName)`) stands for each
+  item in turn; common parameters such as `-ErrorAction`
+  before the folder do not hide it. In a recursive walk (`Get-ChildItem -Recurse`,
+  `xcopy /s`, `dir /s`, `7z a -r`), a wildcard in the last part (`~\*.json`)
+  filters every folder under the one before it, so that folder is the source;
+  `zip -R` starts from the current folder. `tar -C` moves on from the folder before it,
+  the folders after the end of `fd -x … \;` count, and `find` on macOS is read
+  with its own leading options (`-E`, `-x`, `-f <folder>`), also before `--`.
+
+A `find`, `fd`, `rg --files` or `Get-ChildItem -Recurse` that only lists names
+on the screen passes; a redirect of its error output alone (`2>err.txt`) does
+not change that, and `find -fprint` writing the list to a file is a read. When its list feeds another command (a pipe, `$(…)` or a
+redirect), it counts as a read. In PowerShell the listing must also be the only
+command, and not kept by `$x = …`, `(…)`, `-OutVariable` or
+`-PipelineVariable`.
 
 **Database rules (#84, ADR-038).** The same guard refuses commands that change
 a database; there is no RSCT tool for them, the developer runs them in their own

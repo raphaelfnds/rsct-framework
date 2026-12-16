@@ -22,6 +22,25 @@ describe('lib/secrets — maskIfSecret', () => {
     expect(maskIfSecret('innocent.field', 'sk-' + 'a'.repeat(25)).masked).toBe(true)
   })
 
+  it('masks a Notion integration key by its shape, and only a whole one', () => {
+    expect(maskIfSecret('innocent.field', 'ntn_' + 'Ab1'.repeat(15) + 'x')).toEqual({
+      masked: true,
+      value: '***MASKED***',
+      reason: 'value-shape',
+    })
+    expect(maskIfSecret('innocent.field', 'ntn_' + 'a'.repeat(40)).masked).toBe(true)
+    expect(maskIfSecret('innocent.field', 'ntn_' + 'a'.repeat(39)).masked).toBe(false)
+    expect(maskIfSecret('innocent.field', 'xntn_' + 'a'.repeat(46)).masked).toBe(false)
+    expect(maskIfSecret('innocent.field', 'ntn_' + 'a'.repeat(46) + '-').masked).toBe(false)
+  })
+
+  it('masks an older Notion integration key (secret_…) by its shape, and only a whole one', () => {
+    expect(maskIfSecret('innocent.field', 'secret_' + 'a'.repeat(43)).masked).toBe(true)
+    expect(maskIfSecret('innocent.field', 'secret_' + 'a'.repeat(39)).masked).toBe(false)
+    expect(maskIfSecret('innocent.field', 'xsecret_' + 'a'.repeat(43)).masked).toBe(false)
+    expect(maskIfSecret('innocent.field', 'secret_' + 'a'.repeat(43) + '-').masked).toBe(false)
+  })
+
   it('does not mask innocent values', () => {
     expect(maskIfSecret('server.port', '8080').masked).toBe(false)
     expect(maskIfSecret('feature.flag.foo', 'true').masked).toBe(false)

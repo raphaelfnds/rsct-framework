@@ -195,7 +195,9 @@ Since 2.24.1 more refusals hold everywhere, and a malformed `.rsct.json` no long
   and an agent's `mcpServers`. A front matter change that holds a backslash, or a front matter with
   no closing `---` line, is refused the same way; edit it yourself. Since 2.24.2 the folder
   `CLAUDE_CONFIG_DIR` names counts as a `.claude` folder for all of these (an empty value counts as
-  unset; a relative one is read against the hook's folder and the project folder).
+  unset; a relative one is read against the hook's folder and the project folder). Since #164, also
+  a write that takes `Read(~/.rsct/keys/**)` out of `permissions.deny`, changes it, or leaves a file
+  that held it unreadable: that rule keeps the agent out of the keys saved for RSCT.
 
 Make those edits yourself: adding an MCP server, a plugin, a hook or a status line is the
 developer's own edit.
@@ -259,6 +261,31 @@ or Monitor tool. The message names the reason:
   five. Either way, use the full command.
 - **"a command that mentions disableAllHooks"** — switching Claude Code hooks
   off is your edit, not the agent's.
+- **"a command that names the folder where RSCT keeps keys (~/.rsct/keys) is
+  refused"** and **"'…' here would read, copy or pass on what is under a folder
+  that holds RSCT's keys folder"** (#164) — the agent must not read the keys
+  saved for RSCT. The second one also refuses a recursive search of your home
+  folder (`grep -r x ~`, or `grep -r x` run there): name the folder you mean,
+  such as the project. A `{}` (`find -exec`, `xargs -I{}`, `parallel`) in a
+  command run from your home folder stands for any name there, `.rsct`
+  included: run it from the folder it works in
+  (`cd ~/Downloads && find . -name '*.pdf' -exec mv {} ~/Docs/ \;`). A listing
+  of your home folder (`find ~ -name x`) passes
+  only while its list goes to the screen; in PowerShell, also only when it is
+  the whole command. If you need the command as it is, run it in your own
+  terminal.
+- **"a change of folder into ~/.rsct is refused"** (#164) — from there the keys
+  folder is one relative path away. Name the file you need under `~/.rsct` from
+  where you are.
+- **"a command whose wrapper options can be read in more than 64 ways is
+  refused"** (#164) — options written together (`xargs -tI {}`) and some
+  `xargs` options can take the next word as a value or leave it as the program,
+  and so can each `NAME=value` after `sudo` or `time`; the guard judges each
+  reading. More than 64 words read as programs or wrappers only that way get
+  this message (more than 64 programs in an argument line), and so does a
+  database command that unwraps into more than 256 programs, or a word that
+  unwraps into more than 64 with the 64 words after it.
+  Write each option apart with its value (`xargs -t -I {}`).
 - **"… so it is refused from the terminal: the developer runs it in their own
   terminal where a database change is their decision"** (since 2.22.0) — the
   command changes a database, or the guard cannot read what it would run: a
@@ -293,8 +320,9 @@ or Monitor tool. The message names the reason:
   the RSCT tool for the git step.
 - **"a command over 64 KiB is refused"**, **"a single command with more than
   2048 words is refused"**, **"could not finish judging this command in time"**
-  (since 2.22.0) — write long input to a file with the Write tool and run a short
-  command.
+  (since 2.22.0; since #164 also a long command whose wrapper options can be read
+  in dozens of ways) — write long input to a file with the Write tool and run a
+  short command.
 - **"the command nests shells or substitutions too deeply to be read"** — more
   than eight levels of shells, substitutions or `Start-Process`; write it out
   plainly. **"could not read the tool call"**, **"names no tool"**, **"carries

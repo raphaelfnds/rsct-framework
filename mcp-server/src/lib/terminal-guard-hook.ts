@@ -1,4 +1,5 @@
 import { readDatabaseSwitches } from './database-switches.js'
+import { defaultKeyHomes } from './key-folder-guard.js'
 import { judgeCommand, type JudgeOptions, type ShellDialect } from './terminal-guard.js'
 
 export interface TerminalGuardDecision {
@@ -54,6 +55,7 @@ export function decideTerminal(
       cwd: callCwd,
       database: switches.database,
       databaseTestGuard: switches.test,
+      homes: defaultKeyHomes(env),
     })
     if (verdict.verdict === 'allow') return { exitCode: 0, message: null }
     return refuse(verdict.reason)

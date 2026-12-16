@@ -45,6 +45,28 @@ describe('lib/secrets — scanDiffForSecrets value-shape', () => {
     expect(f?.excerpt).not.toContain(FAKE_AWS_KEY)
   })
 
+  it('finds a Notion integration key in an added line and masks it', () => {
+    const key = 'ntn_' + 'Q'.repeat(46)
+    const findings = scanDiffForSecrets(diffWithLines('notes/setup.md', [`the key is ${key} here`]))
+    expect(findings.map((f) => f.reason)).toEqual(['value-shape'])
+    expect(findings[0]?.excerpt).toContain(MASK_PLACEHOLDER)
+    expect(findings[0]?.excerpt).not.toContain(key)
+  })
+
+  it('finds an older Notion integration key (secret_…) in an added line and masks it', () => {
+    const key = 'secret_' + 'Qz9'.repeat(14) + 'a'
+    const findings = scanDiffForSecrets(diffWithLines('notes/setup.md', [`the key is ${key} here`]))
+    expect(findings.map((f) => f.reason)).toEqual(['value-shape'])
+    expect(findings[0]?.excerpt).not.toContain(key)
+    const lines = ['secret_' + 'Q'.repeat(39), 'my_secret_' + 'Q'.repeat(43), 'secret_key_base = 1']
+    expect(scanDiffForSecrets(diffWithLines('notes/setup.md', lines))).toEqual([])
+  })
+
+  it('leaves a short ntn_ word and one glued to a longer word alone', () => {
+    const lines = ['ntn_' + 'Q'.repeat(39), 'xntn_' + 'Q'.repeat(46), 'a_ntn_' + 'Q'.repeat(46)]
+    expect(scanDiffForSecrets(diffWithLines('notes/setup.md', lines))).toEqual([])
+  })
+
   it('finds a PEM private-key BEGIN line', () => {
     const diff = diffWithLines('certs/server.key', ['-----BEGIN RSA PRIVATE KEY-----'])
     const findings = scanDiffForSecrets(diff)

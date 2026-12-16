@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { KEY_READ_RULE } from './key-folder-guard.js'
 import { bareName, pathComponents } from './protected-paths.js'
 import { parseRsctConfigText } from './project-root.js'
 import { canonicalPath } from './repo-anchor.js'
@@ -294,6 +295,13 @@ function rsctEntries(json: Record<string, unknown>): Array<{ key: string; marker
   return found
 }
 
+function holdsKeyRule(json: Record<string, unknown> | null): boolean {
+  const permissions = json?.permissions
+  if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) return false
+  const deny = (permissions as Record<string, unknown>).deny
+  return Array.isArray(deny) && deny.includes(KEY_READ_RULE)
+}
+
 function hooksShape(hooks: unknown): string {
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return stable(hooks)
   const shaped: Record<string, unknown> = {}
@@ -402,6 +410,13 @@ export function judgeSettingsWrite(
           reason: `this write would remove the RSCT hook for ${basename(marker)}; removing an RSCT hook is the developer's own edit, or /rsct-uninstall`,
         }
       }
+    }
+  }
+
+  if (holdsKeyRule(beforeJson) && !holdsKeyRule(afterJson)) {
+    return {
+      block: true,
+      reason: `this write would remove ${KEY_READ_RULE} from permissions.deny, or leave the file unreadable, and that rule keeps the agent out of the folder where RSCT keeps keys; that is the developer's own edit, or /rsct-uninstall`,
     }
   }
 

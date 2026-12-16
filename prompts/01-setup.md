@@ -4471,6 +4471,18 @@ guard only sees the agent's tools. It fails **closed**: the command clears
 the command, and `"onFailure": "block"` makes Claude Code 2.1.295 and later block
 it when the guard reaches its timeout or its shell is killed (ADR-053). The entry is registered only when the copy landed.
 
+The same step adds `Read(~/.rsct/keys/**)` to `permissions.deny` in
+`.claude/settings.json`, once, keeping every other entry (#164). Claude Code then
+refuses the agent's `Read`, `Grep` and `Glob` on the folder where RSCT keeps keys,
+and the terminal guard refuses a command that names that folder, or that reads,
+copies or archives `~/.rsct` or a folder above it recursively. A `permissions`
+that is not an object, or a `permissions.deny` that is not a list, is left as it
+is: the step still registers the guard hook, then ends with an error that names
+the file, and the rule goes in when the developer fixes it and re-runs
+`/rsct-setup`. A `settings.json` that is not a JSON object (`[]`, `null`) is
+left untouched, as malformed JSON is: the step ends with an error that names it
+and registers nothing.
+
 ```bash
 echo "  CHECKPOINT: Phase 4.V.e executing canonical terminal guard install"
 if [ -n "$SANITIZER_SRC" ]; then
@@ -4515,6 +4527,20 @@ if [ -n "$SANITIZER_SRC" ]; then
           process.exit(1);
         }
       }
+      if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {
+        console.error("ERROR: " + target + " is not a JSON object — the developer fixes it in their own editor, then re-runs /rsct-setup.");
+        process.exit(1);
+      }
+      const KEY_RULE = "Read(~/.rsct/keys/**)";
+      const perms = settings.permissions;
+      const misshapen = perms !== undefined && (perms === null || typeof perms !== "object" || Array.isArray(perms) || (perms.deny !== undefined && !Array.isArray(perms.deny)));
+      let ruled = false;
+      if (!misshapen && (!perms || !perms.deny || perms.deny.indexOf(KEY_RULE) === -1)) {
+        settings.permissions = perms || {};
+        settings.permissions.deny = settings.permissions.deny || [];
+        settings.permissions.deny.push(KEY_RULE);
+        ruled = true;
+      }
       settings.hooks = settings.hooks || {};
       settings.hooks.PreToolUse = settings.hooks.PreToolUse || [];
       let canonical = false;
@@ -4538,13 +4564,19 @@ if [ -n "$SANITIZER_SRC" ]; then
       });
       settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(group => !emptied.has(group));
       if (!canonical) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ type: "command", command: HOOK_CMD, onFailure: "block" }] });
-      if (canonical && replaced === 0 && !completed) {
-        console.log(LABEL + " already present — no change.");
+      if (canonical && replaced === 0 && !completed && !ruled) {
+        console.log(LABEL + (misshapen ? "" : " and the keys read rule") + " already present — no change.");
       } else {
         fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
         if (replaced > 0) console.log("Re-registered the " + LABEL + " in the form this rsct-mcp installs (" + replaced + " older or changed entry/entries replaced) in " + target);
         else if (completed) console.log("Set onFailure to block on the " + LABEL + " in " + target);
-        else console.log("Installed " + LABEL + " in " + target);
+        else if (!canonical) console.log("Installed " + LABEL + " in " + target);
+        if (ruled) console.log("Added " + KEY_RULE + " to permissions.deny in " + target + " — the agent cannot read the folder where RSCT keeps keys");
+      }
+      if (misshapen) {
+        const wrong = perms === null || typeof perms !== "object" || Array.isArray(perms) ? "permissions in " + target + " is not an object" : "permissions.deny in " + target + " is not a list";
+        console.error("ERROR: " + wrong + ", so " + KEY_RULE + " was not added — the developer fixes it in their own editor, then re-runs /rsct-setup.");
+        process.exitCode = 1;
       }
     ' "$SETTINGS_PATH"
   fi
