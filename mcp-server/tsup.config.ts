@@ -6,6 +6,7 @@ export default defineConfig({
     'src/scripts/sanitize-permissions.ts',
     'src/scripts/edit-scope-guard.ts',
     'src/scripts/terminal-guard.ts',
+    'src/scripts/governance-guard.ts',
   ],
   format: ['esm'],
   target: 'node20',

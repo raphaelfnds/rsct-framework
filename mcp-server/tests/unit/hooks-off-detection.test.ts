@@ -8,6 +8,7 @@ import type { GitExecutor, GitState } from '../../src/lib/git.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 import {
   EDIT_GUARD_HOOK,
+  GOVERNANCE_GUARD_HOOK,
   TERMINAL_GUARD_HOOK,
   getInstallDriftNotice,
   readHooksDisabled,
@@ -128,7 +129,7 @@ function healthyManaged(): string {
   const root = temp('rsct-hooks-dialog-')
   writeFileSync(join(root, '.rsct.json'), JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' } }))
   mkdirSync(join(root, '.rsct', 'scripts'), { recursive: true })
-  for (const name of ['sanitize-permissions.js', 'edit-scope-guard.js', 'terminal-guard.js']) {
+  for (const name of ['sanitize-permissions.js', 'edit-scope-guard.js', 'terminal-guard.js', 'governance-guard.js']) {
     const body = readFileSync(join(DIST, name), 'utf8').split('\n').slice(1).join('\n').replace(/\n+$/, '')
     writeFileSync(join(root, '.rsct', 'scripts', name), `#!/usr/bin/env node\n// rsct-mcp v=9.9.9 — installed by /rsct-setup\n${body}\n`)
   }
@@ -139,6 +140,7 @@ function healthyManaged(): string {
         PreToolUse: [
           { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command, onFailure: EDIT_GUARD_HOOK.onFailure }] },
           { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command, onFailure: TERMINAL_GUARD_HOOK.onFailure }] },
+          { matcher: GOVERNANCE_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: GOVERNANCE_GUARD_HOOK.command, onFailure: GOVERNANCE_GUARD_HOOK.onFailure }] },
         ],
       },
     },

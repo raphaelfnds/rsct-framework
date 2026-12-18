@@ -37,6 +37,7 @@ export interface Frontier {
 export interface WalkResult {
   root: string
   rootFailure: RootProblem | null
+  rootParent: RootParent | null
   nodes: WalkNode[]
   notRead: NotRead[]
   frontier: Frontier[]
@@ -44,6 +45,12 @@ export interface WalkResult {
   textComplete: boolean
   stoppedBy: NotionFailure | null
   requests: number
+}
+
+export interface RootParent {
+  id: string
+  ids: string[]
+  page: boolean
 }
 
 export interface WalkOptions {
@@ -289,7 +296,15 @@ function str(v: unknown): string | null {
 }
 
 export async function walkGovernance(client: NotionClient, rootId: string, opts: WalkOptions = {}): Promise<WalkResult> {
-  const result: WalkResult = { root: rootId, rootFailure: null, nodes: [], notRead: [], frontier: [], treeComplete: false, textComplete: true, stoppedBy: null, requests: 0 }
+  const result: WalkResult = { root: rootId, rootFailure: null, rootParent: null, nodes: [], notRead: [], frontier: [], treeComplete: false, textComplete: true, stoppedBy: null, requests: 0 }
+  const noteRootParent = (t: Task, parent: unknown): void => {
+    if (t.parent !== null) return
+    const step = parentStep(parent)
+    if (step === null || step === 'workspace') return
+    const raw = parent as Record<string, unknown>
+    const source = raw.type === 'data_source_id' && typeof raw.data_source_id === 'string' ? canonicalNotionId(raw.data_source_id) : null
+    result.rootParent = { id: step.id, ids: [...new Set([step.id, ...(source !== null ? [source] : [])])], page: raw.type === 'page_id' }
+  }
   const visited = new Set<string>()
   let textUsed = 0
   let incomplete = false
@@ -367,6 +382,7 @@ export async function walkGovernance(client: NotionClient, rootId: string, opts:
       return { node: null, children: [] }
     }
     const parent = meta.json.parent as Record<string, unknown> | undefined
+    noteRootParent(t, parent)
     const row = parent !== null && typeof parent === 'object' && (parent.type === 'data_source_id' || parent.type === 'database_id')
     const read = await readMarkdown({ ...t, kind: row ? 'row' : t.kind, title }, title, str(meta.json.last_edited_time), row ? propertiesText(meta.json.properties) : null)
     return read === null ? { node: null, children: [] } : read
@@ -388,6 +404,7 @@ export async function walkGovernance(client: NotionClient, rootId: string, opts:
       miss({ ...t, title }, 'in_trash')
       return { node: null, children: [] }
     }
+    noteRootParent(t, db.json.parent)
     const n = node({ ...t, kind: 'database' }, title, str(db.json.last_edited_time), plain(db.json.description))
     const sources = Array.isArray(db.json.data_sources) ? db.json.data_sources : []
     const children: Task[] = []

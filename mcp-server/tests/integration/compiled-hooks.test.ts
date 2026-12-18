@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -18,7 +19,8 @@ const TSUP_CONFIG = resolve(__dirname, '..', '..', 'tsup.config.ts')
 const GUARD = 'edit-scope-guard.js'
 const SANITIZER = 'sanitize-permissions.js'
 const TERMINAL = 'terminal-guard.js'
-const LAUNCHED = [GUARD, SANITIZER, TERMINAL]
+const GOVERNANCE = 'governance-guard.js'
+const LAUNCHED = [GUARD, SANITIZER, TERMINAL, GOVERNANCE]
 const POISON_PILL = 'Bash(git commit:*)'
 
 const created: string[] = []
@@ -66,11 +68,16 @@ function hookEnv(root: string): NodeJS.ProcessEnv {
   return env
 }
 
-function launch(name: string, root: string, input: string): { status: number | null; stderr: string } {
+function launch(name: string, root: string, input: string, home?: string): { status: number | null; stderr: string } {
+  const env = hookEnv(root)
+  if (home !== undefined) {
+    env.HOME = home
+    env.USERPROFILE = home
+  }
   const r = spawnSync('node', [join(root, '.rsct', 'scripts', name)], {
     input,
     cwd: root,
-    env: hookEnv(root),
+    env,
     encoding: 'utf8',
     timeout: 20_000,
   })
@@ -298,5 +305,95 @@ describe('compiled terminal guard, launched as the installed hook', () => {
     expect(launch(TERMINAL, root, shellCall(root, 'Bash', { command: `git -C "${other.replace(/\\/g, '/')}" rsctprobepp` })).status).toBe(2)
     expect(launch(TERMINAL, root, shellCall(root, 'Bash', { command: 'git rsctprobepp' })).status).toBe(0)
     expect(launch(TERMINAL, root, shellCall(root, 'Bash', { command: 'git lfs version' })).status).toBe(0)
+  })
+})
+
+const NOTION_ROOT = 'c0ffee00c0ffee00c0ffee00c0ffee01'
+const NOTION_CHILD = 'c0ffee00c0ffee00c0ffee00c0ffee02'
+const NOTION_OTHER = '11111111111111111111111111111111'
+
+function sandboxHome(): string {
+  const home = mkdtempSync(join(tmpdir(), 'rsct-hooks-home-'))
+  created.push(home)
+  return home
+}
+
+function savedList(home: string, ids: string[]): string {
+  const dir = join(home, '.rsct', 'keys', 'notion')
+  mkdirSync(dir, { recursive: true })
+  const entries = Object.fromEntries([NOTION_ROOT, ...ids].map((id) => [id, { kind: 'page', missed: 0 }]))
+  const path = join(dir, `${NOTION_ROOT}.ids.json`)
+  writeFileSync(path, `${JSON.stringify({ format: 1, root: NOTION_ROOT, ids: entries, last_complete_walk: null, digest: null, updated_at: '2026-12-18T00:00:00.000Z' })}\n`)
+  return path
+}
+
+function notionCall(root: string, tool: string, input: Record<string, unknown>, source: string | null = 'claudeai'): string {
+  return JSON.stringify({
+    hook_event_name: 'PreToolUse',
+    tool_name: `mcp__claude_ai_Notion__${tool}`,
+    tool_input: input,
+    cwd: root,
+    ...(source !== null ? { mcp_server: { name: 'claude.ai Notion', source } } : {}),
+  })
+}
+
+describe('compiled governance guard, launched as the installed hook', () => {
+  it('passes a connector read and a Notion write when nothing is protected', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    expect(launch(GOVERNANCE, root, notionCall(root, 'notion-fetch', { id: NOTION_CHILD }), home).status).toBe(0)
+    expect(launch(GOVERNANCE, root, notionCall(root, 'notion-update-page', { page_id: NOTION_CHILD, command: 'update_content' }), home).status).toBe(0)
+  })
+
+  it('refuses a write on a listed page, also by its link, and passes a read of it', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    savedList(home, [NOTION_CHILD])
+    const link = `https://app.notion.com/p/Naming-rules-${NOTION_CHILD}`
+    const write = launch(GOVERNANCE, root, notionCall(root, 'notion-update-page', { page_id: link, command: 'update_content' }), home)
+    expect(write.status).toBe(2)
+    expect(write.stderr).toContain('[rsct] Notion write blocked')
+    expect(write.stderr).toContain(NOTION_ROOT)
+    expect(launch(GOVERNANCE, root, notionCall(root, 'notion-fetch', { id: link }), home).status).toBe(0)
+    expect(launch(GOVERNANCE, root, notionCall(root, 'notion-update-page', { page_id: NOTION_OTHER, command: 'update_content' }), home).status).toBe(0)
+  })
+
+  it('counts a connector tool without the claude.ai source as a write', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    savedList(home, [NOTION_CHILD])
+    const r = launch(GOVERNANCE, root, notionCall(root, 'notion-fetch', { id: NOTION_CHILD }, null), home)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain('update Claude Code')
+  })
+
+  it('refuses every targeted write when .rsct.json names a root and no key is saved, without reaching Notion', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    writeFileSync(join(root, '.rsct.json'), `{ "rsct_version": "1.0.0", "app": { "name": "hooks-probe", "org": "probe" }, "universe": { "name": "probe", "notion_roots": ["${NOTION_ROOT}"] } }\n`)
+    const r = launch(GOVERNANCE, root, notionCall(root, 'notion-update-page', { page_id: NOTION_OTHER, command: 'update_content' }), home)
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain('rsct-mcp notion-key')
+    expect(launch(GOVERNANCE, root, notionCall(root, 'notion-create-pages', { pages: [{ content: 'draft' }] }), home).status).toBe(0)
+  })
+
+  it('refuses when it cannot read the call', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    expect(launch(GOVERNANCE, root, '', home).status).toBe(2)
+    expect(launch(GOVERNANCE, root, '{ not json', home).status).toBe(2)
+  })
+
+  it('writes nothing into the project or the home, and leaves an unreadable list where it is', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    const list = savedList(home, [NOTION_CHILD])
+    writeFileSync(list, '{ broken')
+    const files = (dir: string): string[] => readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort()
+    const before = [files(root), files(home)]
+    const r = launch(GOVERNANCE, root, notionCall(root, 'notion-update-page', { page_id: NOTION_OTHER, command: 'update_content' }), home)
+    expect(r.status).toBe(2)
+    expect([files(root), files(home)], 'mutation: the guard writes a log, a marker or a moved list').toEqual(before)
+    expect(readFileSync(list, 'utf8')).toBe('{ broken')
   })
 })

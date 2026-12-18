@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   canonicalNotionId,
+  notionAnchors,
   notionIdsPath,
   notionKeyDir,
   notionKeyPath,
@@ -109,6 +110,52 @@ describe('the key file', () => {
     const h = home()
     expect(() => writeNotionKey(ROOT, 'ntn_short', h)).toThrow()
     expect(existsSync(notionKeyPath(ROOT, h))).toBe(false)
+  })
+})
+
+describe('what the governance guard reads from the list and from .rsct.json (#164)', () => {
+  const seen = (...ids: string[]) => ids.map((id) => ({ id, kind: 'page' as const }))
+  const legacy = (extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({ format: 1, root: ROOT, ids: { [ROOT]: { kind: 'page', missed: 0 } }, last_complete_walk: null, digest: null, updated_at: '2026-12-16T10:00:00.000Z', ...extra })
+
+  it('keeps the page that holds the root, from the last walk that said, and reads a list written before the field as having none', () => {
+    const h = home()
+    updateStoredIds(ROOT, { seen: seen(ROOT), complete: true, rootParents: [B, A] }, h)
+    expect(readStoredIds(ROOT, h)).toMatchObject({ kind: 'ok', record: { root_parents: [B, A] } })
+    updateStoredIds(ROOT, { seen: seen(ROOT, A), complete: false }, h)
+    expect(readStoredIds(ROOT, h), 'mutation: an update that does not say drops the parent').toMatchObject({ kind: 'ok', record: { root_parents: [B, A] } })
+    updateStoredIds(ROOT, { seen: seen(ROOT), complete: true, rootParents: [] }, h)
+    expect(readStoredIds(ROOT, h)).toMatchObject({ kind: 'ok', record: { root_parents: [] } })
+    writeFileSync(notionIdsPath(ROOT, h), legacy())
+    expect(readStoredIds(ROOT, h)).toMatchObject({ kind: 'ok', record: { root_parents: [] } })
+  })
+
+  it('a parent that is not a Notion id in canonical form makes the list corrupt', () => {
+    const h = home()
+    mkdirSync(notionKeyDir(h), { recursive: true })
+    for (const bad of [null, B, ['x'], [hyphenated(B)], ['A'.repeat(32)], [B, 7]]) {
+      writeFileSync(notionIdsPath(ROOT, h), legacy({ root_parents: bad }))
+      expect(readStoredIds(ROOT, h, false).kind, JSON.stringify(bad)).toBe('corrupt')
+    }
+  })
+
+  it('the guard reads a corrupt list without moving it aside', () => {
+    const h = home()
+    mkdirSync(notionKeyDir(h), { recursive: true })
+    writeFileSync(notionIdsPath(ROOT, h), '{ broken')
+    expect(readStoredIds(ROOT, h, false)).toEqual({ kind: 'corrupt', path: notionIdsPath(ROOT, h), movedTo: null })
+    expect(readdirSync(notionKeyDir(h)), 'mutation: the read moves the list, and the next call no longer sees the root').toEqual([`${ROOT}.ids.json`])
+  })
+
+  it('notionAnchors takes the roots in universe.notion_roots, and says when one is not a Notion id', () => {
+    expect(notionAnchors({ name: 'u', notion_roots: [ROOT, hyphenated(A).toUpperCase(), ROOT] })).toEqual({ roots: [ROOT, A], broken: false })
+    expect(notionAnchors({ name: 'u' })).toEqual({ roots: [], broken: false })
+    expect(notionAnchors(undefined)).toEqual({ roots: [], broken: false })
+    expect(notionAnchors({ notion_roots: [] })).toEqual({ roots: [], broken: false })
+    expect(notionAnchors({ notion_roots: [ROOT, 'governance'] })).toEqual({ roots: [ROOT], broken: true })
+    expect(notionAnchors({ notion_roots: [ROOT, 7] })).toEqual({ roots: [ROOT], broken: true })
+    expect(notionAnchors({ notion_roots: ROOT })).toEqual({ roots: [], broken: true })
+    expect(notionAnchors({ notion_roots: null })).toEqual({ roots: [], broken: true })
   })
 })
 

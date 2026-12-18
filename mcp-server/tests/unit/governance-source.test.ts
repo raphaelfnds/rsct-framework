@@ -190,6 +190,24 @@ describe('parseGovernanceSetting: what one version of .universe.json says', () =
   })
 })
 
+describe('readGovernanceSource: every Notion root a version names, for the governance guard (#164)', () => {
+  it('names the root of every version, also one RSCT does not follow', () => {
+    const { universe } = repo(universeJson(NOTION_A))
+    put(universe, '.universe.json', universeJson({ source: 'notion', notion_url: URL_B }))
+    const r = readGovernanceSource(universe)
+    expect(r.rootId).toBe(ROOT_A)
+    expect(r.notionRoots).toEqual([ROOT_A, ROOT_B])
+    expect(r.notionWithoutRoot).toBe(false)
+  })
+
+  it('names no root for the universe as today, and says when a version names Notion without a link RSCT can read', () => {
+    const { universe } = repo(universeJson())
+    expect(readGovernanceSource(universe)).toMatchObject({ notionRoots: [], notionWithoutRoot: false })
+    put(universe, '.universe.json', universeJson({ source: 'notion', notion_url: 'https://example.com/x' }))
+    expect(readGovernanceSource(universe)).toMatchObject({ notionRoots: [], notionWithoutRoot: true })
+  })
+})
+
 describe('readGovernanceSource: which version decides', () => {
   it.skipIf(!OUTSIDE_GIT)('outside git only the working tree is read, and nothing is said about git', () => {
     const dir = tmp()

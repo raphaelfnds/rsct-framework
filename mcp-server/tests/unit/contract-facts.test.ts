@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appendAuditEntry } from '../../src/lib/audit-log.js'
-import { gatherContractFacts, universeFactsChanged, type ContractFacts } from '../../src/lib/contract-facts.js'
+import { contractUniverses, gatherContractFacts, universeFactsChanged, type ContractFacts } from '../../src/lib/contract-facts.js'
 import { defaultGitExecutor } from '../../src/lib/git.js'
 import { phaseVerificationStartHandler } from '../../src/tools/phase-verification-start.js'
 
@@ -117,6 +117,45 @@ describe('contract facts — the .rsct.json files the gate reads', () => {
     const f = facts(join(p, 'sub'))
     expect(f.multiRepo).toBe(true)
     expect(f.ids).toEqual(['orders-api'])
+  })
+})
+
+describe('contract facts — the Notion governance roots .rsct.json names (#164)', () => {
+  const R1 = 'c0ffee00c0ffee00c0ffee00c0ffee01'
+  const R2 = 'c0ffee00c0ffee00c0ffee00c0ffee02'
+  const anchors = (p: string): { notionRoots: string[]; notionRootsBroken: boolean } => {
+    const r = contractUniverses({ projectRoot: p, config: null, executor: defaultGitExecutor, home: join(base, 'home') })
+    return { notionRoots: [...r.notionRoots].sort(), notionRootsBroken: r.notionRootsBroken }
+  }
+
+  it('joins the roots of HEAD and of the working tree, written in any form Notion uses', () => {
+    const u = universeRepo(join(base, 'u'), [ORDERS])
+    const p = project(null, { universe: { local: u, notion_roots: [R1] } })
+    writeFileSync(join(p, '.rsct.json'), rsctJson({ universe: { local: u, notion_roots: ['C0FFEE00-C0FF-EE00-C0FF-EE00C0FFEE02'] } }))
+    expect(anchors(p)).toEqual({ notionRoots: [R1, R2].sort(), notionRootsBroken: false })
+  })
+
+  it('says a value that is not a Notion id is there, and keeps the roots the other version names', () => {
+    const u = universeRepo(join(base, 'u'), [ORDERS])
+    const p = project(null, { universe: { local: u, notion_roots: [R1] } })
+    writeFileSync(join(p, '.rsct.json'), rsctJson({ universe: { local: u, notion_roots: [R1, 'governance'] } }))
+    expect(anchors(p)).toEqual({ notionRoots: [R1], notionRootsBroken: true })
+    writeFileSync(join(p, '.rsct.json'), rsctJson({ universe: { local: u, notion_roots: R1 } }))
+    expect(anchors(p)).toEqual({ notionRoots: [R1], notionRootsBroken: true })
+  })
+
+  it('says the same of a version that does not parse, when its text names the field', () => {
+    const u = universeRepo(join(base, 'u'), [ORDERS])
+    const p = project(null, { universe: { local: u } })
+    writeFileSync(join(p, '.rsct.json'), `<<<<<<< HEAD\n${rsctJson({ universe: { local: u, notion_roots: [R1] } })}`)
+    expect(anchors(p)).toEqual({ notionRoots: [], notionRootsBroken: true })
+    writeFileSync(join(p, '.rsct.json'), `<<<<<<< HEAD\n${rsctJson({ universe: { local: u } })}`)
+    expect(anchors(p)).toEqual({ notionRoots: [], notionRootsBroken: false })
+  })
+
+  it('names no root when no version names one', () => {
+    const u = universeRepo(join(base, 'u'), [ORDERS])
+    expect(anchors(project(u))).toEqual({ notionRoots: [], notionRootsBroken: false })
   })
 })
 

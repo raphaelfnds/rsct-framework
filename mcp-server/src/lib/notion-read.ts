@@ -458,7 +458,7 @@ export async function readNotionGovernance(req: NotionReadRequest, deps: NotionR
   const digest = walkDigest(walk)
   const before = ids.kind === 'ok' ? ids.record.digest : null
   if (target === null) {
-    const saved = updateStoredIds(req.rootId, { seen: seenIds(walk), complete: walk.treeComplete, digest }, home)
+    const saved = updateStoredIds(req.rootId, { seen: seenIds(walk), complete: walk.treeComplete, digest, rootParents: walk.rootParent?.ids ?? [] }, home)
     if (saved.ok) view.id_list = idList({ kind: 'ok', path: saved.path, record: saved.record })
   }
   const audit = auditEntry(req, target, view, walk, walk.stoppedBy, target !== null || digest !== before, digest)

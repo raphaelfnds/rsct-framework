@@ -14,6 +14,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The agent cannot change the org's governance in Notion** (#164, ADR-057). A new PreToolUse hook,
+  `governance-guard.js`, runs on every tool whose name holds "notion" in any letter case. When a
+  universe of the project keeps its governance in Notion, `.rsct.json` names a governance root, or this
+  machine keeps a Notion key for one, it refuses a write of the claude.ai Notion connector that names a
+  governance page: the root, a page in the list `rsct-mcp notion-key` saved, or, for the project's own
+  roots, a page that root's saved key can see. It also refuses a write whose target it cannot tell (a
+  comment, a view, a folder, a meeting note filed by a calendar event), and a delete, move or
+  `allow_deleting_content` rewrite of the page or database that holds the root. Every tool of another
+  Notion server counts as a write, its reads included, and is judged the same way. The
+  connector's reads and its personal tools (favourites, sidebar, calendar, uploads) pass without reading
+  anything, and so does a page or database created without a parent that names no governance page. With
+  no Notion governance anywhere, every call passes.
+- `.rsct.json` can name governance roots in `universe.notion_roots`. The guard protects every root that
+  the working tree or HEAD names, and the edit guard refuses an agent edit that takes one out or that
+  changes a list RSCT cannot read (#164).
+- `rsct-mcp notion-key` keeps the page or database that holds the governance root, and says when the root is not at
+  the top of the workspace (#164).
 - **The agent cannot read the folder where RSCT keeps keys** (#164, ADR-056). `/rsct-setup` adds
   `Read(~/.rsct/keys/**)` to `permissions.deny` in `.claude/settings.json`, so Claude Code refuses
   the agent's `Read`, `Grep` and `Glob` there. The edit guard refuses a write that removes that rule,
@@ -32,6 +49,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Upgrading:** `/rsct-setup` installs the governance guard (Phase 4.V.e2) in every project, and until
+  it runs `rsct_status` reports the guard missing as enforcement not running (#164). The guard needs
+  Claude Code 2.1.274 or later: an older one does not say which server a tool comes from, so the guard
+  counts every Notion tool as a write, and where there is Notion governance to protect, a search or a read
+  of a governance page is refused too, with a message that says to update. A teammate who opens the project
+  without RSCT installed still runs the committed guard; without a saved key, their Notion writes that
+  name a page are refused when the project shows the guard a governance root: a clone of the universe
+  that says Notion, or `universe.notion_roots` in `.rsct.json`. With neither, their writes pass.
+  `/rsct-uninstall` removes it.
 - **Upgrading:** run `/rsct-setup` in each project to get the rule and the new guard (#164). A
   search, copy, archive or comparison of the home folder (`grep -r x ~`, `grep -r x` run there,
   `tar czf x.tgz ~`, `git diff ~ /tmp/x`, or `grep -r x .*` from a project right under it) is now refused:

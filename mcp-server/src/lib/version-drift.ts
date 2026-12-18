@@ -37,6 +37,12 @@ export const TERMINAL_GUARD_HOOK: CanonicalHook = {
   onFailure: 'block',
 }
 
+export const GOVERNANCE_GUARD_HOOK: CanonicalHook = {
+  matcher: '[Nn][Oo][Tt][Ii][Oo][Nn]',
+  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/governance-guard.js" || exit 2',
+  onFailure: 'block',
+}
+
 const ENFORCEMENT_SCRIPTS: ReadonlyMap<string, EnforcementScript> = new Map([
   [
     'sanitize-permissions.js',
@@ -44,6 +50,7 @@ const ENFORCEMENT_SCRIPTS: ReadonlyMap<string, EnforcementScript> = new Map([
   ],
   ['edit-scope-guard.js', { event: 'PreToolUse', marker: '.rsct/scripts/edit-scope-guard.js', canonical: EDIT_GUARD_HOOK }],
   ['terminal-guard.js', { event: 'PreToolUse', marker: '.rsct/scripts/terminal-guard.js', canonical: TERMINAL_GUARD_HOOK }],
+  ['governance-guard.js', { event: 'PreToolUse', marker: '.rsct/scripts/governance-guard.js', canonical: GOVERNANCE_GUARD_HOOK }],
 ])
 
 export const STAMP_RE = /^\s*\/\/\s*rsct-mcp\s+v=([0-9]\S*)/
@@ -195,7 +202,7 @@ function hookEntries(data: unknown, event: HookEvent): HookEntry[] {
   return entries
 }
 
-const GUARD_COMMANDS: readonly string[] = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command]
+const GUARD_COMMANDS: readonly string[] = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command, GOVERNANCE_GUARD_HOOK.command]
 
 const LOADABLE_ON_FAILURE: readonly unknown[] = [undefined, 'continue', 'block']
 

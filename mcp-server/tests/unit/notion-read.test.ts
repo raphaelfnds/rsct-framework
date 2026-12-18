@@ -104,6 +104,22 @@ describe('rsct_get_universe in Notion with the saved key', () => {
     expect(JSON.stringify(out), 'mutation: the key in the output').not.toContain(KEY)
   })
 
+  it('a walk from the root saves the page that holds it, and a walk from another page keeps it (#164)', async () => {
+    const routes = governanceTree()
+    routes[`GET /pages/${ROOT}`] = page(ROOT, 'Governance', { parent: { type: 'page_id', page_id: hyphenated(nid(50)) } })
+    routes[`GET /pages/${CHILD}/markdown`] = markdown(['Child body.', pageTag(GRAND, 'Grand'), pageTag(ROOT, 'Back to the root')].join('\n'))
+    const s = setup(routes)
+    await getUniverseHandler({ project_root: s.root }, s.deps)
+    expect(readStoredIds(ROOT, s.home)).toMatchObject({ kind: 'ok', record: { root_parents: [nid(50)] } })
+    await getUniverseHandler({ project_root: s.root, doc: CHILD }, s.deps)
+    expect(readStoredIds(ROOT, s.home), 'mutation: a walk from a child overwrites what holds the root').toMatchObject({ kind: 'ok', record: { root_parents: [nid(50)] } })
+    const before = readStoredIds(ROOT, s.home)
+    await getUniverseHandler({ project_root: s.root, doc: ROOT }, s.deps)
+    await getUniverseHandler({ project_root: s.root, doc: ROOT }, s.deps)
+    const after = readStoredIds(ROOT, s.home)
+    expect(after.kind === 'ok' && after.record.ids, 'mutation: reading the root page alone counts as a walk of the tree').toEqual(before.kind === 'ok' && before.record.ids)
+  })
+
   it('a complete walk saves the id list, and the audit event carries page versions only when something changed', async () => {
     const s = setup()
     await getUniverseHandler({ project_root: s.root }, s.deps)

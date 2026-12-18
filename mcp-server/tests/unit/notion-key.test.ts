@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runNotionKey, type NotionKeyIO } from '../../src/cli/notion-key.js'
 import { notionIdsPath, notionKeyPath, readStoredIds, writeNotionKey } from '../../src/lib/notion-store.js'
-import { CHILD, DS, GRAND, KEY, RESTRICTED, ROOT, TRASHED, fakeClock, fakeNotion, governanceTree, markdown, nid, notionError, page, pageTag, type Route } from './notion-fixture.js'
+import { CHILD, DS, GRAND, KEY, RESTRICTED, ROOT, TRASHED, fakeClock, fakeNotion, governanceTree, hyphenated, markdown, nid, notionError, page, pageTag, type Route } from './notion-fixture.js'
 
 const OTHER = nid(90)
 const homes: string[] = []
@@ -131,6 +131,18 @@ describe('rsct-mcp notion-key: saving the key', () => {
     expect(r.code).toBe(0)
     expect(r.out, 'mutation: a count or its/their always singular').toContain("2 items are not shared with the key's connection (Notion answered 404); their ids are kept.")
     expect(r.out, 'mutation: the trash count always singular').toContain('2 items are in the Notion trash.')
+  })
+
+  it('a root under another page is said, with the id RSCT keeps to refuse deleting or moving it (#164)', async () => {
+    const top = await run({ input: [`${KEY}\r`] })
+    expect(top.out, 'mutation: the warning shown for a root at the top of the workspace').not.toContain('not at the top of the workspace')
+    const routes = withRoot(governanceTree())
+    routes[`GET /pages/${ROOT}`] = page(ROOT, 'Governance', { parent: { type: 'page_id', page_id: hyphenated(nid(50)) } })
+    const r = await run({ input: [`${KEY}\r`], routes })
+    expect(r.code).toBe(0)
+    expect(r.out).toContain(`it sits under the page with id ${nid(50)}.`)
+    expect(r.out).toContain('move the root to the top of the workspace where you can')
+    expect(readStoredIds(ROOT, r.home)).toMatchObject({ kind: 'ok', record: { root_parents: [nid(50)] } })
   })
 
   it('a pasted key with terminal paste marks, and a typo fixed with Backspace, is saved as typed', async () => {

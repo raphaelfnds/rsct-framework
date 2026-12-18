@@ -58,15 +58,16 @@ and preserves your answers.
 The scripts under `.rsct/scripts/` are what actually enforce things:
 `sanitize-permissions.js` strips permission entries that would let the agent
 commit without asking you, `edit-scope-guard.js` blocks edits outside the
-current task's scope, and `terminal-guard.js` refuses a `git commit`, `push`,
+current task's scope, `terminal-guard.js` refuses a `git commit`, `push`,
 `merge`, `rebase`, `cherry-pick`, `revert`, `am` or `gh pr merge` the agent runs
-in its own terminal. This message means one
+in its own terminal, and `governance-guard.js` refuses a Notion write on the
+org's governance. This message means one
 of them is not doing its job. It never blocks anything.
 
 The message says which failure mode it found:
 
 - **"every Claude Code hook is switched off ("disableAllHooks": true in …)"** —
-  a settings file turns every hook off, the three RSCT ones included. Claude Code
+  a settings file turns every hook off, the four RSCT ones included. Claude Code
   reads `.claude/settings.local.json` first, then `.claude/settings.json`, then
   `~/.claude/settings.json` (RSCT does not read a user folder moved with
   `CLAUDE_CONFIG_DIR`); the message names the file whose value wins. Remove
@@ -112,7 +113,7 @@ Fix, for all but the first:
 If it survives that:
 
 - `ls .rsct/scripts/` should list `sanitize-permissions.js`,
-  `edit-scope-guard.js`, `terminal-guard.js` and a small `package.json`. If they are missing,
+  `edit-scope-guard.js`, `terminal-guard.js`, `governance-guard.js` and a small `package.json`. If they are missing,
   `/rsct-setup` could not find the `rsct-mcp` companion to copy them from — it
   takes them only through the link the installer creates in `npm root -g`, so a
   server registered by absolute path, run via `npx`, or present there as a plain
@@ -120,11 +121,12 @@ If it survives that:
   `--wsl` when Claude Code itself runs inside WSL) and re-run `/rsct-setup`.
 - If the message is about registration, `.claude/settings.json` should hold a
   `hooks.SessionStart` entry whose command contains
-  `.rsct/scripts/sanitize-permissions.js`, and two `hooks.PreToolUse` entries:
+  `.rsct/scripts/sanitize-permissions.js`, and three `hooks.PreToolUse` entries:
   matcher `^(Edit|Write|MultiEdit|NotebookEdit)$` with
   `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2`,
-  and matcher `^(Bash|PowerShell|Monitor)$` with the same command for
-  `terminal-guard.js`, both with `"onFailure": "block"`. Any of them may live in `.claude/settings.local.json`
+  matcher `^(Bash|PowerShell|Monitor)$` with the same command for
+  `terminal-guard.js`, and matcher `[Nn][Oo][Tt][Ii][Oo][Nn]` with the same command for
+  `governance-guard.js`, all with `"onFailure": "block"`. Any of them may live in `.claude/settings.local.json`
   instead — RSCT accepts both.
 
 **"The hook entry has no "onFailure": "block""** is a suggestion, not this
@@ -219,7 +221,7 @@ by the server. So a project whose last plan was closed keeps refusing edits when
 - You do not: remove the entries whose command contains `.rsct/scripts/`
   from `hooks` in `.claude/settings.json` (and `.claude/settings.local.json`, if
   they are there), then delete `.rsct/scripts/` — in that order: a guard entry
-  left without its script refuses every edit, or every terminal command.
+  left without its script refuses every edit, every terminal command, or every Notion tool.
 
 ## "[rsct] Terminal command blocked"
 
@@ -331,13 +333,13 @@ or Monitor tool. The message names the reason:
   on that command. Run what you need in your own terminal; if every command is
   refused, see below.
 
-**Every terminal command, or every edit, is refused.** A guard that cannot run
+**Every terminal command, every edit, or every Notion tool is refused.** A guard that cannot run
 blocks rather than lets everything through: its entry ends in `|| exit 2` and
 carries `"onFailure": "block"` on purpose. The usual causes are a script missing from `.rsct/scripts/` (deleted,
 or cleaned away before it was committed), a machine where `node` is not on the
 PATH Claude Code gives its hooks (a teammate who has Claude Code but not Node),
 or a guard that breaks on every call (`guard_failed`, "the terminal guard
-failed"). "timed out; blocking because onFailure is "block"" is Claude Code saying
+failed", "the governance guard failed"). "timed out; blocking because onFailure is "block"" is Claude Code saying
 the guard did not answer in time. When the script or Node is missing, the message is Node's or the
 shell's own error, not an `[rsct]` line.
 
@@ -362,8 +364,8 @@ removing RSCT from a project, take the entries out first, then delete
 **Windows without Git Bash.** Claude Code then runs hook commands in
 PowerShell (from the documentation; not measured), which cannot run
 `NODE_OPTIONS= node … || exit 2`. With `"onFailure": "block"` on Claude Code
-2.1.295 and later, every edit and every terminal command is then refused; on an
-older version, Windows PowerShell 5.1 does not parse the command, so the guards
+2.1.295 and later, every edit, every terminal command and every Notion tool is then
+refused; on an older version, Windows PowerShell 5.1 does not parse the command, so the guards
 would not run and `rsct_status` cannot tell. Install Git for Windows.
 
 **One blind spot worth knowing.** RSCT only reads this project's
@@ -387,6 +389,60 @@ PowerShell when it is joined from quoted strings or set through `Env:`; `git ini
 clone` (and `fork`/`create --clone`), `scalar clone` and `git-init` get the same check. In bash, a
 command that runs `git init` or `git clone` is also refused when it glues part of a git or home folder
 variable name to a variable, a substitution, or a brace or glob pattern; write the name out.
+
+## "[rsct] Notion write blocked"
+
+The governance guard (#164) refused a Notion tool call. It acts only when a universe of the
+project keeps its governance in Notion, `.rsct.json` names a root in `universe.notion_roots`, or
+this machine keeps a Notion key or id list for a root under `~/.rsct/keys/notion/`; otherwise
+every Notion call passes. The claude.ai connector's reads and personal tools (favourites,
+sidebar, calendar, uploads) pass on Claude Code 2.1.274 or later. The message names the reason:
+
+- **"would change the org's governance in Notion"** — the call names the root, a page in the
+  saved id list, or a page the root's saved key can see. Make the change in Notion yourself. The
+  agent must not reach it another way (the browser, Claude in Chrome, computer use, the Notion
+  API, a terminal command or an artifact); the message says so.
+- **"could delete, move or rewrite page …, which holds the governance root"** — the page or
+  database right above the root. Editing it passes while the call does not name the root; deleting,
+  moving or trashing it, restoring a version, or rewriting it with `allow_deleting_content` does
+  not. A `replace_content` there has to keep the tag of the root page, which names it, so it is
+  refused too: change the other text with `update_content`. Move the root to the top of the workspace where you can;
+  `rsct-mcp notion-key` says when it is not there.
+- **"no walk of governance root … is saved on this machine"**, **"no Notion key for governance
+  root …"** — the guard cannot look a page up. Run `rsct-mcp notion-key` in your own terminal
+  (RSCT must be installed there). Until then, a write that names a page outside the saved list is
+  refused; a page or database created without a parent passes when it names no governance page.
+- **"the saved list of governance ids for root … could not be read"** — run
+  `rsct-mcp notion-key --refresh` until it completes a walk: a list moved aside (`.corrupt-…`) with
+  no new one beside it counts as unreadable too. The guard never moves the file. For a root of an organization
+  you no longer work with, delete `~/.rsct/keys/notion/<root id>*` in your own terminal.
+- **"it names a comment"**, **"a discussion"**, **"a view"**, **"a folder"**, **"a suggested
+  edit"**, **"an upload"**, a meeting note tied to a calendar event or without a parent — RSCT
+  cannot tell which page that touches. Make it in Notion. A root this machine keeps for another
+  organization is enough for this one, in any project.
+- **"it names N pages, more than the 12 RSCT checks in one call"** — split the call.
+- **"Notion did not answer in time, or answered in a way RSCT cannot read"** — the lookup has
+  5 s and 24 requests; a 401, 403, 429 or 5xx counts as not answered. Try again; if it keeps
+  failing, check the key with `rsct-mcp notion-key --refresh`.
+- **"a version of the universe's .universe.json says the governance lives in Notion, but its
+  link is not one RSCT can read"**, **"`universe.notion_roots` in a version of .rsct.json is not
+  a list of Notion ids RSCT can read"** (a link instead of an id, or a file a merge left
+  unparseable), **"git could not read every version of the universe"** — fix the
+  file, or see `rsct_status` for what git said.
+- **"This Claude Code does not say which server a tool comes from"** — update Claude Code to
+  2.1.274 or later. Until then every Notion tool counts as a write.
+- **"This tool does not come from the claude.ai Notion connector"** — another Notion server (a
+  local MCP server, a plugin). Its tools all count as writes; read the governance with
+  `rsct_get_universe`.
+- **"reading the universe took too long"** — git took over 10 s; try again.
+- **"the governance guard failed (…)"** — see "Every terminal command, every edit, or every
+  Notion tool is refused" above.
+
+A teammate who opens the project without RSCT installed still runs the committed guard, with
+Node. It knows the governance lives in Notion only from a clone of the universe it can find or
+from `universe.notion_roots` in `.rsct.json`. With one of them and no saved key, their Notion
+writes that name a page are refused; they install RSCT and run `rsct-mcp notion-key`. With
+neither, the guard has nothing to protect on that machine and every call passes.
 
 ## "This project's RSCT enforcement scripts are not the ones rsct-mcp vX ships"
 

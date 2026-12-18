@@ -231,7 +231,7 @@ records** on any later run (#71), so re-installing never silently resets a
 | Step | When |
 |---|---|
 | **Restart IDE / Claude Code** | After install, **and** after any `claude mcp add/remove`. Slash commands + MCP registrations load at IDE startup. |
-| **`/rsct-setup` inside each project** | Once per project, to write `CLAUDE.md`, `documentation/`, memory entries, and the enforcement hooks (SessionStart sanitizer + PreToolUse edit-scope and terminal guards). |
+| **`/rsct-setup` inside each project** | Once per project, to write `CLAUDE.md`, `documentation/`, memory entries, and the enforcement hooks (SessionStart sanitizer + PreToolUse edit-scope, terminal and Notion governance guards). |
 
 For the typical solo-dev path: `bash scripts/install.sh` → choose User
 scope → restart Claude Code → run `/rsct-setup` in each project.
@@ -528,7 +528,8 @@ step doesn't behave as described, that's a bug worth filing.
    - Created: `CLAUDE.md`, `documentation/`, memory entries under
      `.claude/projects/.../memory/`, `.rsct.json`, and
      `.claude/settings.json` with the SessionStart sanitizer hook, the
-     PreToolUse edit-scope guard and the PreToolUse terminal guard wired up
+     PreToolUse edit-scope guard, the PreToolUse terminal guard and the
+     PreToolUse Notion governance guard wired up
      (if you opted in to `rsct-mcp` during setup — recommended).
 4. **Ask Claude to commit** something. Expected behavior:
    - A `git commit` (or `push`, `merge`, `rebase`, `cherry-pick`, `revert`,
@@ -908,7 +909,7 @@ walk the surface end-to-end:
 - **M1 — Recall:** 7 read-only tools + 5 resources.
 - **M2 — Enforcement:** 7 tools — 3 pure-query checks + 4 §C-gated mutating ops
   (commit / push / merge + `rsct_request_rebase`) + SessionStart sanitizer +
-  the PreToolUse edit-scope and terminal guards + cross-platform OS dialog + audit log.
+  the PreToolUse edit-scope, terminal and Notion governance guards + cross-platform OS dialog + audit log.
 - **M3 — Phase machine + V phase + personas + Tutor + issue capture:**
   17 tools across the RSCT cycle.
 - **Post-M3 — multi-repo, onboarding, REVIEW & plan-lifecycle-v2 (T1c/T2/T3 + DX):**

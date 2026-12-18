@@ -4646,6 +4646,163 @@ as `Set-Location $x` already did.
 `tests/unit/terminal-guard-keys.test.ts`, `settings-write-guard.test.ts`, `tests/bash/hook-registration.test.ts`
 and `script-install.test.ts`. Measured on Linux; Windows and macOS run the same tests in CI.
 
+### ADR-057 — The agent cannot change the org's governance in Notion (#164)
+**Status**: active. Adds a fourth hook and a rule to the settings write guard (ADR-028). The question in
+`/rsct-universe` and the reading docs land in a later change of #164, which extends this ADR.
+**Tags**: gates, hooks, notion, settings, cross-os
+
+**Context**: #164 lets an organization keep its governance in Notion; `rsct-mcp notion-key` saves a
+read key and the list of the ids under the root (ADR-056 keeps the agent out of that folder). The
+agent's own Notion tools would still let it edit that governance. MEASURED (2026-12-16, a test
+integration; 2026-12-18, the connector's schemas read through ToolSearch, no call):
+
+- With the key, `GET /v1/blocks/{id}` answers 200 for a page, a database and a database row the
+  integration can see, and 404 outside; a data source answers only on `/v1/data_sources/{id}`. A
+  request takes 300 to 800 ms; 60 reads in 5 s drew no 429.
+- The claude.ai connector has 64 tools, named `mcp__claude_ai_Notion__…`; the hook input carries
+  `mcp_server: { name, source: "claudeai" }` for them (Claude Code 2.1.274 and later). Twelve write
+  tools accept fields their schema does not list. A write can name its target indirectly (a comment,
+  a discussion, a view, a folder, a suggested edit, an upload, a calendar event) or not at all (a
+  draft, a page without a parent, `parent: "memory"`), and deleting or moving a page takes the pages
+  under it along.
+- The hook's matcher fires on the connector, in the main session and in a subagent, and its exit 2
+  stops the call (2026-12-18, Claude Code 2.1.352 on Linux, `claude -p` with a probe hook on
+  `notion-get-self`); both inputs carry `mcp_server.source` `"claudeai"`. With the key, the id of a
+  person, of a bot user, of a database view and an id that does not exist answer 404 on `/v1/blocks`
+  and on `/v1/data_sources`, so they count as outside.
+- The built guard, stamped and registered as `/rsct-setup` writes it, with an invented root in
+  `universe.notion_roots`, refused a real `notion-update-page` call of the connector before it left,
+  and its whole message reached the model (2026-12-18, Claude Code 2.1.352 on Linux, `claude -p`).
+- The connector's own markdown reference (`notion://docs/notion-flavored-markdown-spec`, read
+  2026-12-18, not exercised) says that content written inside a new `<synced-block-reference url>`
+  replaces the original's content everywhere, and that `<page url>` stands for a subpage of the page
+  it is written in.
+- `.rsct.json` keeps `universe` with unknown keys stripped, while `topology` and `audit` reject them
+  (`lib/project-root.ts`), so a field under `universe` is ignored by an older server and a field
+  under the other two would make it reject the whole file.
+
+**Decision**:
+1. `/rsct-setup` Phase 4.V.e2 copies `governance-guard.js` and registers it under `PreToolUse` with
+   the matcher `[Nn][Oo][Tt][Ii][Oo][Nn]` and the guard command form of ADR-028 with
+   `"onFailure": "block"`. It joins `ENFORCEMENT_SCRIPTS` and `GUARD_COMMANDS` (missing or altered
+   is a security notice), `RSCT_HOOK_MARKERS` (the edit guard refuses changing its entry) and the
+   uninstall scrub. Every project gets it; it decides on each call whether there is anything to
+   protect.
+2. The tool is classified first. The connector (name prefix and `source: "claudeai"`) is trusted
+   for its reads and its personal tools (favourites, sidebar, skill settings, setup, calendar,
+   uploads, attachments): they pass before anything is read. Every other connector tool, a new one
+   included, is a write; so is every tool of another server, and every tool when the input has no
+   `mcp_server`, with a message that says why.
+3. Roots: the root of every version of `.universe.json` (fetched default branch, HEAD, working tree)
+   of every universe the project names that says Notion, and every id in `universe.notion_roots` of
+   every `.rsct.json` from the project folder to the top of its repository, in the working tree and
+   in HEAD, get the full judgment. A root that only has a key, an id list or a list moved aside in
+   `~/.rsct/keys/notion/` is protected by its id and its saved list alone, with no network. A
+   version that says Notion without a readable link, a `notion_roots` value that is not an id, a
+   `.rsct.json` that names the field and does not parse (a merge conflict), a key folder that cannot
+   be listed, a machine root whose list cannot be read or was moved aside with no new one saved, and
+   git unable to read the universe while a project root is known, make every write that names a
+   target refused. The guard reads the list without moving a corrupt one aside. A write whose target
+   cannot be told is refused when any root is protected, a machine root included.
+4. Targets: every 32-hex or UUID token in any string of the input (`?p=`, `#block`, custom domains,
+   `collection://`). In the connector's free text (`content`, `new_str`, `markdown`, `title`, rich
+   text…) only the link of a tag counts (`url`, `data-source-url`,
+   `view-url`, with any quotes or none): `<page>`, `<database>`, `<synced-block>`,
+   `<synced-block-reference>` and any other tag, except mentions, link previews and plain links, which
+   are text. A `<folder>` cannot be told. `properties` is read value by value, never by name. The
+   fields for an upload, a template, a teamspace, an account, a calendar, a task or a cursor name no
+   target; those names come from the connector's schemas, so for another server an id there does not
+   count as naming a target, but it is judged with the others. A person in `properties` or in a
+   `user://` link cannot be told from a page by its id, so it is looked up like one. A known target
+   field (`page_id`, `url`, a parent's `*_id`…) without a readable id, a page, database or synced
+   block tag whose link holds none, an id seen only as a view (a tag that also names its database is
+   judged by it), a comment, a discussion (except `discussion://<page>/…`), a view, a folder, a
+   suggested edit, an upload, and a meeting note tied to a calendar event or without a parent, cannot
+   be told: refused. `create-comment` and
+   `upload-skill` are judged by their `page_id`. A page or database created without a parent, in
+   memory or at the top of a teamspace passes when its scan finds nothing; a write that names no
+   target otherwise is refused.
+5. Judgment: the root or a listed id is refused. For the project's roots, each other id (at most 12
+   per call, 6 at a time, 5 s and 24 requests per key) is looked up with each root's own key:
+   `/blocks` 200 is governance; 404 goes to `/data_sources` (200 governance; 404 or 400
+   `validation_error` not); 400 goes to `/databases` (200 governance). A `collection://` link is asked
+   the same way: trusting the prefix let a page written both ways skip `/blocks`. Any other answer, a
+   timeout, or a missing key or list for a project root, refuses. Reading the universe has 10 s.
+6. What is right above the root: `notion-key` and the walk of `rsct_get_universe` save the id of that
+   page or database, and of the data source when the root is a row (`root_parents`, no extra
+   request), and `notion-key` says when the root is not at the top of the workspace. The connector's delete, move, version restore, and `update-page` or `update-data-source`
+   with `allow_deleting_content` or `in_trash` (any value but `false`) on those ids are refused;
+   editing it is judged like any page. For another server, any call that names it is refused, since
+   RSCT cannot tell which of its tools deletes.
+7. The settings write guard refuses an agent edit of `.rsct.json` that takes a root out of
+   `universe.notion_roots`, or changes a list there that RSCT cannot read, and lets a root be added.
+8. Every refusal tells the agent that the developer makes the change in Notion and that it must not
+   reach it another way (the browser, Claude in Chrome, computer use, the Notion API, a terminal
+   command or an artifact). A fault inside the guard exits 2 with "STOP and tell the developer".
+
+**Direction**: stricter. No refusal becomes a pass. Newly refused, only where some root is protected:
+the connector's writes on governance pages or on targets RSCT cannot tell; a tool of another Notion
+server, or any Notion tool on Claude Code before 2.1.274, that names a governance page, a page RSCT
+cannot look up, or no page; an agent edit that drops a root from `.rsct.json`. Every project gets the
+hook, and `rsct_status` reports it missing until `/rsct-setup` runs again; with nothing to protect,
+every call passes.
+
+**Alternatives considered**:
+- Every root on the machine with the full judgment, or only the roots of the project's universes:
+  the first asks Notion for other organizations' roots, the second loses the per-machine anchor
+  the agent cannot write. The maintainer chose the split above (2026-12-18).
+- Walking up the parents (`placeUnderRoot`) instead of one request with the key: it is never
+  stricter, and a deep tree runs past 5 s.
+- Installing the hook only in projects whose universe says Notion: no mechanism tells the drift
+  check which projects those are without running git in every gated tool.
+- The anchor under `topology` or `audit`: an older server would reject the whole `.rsct.json` and
+  switch its checks off.
+
+**What is given up, by name**:
+- Routes the hook does not see: a terminal command with the developer's token (`curl`, a CLI), the
+  browser, Claude in Chrome, computer use, an artifact. The message forbids them; the developer and
+  the terminal guard's other rules are what remain.
+- A Notion server whose tool names do not hold "notion" is not matched.
+- Text typed inside a synced reference that is already on another page: the call names only that
+  page, and the original in the governance changes with it.
+- A page created under the root after the last walk and not shared with the key (404, outside the
+  list); a two-way relation changed from the other side (`properties` set to null, `DROP COLUMN`, a
+  `template_id` that fills a relation); a reply whose `page_id` does not match its discussion.
+- Hierarchy beyond the parent: deleting or moving the grandparent takes the root along, and the
+  saved parent is stale when the root moved after the last walk. Keeping the root at the top of the
+  workspace is the guidance.
+- A teammate with no clone of the universe, no `universe.notion_roots` in `.rsct.json` and no saved key
+  has no root on that machine, so every call passes, the root itself included. The anchor exists for
+  them; until `/rsct-universe` writes it, the developer does. The same holds while `.universe.json`
+  is missing from the working tree of the universe: a folder without it is not taken for a universe,
+  so its other versions are not read.
+- A HEAD git cannot read counts as naming no root when the working tree names none, like an unread
+  universe; and while `.rsct.json` does not parse, the edit guard cannot compare its list.
+- A root kept only on this machine is protected by its list, not by Notion: a page under it added
+  after the last walk passes. Its files are the developer's to delete when the organization is gone.
+- Switching the source back to "universe" in every version of the universe and of `.rsct.json`
+  (`git checkout` of an old commit, `sed -i` in the terminal, a branch from before the anchor)
+  turns the full judgment off where no key is saved on the machine.
+- Another hook's `updatedInput` running in parallel is not seen (as for every guard).
+- Text built of tags inside the quoted values of other tags takes quadratic time to read: some shapes
+  take tens of seconds at 64 to 128 KB. Only a crafted call is built so, and from Claude Code 2.1.295
+  on, a guard that runs past its time is refused by `onFailure`.
+- Not measured: the lookup codes for a comment, discussion, upload and folder id (the test key may not
+  list comments). In the connector their fields are refused or name no target, and the id of a
+  discussion is looked up only inside `discussion://<page>/…`, beside its page; from another server
+  an upload id is looked up too. Nor what a `<page url>` in `create-pages` or a two-way relation does
+  to the page it names, since the guard refuses both when that page is governance, nor a teamspace
+  page open to everyone. VS Code, Windows, macOS, WSL, a network folder, Node 20 behind a proxy and
+  the system CA within the 5 s were not measured; the guard runs the same tests in CI on the three
+  systems.
+
+**Consequences**: `src/lib/governance-guard.ts`, `governance-guard-hook.ts`, `scripts/governance-guard.ts`;
+`root_parents` in `notion-store.ts`, `notion-governance.ts`, `notion-read.ts` and `cli/notion-key.ts`;
+`notionRoots` in `governance-source.ts` and `contract-facts.ts`; `settings-write-guard.ts`,
+`version-drift.ts`, `tsup.config.ts`; `prompts/01-setup.md` 4.V.e2 and `prompts/03-uninstall.md` 4.V.a1.
+Tests: `governance-guard.test.ts`, `governance-guard-hook.test.ts`, `compiled-hooks.test.ts`,
+`hook-registration.test.ts` and the fixed lists of the drift and commit tests.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
@@ -5324,7 +5481,7 @@ those files. Keyed by module and symbol; restatements of what the code says were
   ends at its sourceMappingURL with none. An empty body on either side is never `current` — two
   empty bodies would compare equal, a fail-open in the very case the check exists for.
 - **Registration.** `registered` on a marker match under the canonical event in any project
-  settings file — for the two PreToolUse guards only in the canonical form, matcher and command
+  settings file — for the three PreToolUse guards only in the canonical form, matcher and command
   (ADR-028), `altered` when the marker is there in any other form, and `dropped` when a guard entry
   of that file has an `onFailure` value Claude Code rejects (ADR-053); `unregistered` only when
   every candidate was parsed or is provably absent (an absent file holds no hook — the fresh-clone
@@ -5356,10 +5513,10 @@ those files. Keyed by module and symbol; restatements of what the code says were
 
 ### `prompts/01-setup.md`
 
-- **Hook registration (#114, #91).** The quote character is built with `String.fromCharCode(34)`
+- **Hook registration (#114, #91, #164).** The quote character is built with `String.fromCharCode(34)`
   inside `node -e`, for the reason the backslash is (MSYS rewrites escapes). For the SessionStart
   sanitizer (4.V.c) the rewrite is keyed on the exact legacy command, not on the marker: the marker
-  also matches a command the developer edited. For the two PreToolUse guards (4.V.d, 4.V.e) any
+  also matches a command the developer edited. For the three PreToolUse guards (4.V.d, 4.V.e, 4.V.e2) any
   entry carrying the marker that is not the canonical one is replaced (ADR-028): a guard entry in
   another form is reported as enforcement not running.
 - The `.rsct/reports/` backfill (#62) follows the #73 clause: whole-file exact-line guard,

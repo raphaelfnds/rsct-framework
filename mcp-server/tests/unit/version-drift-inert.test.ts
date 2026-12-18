@@ -6,7 +6,7 @@ import type { AuditEntry } from '../../src/lib/audit-log.js'
 import type { GitExecutor } from '../../src/lib/git.js'
 import { evaluateInstallAdvisory } from '../../src/lib/install-advisory.js'
 import type { DialogOptions } from '../../src/lib/os-dialog.js'
-import { EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, getInstallDriftNotice, readScriptEvidence } from '../../src/lib/version-drift.js'
+import { EDIT_GUARD_HOOK, GOVERNANCE_GUARD_HOOK, TERMINAL_GUARD_HOOK, getInstallDriftNotice, readScriptEvidence } from '../../src/lib/version-drift.js'
 import { requestCommitHandler, type RequestCommitOutput } from '../../src/tools/request-commit.js'
 import { statusHandler } from '../../src/tools/status.js'
 import { withEmptyPrograms } from './fake-git-programs.js'
@@ -15,6 +15,7 @@ const DIST = resolve(__dirname, '..', '..', 'dist', 'scripts')
 const GUARD = 'edit-scope-guard.js'
 const SANITIZER = 'sanitize-permissions.js'
 const TERMINAL = 'terminal-guard.js'
+const GOVERNANCE = 'governance-guard.js'
 const INERT_LINE = 'if (isCliEntry()) {'
 
 const RELEASED_2_12_3_GUARD_FRAGMENT = [
@@ -51,6 +52,7 @@ const HOOKS =
         PreToolUse: [
           { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command, onFailure: EDIT_GUARD_HOOK.onFailure }] },
           { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command, onFailure: TERMINAL_GUARD_HOOK.onFailure }] },
+          { matcher: GOVERNANCE_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: GOVERNANCE_GUARD_HOOK.command, onFailure: GOVERNANCE_GUARD_HOOK.onFailure }] },
         ],
       },
     },
@@ -85,6 +87,7 @@ function project(guard: string, opts: { registered?: boolean; sanitizer?: string
   writeFileSync(join(root, '.rsct', 'scripts', GUARD), guard)
   writeFileSync(join(root, '.rsct', 'scripts', SANITIZER), opts.sanitizer ?? stamped(builtBody(SANITIZER)))
   writeFileSync(join(root, '.rsct', 'scripts', TERMINAL), stamped(builtBody(TERMINAL)))
+  writeFileSync(join(root, '.rsct', 'scripts', GOVERNANCE), stamped(builtBody(GOVERNANCE)))
   return root
 }
 

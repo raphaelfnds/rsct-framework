@@ -7,6 +7,7 @@ import { specLabel } from './dialog-text.js'
 import { contractSurfaceLines } from './gate-exceptions.js'
 import type { GitExecutor } from './git.js'
 import type { RsctAuditConfig, RsctConfig } from './project-root.js'
+import { notionAnchors } from './notion-store.js'
 import { canonicalPath } from './repo-anchor.js'
 import { isUniverseDir, resolveUniverseRoot } from './universe.js'
 
@@ -25,6 +26,8 @@ interface ConfigFacts {
   universeName: string | null
   universeLocal: string | null
   universeRemote: string | null
+  notionRoots: string[]
+  notionRootsBroken: boolean
 }
 
 interface RootFacts {
@@ -95,9 +98,10 @@ function configFacts(text: string | null, where: string, dir: string, written: s
   try {
     parsed = JSON.parse(text.replace(/^﻿/, ''))
   } catch {
-    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null, universeRemote: null }
+    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null, universeRemote: null, notionRoots: [], notionRootsBroken: text.includes('notion_roots') }
   }
   const o = asObject(parsed)
+  const anchors = notionAnchors(o.universe)
   return {
     where,
     dir,
@@ -108,6 +112,8 @@ function configFacts(text: string | null, where: string, dir: string, written: s
     universeName: str(asObject(o.universe).name),
     universeLocal: str(asObject(o.universe).local),
     universeRemote: str(asObject(o.universe).remote),
+    notionRoots: anchors.roots,
+    notionRootsBroken: anchors.broken,
   }
 }
 
@@ -180,6 +186,8 @@ function readConfigSources(projectRoot: string, config: RsctConfig | null, execu
       universeName: config.universe?.name ?? null,
       universeLocal: config.universe?.local ?? null,
       universeRemote: str(asObject(config.universe).remote),
+      notionRoots: [],
+      notionRootsBroken: false,
     })
   }
   return sources
@@ -343,7 +351,7 @@ export function contractUniverses(args: {
   config: RsctConfig | null
   executor: GitExecutor
   home?: string
-}): { multiRepo: boolean; roots: string[]; namedBy: Map<string, string[]>; remotes: string[] } {
+}): { multiRepo: boolean; roots: string[]; namedBy: Map<string, string[]>; remotes: string[]; notionRoots: string[]; notionRootsBroken: boolean } {
   const sources = readConfigSources(args.projectRoot, args.config, args.executor)
   const recorded = readBaseline(args.projectRoot, args.config?.audit).scopes[rootKey(args.projectRoot)]
   const { roots, namedBy } = universeRoots(sources, recorded, args.home)
@@ -352,6 +360,8 @@ export function contractUniverses(args: {
     roots: [...roots.values()],
     namedBy,
     remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r): r is string => r !== null))],
+    notionRoots: [...new Set(sources.flatMap((s) => s.notionRoots))],
+    notionRootsBroken: sources.some((s) => s.notionRootsBroken),
   }
 }
 
