@@ -11,7 +11,7 @@ import {
   walkDigest,
   walkGovernance,
 } from '../../src/lib/notion-governance.js'
-import { BLOCK, CHILD, DB, DS, GRAND, RESTRICTED, ROOT, ROW1, ROW2, TRASHED, FAKE_IN_CODE, ESCAPED, INLINE_CODE, BREADCRUMB, LINK_BLOCK, clientOver, databaseTag, governanceTree, hyphenated, markdown, nid, notionError, page, pageTag, titled, unknownTag, type Route } from './notion-fixture.js'
+import { BLOCK, CHILD, DB, DS, GRAND, RESTRICTED, ROOT, ROW1, ROW2, TRASHED, FAKE_IN_CODE, ESCAPED, INLINE_CODE, BREADCRUMB, LINK_BLOCK, clientOver, databaseTag, governanceTree, hyphenated, markdown, nid, notionError, page, pageTag, titled, unknownTag, type Reply, type Route } from './notion-fixture.js'
 
 describe('walkGovernance: the whole tree under the root', () => {
   it('reads breadth first in tree order, children only from the markdown, and says what was not read', async () => {
@@ -74,6 +74,39 @@ describe('walkGovernance: the whole tree under the root', () => {
     expect(walk.nodes.every((n) => n.text === null)).toBe(true)
     expect(walk.nodes.every((n) => typeof n.sha256 === 'string')).toBe(true)
     expect(seen.at(-1)).toBe(10)
+  })
+})
+
+describe('walkGovernance: what holds the root (#164)', () => {
+  const HOLDER = nid(50)
+
+  it('a root at the top of the workspace names no holder, and a child under the root does not count', async () => {
+    const walk = await walkGovernance(clientOver(governanceTree()).client, ROOT)
+    expect(walk.rootParent, 'mutation: the parent of a child taken for the parent of the root').toBeNull()
+  })
+
+  it('a root under a page, a block or a database names it, and says whether it is a page', async () => {
+    for (const [parent, isPage, ids] of [
+      [{ type: 'page_id', page_id: hyphenated(HOLDER) }, true, [HOLDER]],
+      [{ type: 'block_id', block_id: hyphenated(HOLDER) }, false, [HOLDER]],
+      [{ type: 'database_id', database_id: hyphenated(HOLDER) }, false, [HOLDER]],
+      [{ type: 'data_source_id', data_source_id: hyphenated(nid(51)), database_id: hyphenated(HOLDER) }, false, [HOLDER, nid(51)]],
+      [{ type: 'data_source_id', data_source_id: hyphenated(HOLDER) }, false, [HOLDER]],
+    ] as const) {
+      const routes = governanceTree()
+      routes[`GET /pages/${ROOT}`] = page(ROOT, 'Governance', { parent })
+      const walk = await walkGovernance(clientOver(routes).client, ROOT)
+      expect(walk.rootParent, parent.type).toEqual({ id: HOLDER, ids, page: isPage })
+    }
+  })
+
+  it('a database as root names the page that holds it', async () => {
+    const routes = governanceTree()
+    routes[`GET /pages/${DB}`] = notionError(400, 'validation_error')
+    const db = routes[`GET /databases/${DB}`] as Reply
+    routes[`GET /databases/${DB}`] = { status: 200, json: { ...(db.json as Record<string, unknown>), parent: { type: 'page_id', page_id: hyphenated(HOLDER) } } }
+    const walk = await walkGovernance(clientOver(routes).client, DB)
+    expect(walk.rootParent).toEqual({ id: HOLDER, ids: [HOLDER], page: true })
   })
 })
 

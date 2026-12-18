@@ -25,6 +25,7 @@ export interface StoredIds {
   ids: Record<string, StoredId>
   last_complete_walk: string | null
   digest: string | null
+  root_parents: string[]
   updated_at: string
 }
 
@@ -43,6 +44,7 @@ export interface IdsUpdate {
   seen: ReadonlyArray<{ id: string; kind: NotionKind }>
   complete: boolean
   digest?: string | null
+  rootParents?: readonly string[]
 }
 
 export type IdsWrite =
@@ -58,6 +60,15 @@ export function canonicalNotionId(value: string): string | null {
   if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase()
   if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, '').toLowerCase()
   return null
+}
+
+export function notionAnchors(universe: unknown): { roots: string[]; broken: boolean } {
+  if (universe === null || typeof universe !== 'object' || Array.isArray(universe)) return { roots: [], broken: false }
+  const u = universe as Record<string, unknown>
+  if (!Object.prototype.hasOwnProperty.call(u, 'notion_roots')) return { roots: [], broken: false }
+  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true }
+  const roots = u.notion_roots.map((v) => (typeof v === 'string' ? canonicalNotionId(v) : null))
+  return { roots: [...new Set(roots.filter((r): r is string => r !== null))], broken: roots.some((r) => r === null) }
 }
 
 export function notionKeyDir(home: string = notionHome()): string {
@@ -215,7 +226,9 @@ function parseStoredIds(text: string, rootId: string): StoredIds | null {
   const updated = stamp(r.updated_at)
   if (last === undefined || updated === undefined || updated === null) return null
   if (!(r.digest === null || (typeof r.digest === 'string' && /^[0-9a-f]{64}$/.test(r.digest)))) return null
-  return { format: 1, root: rootId, ids, last_complete_walk: last, digest: r.digest as string | null, updated_at: updated }
+  const parents = r.root_parents === undefined ? [] : r.root_parents
+  if (!Array.isArray(parents) || !parents.every((p) => typeof p === 'string' && /^[0-9a-f]{32}$/.test(p))) return null
+  return { format: 1, root: rootId, ids, last_complete_walk: last, digest: r.digest as string | null, root_parents: parents as string[], updated_at: updated }
 }
 
 function moveAside(path: string): string | null {
@@ -228,7 +241,7 @@ function moveAside(path: string): string | null {
   }
 }
 
-export function readStoredIds(rootId: string, home: string = notionHome()): IdsRead {
+export function readStoredIds(rootId: string, home: string = notionHome(), moveCorrupt = true): IdsRead {
   const path = notionIdsPath(rootId, home)
   const read = readRegular(path, MAX_IDS_BYTES)
   if (read.kind === 'absent') return { kind: 'none', path }
@@ -236,7 +249,7 @@ export function readStoredIds(rootId: string, home: string = notionHome()): IdsR
     const record = parseStoredIds(read.text, rootId)
     if (record !== null) return { kind: 'ok', path, record }
   }
-  if (read.kind === 'unreadable') return { kind: 'corrupt', path, movedTo: null }
+  if (read.kind === 'unreadable' || !moveCorrupt) return { kind: 'corrupt', path, movedTo: null }
   return { kind: 'corrupt', path, movedTo: moveAside(path) }
 }
 
@@ -303,6 +316,7 @@ export function updateStoredIds(rootId: string, update: IdsUpdate, home: string 
       ids,
       last_complete_walk: update.complete ? stamp : current.kind === 'ok' ? current.record.last_complete_walk : null,
       digest: update.digest === undefined ? (current.kind === 'ok' ? current.record.digest : null) : update.digest,
+      root_parents: update.rootParents === undefined ? (current.kind === 'ok' ? current.record.root_parents : []) : [...update.rootParents],
       updated_at: stamp,
     }
     writePrivateFile(dir, `${rootId}.ids.json`, `${JSON.stringify(record)}\n`)

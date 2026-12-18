@@ -1759,6 +1759,278 @@ var init_gate_exceptions = __esm({
     DIALOG_LIST_SHOWN = 10;
   }
 });
+function notionHome() {
+  return homedir();
+}
+function canonicalNotionId(value) {
+  const v = value.trim();
+  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
+  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
+  return null;
+}
+function notionAnchors(universe) {
+  if (universe === null || typeof universe !== "object" || Array.isArray(universe)) return { roots: [], broken: false };
+  const u = universe;
+  if (!Object.prototype.hasOwnProperty.call(u, "notion_roots")) return { roots: [], broken: false };
+  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true };
+  const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
+  return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
+}
+function notionKeyDir(home = notionHome()) {
+  return join(home, ".rsct", "keys", "notion");
+}
+function notionKeyPath(rootId, home = notionHome()) {
+  return join(notionKeyDir(home), checkedId(rootId));
+}
+function notionIdsPath(rootId, home = notionHome()) {
+  return join(notionKeyDir(home), `${checkedId(rootId)}.ids.json`);
+}
+function checkedId(rootId) {
+  if (!/^[0-9a-f]{32}$/.test(rootId)) throw new Error("a Notion id must be 32 lowercase hex digits");
+  return rootId;
+}
+function errorCode(err2) {
+  const code = err2?.code;
+  return typeof code === "string" ? code : "unknown error";
+}
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function readRegular(path2, max) {
+  let info2;
+  try {
+    info2 = lstatSync(path2);
+  } catch (err2) {
+    return errorCode(err2) === "ENOENT" ? { kind: "absent" } : { kind: "unreadable", reason: errorCode(err2) };
+  }
+  if (!info2.isFile()) return { kind: "unreadable", reason: "not a regular file" };
+  if (info2.size > max) return { kind: "too_large" };
+  let fd;
+  try {
+    fd = openSync(path2, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch (err2) {
+    return { kind: "unreadable", reason: errorCode(err2) };
+  }
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) return { kind: "unreadable", reason: "not a regular file" };
+    if (opened.size > max) return { kind: "too_large" };
+    const buf = Buffer.alloc(opened.size);
+    let read = 0;
+    while (read < buf.length) {
+      const n = readSync(fd, buf, read, buf.length - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return { kind: "text", text: buf.subarray(0, read).toString("utf8") };
+  } catch (err2) {
+    return { kind: "unreadable", reason: errorCode(err2) };
+  } finally {
+    closeSync(fd);
+  }
+}
+function readNotionKey(rootId, home = notionHome()) {
+  const path2 = notionKeyPath(rootId, home);
+  const read = readRegular(path2, MAX_KEY_BYTES);
+  if (read.kind === "absent") return { kind: "absent", path: path2 };
+  if (read.kind === "unreadable") return { kind: "unreadable", path: path2, reason: read.reason };
+  if (read.kind === "too_large") return { kind: "invalid", path: path2 };
+  const key = read.text.replace(/^\uFEFF/, "").trim();
+  return NOTION_KEY_SHAPE.test(key) ? { kind: "key", key, path: path2 } : { kind: "invalid", path: path2 };
+}
+function ensurePrivateDir(path2, tighten) {
+  let info2;
+  try {
+    info2 = lstatSync(path2);
+  } catch (err2) {
+    if (errorCode(err2) !== "ENOENT") throw err2;
+    mkdirSync(path2, { mode: 448  });
+    info2 = lstatSync(path2);
+  }
+  if (info2.isSymbolicLink() || !info2.isDirectory()) throw new Error(`${path2} is not a plain folder`);
+  if (process.platform !== "win32") chmodSync(path2, 448);
+}
+function ensureNotionKeyDir(home = notionHome()) {
+  const rsct = join(home, ".rsct");
+  try {
+    if (!statSync(rsct).isDirectory()) throw new Error(`${rsct} is not a folder`);
+  } catch (err2) {
+    if (errorCode(err2) !== "ENOENT") throw err2;
+    mkdirSync(rsct, { recursive: true });
+  }
+  const keys = join(rsct, "keys");
+  ensurePrivateDir(keys);
+  const dir = join(keys, "notion");
+  ensurePrivateDir(dir);
+  return dir;
+}
+function renameWithRetry(from, to) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err2) {
+      const code = errorCode(err2);
+      if (attempt >= RENAME_TRIES || !(code === "EPERM" || code === "EBUSY" || code === "EACCES")) throw err2;
+      sleepSync(25 * attempt);
+    }
+  }
+}
+function writePrivateFile(dir, name2, text2) {
+  const final = join(dir, name2);
+  const temp = join(dir, `.${name2}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  writeFileSync(temp, text2, { mode: 384, flag: "wx" });
+  try {
+    renameWithRetry(temp, final);
+  } catch (err2) {
+    rmSync(temp, { force: true });
+    throw err2;
+  }
+  return final;
+}
+function writeNotionKey(rootId, key, home = notionHome()) {
+  checkedId(rootId);
+  if (!NOTION_KEY_SHAPE.test(key)) throw new Error("the key does not have the shape of a Notion key");
+  const dir = ensureNotionKeyDir(home);
+  return writePrivateFile(dir, rootId, `${key}
+`);
+}
+function parseStoredIds(text2, rootId) {
+  let raw;
+  try {
+    raw = JSON.parse(text2);
+  } catch {
+    return null;
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw;
+  if (r.format !== 1 || r.root !== rootId) return null;
+  if (r.ids === null || typeof r.ids !== "object" || Array.isArray(r.ids)) return null;
+  const ids = {};
+  for (const [id, value] of Object.entries(r.ids)) {
+    if (!/^[0-9a-f]{32}$/.test(id) || value === null || typeof value !== "object") return null;
+    const v = value;
+    if (!NOTION_KINDS.includes(v.kind) || !Number.isInteger(v.missed) || v.missed < 0) return null;
+    ids[id] = { kind: v.kind, missed: v.missed };
+  }
+  if (!(rootId in ids)) return null;
+  const stamp = (v) => v === null ? null : typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : void 0;
+  const last = stamp(r.last_complete_walk);
+  const updated = stamp(r.updated_at);
+  if (last === void 0 || updated === void 0 || updated === null) return null;
+  if (!(r.digest === null || typeof r.digest === "string" && /^[0-9a-f]{64}$/.test(r.digest))) return null;
+  const parents = r.root_parents === void 0 ? [] : r.root_parents;
+  if (!Array.isArray(parents) || !parents.every((p) => typeof p === "string" && /^[0-9a-f]{32}$/.test(p))) return null;
+  return { format: 1, root: rootId, ids, last_complete_walk: last, digest: r.digest, root_parents: parents, updated_at: updated };
+}
+function moveAside(path2) {
+  const aside = `${path2}.corrupt-${Date.now()}-${randomBytes(3).toString("hex")}`;
+  try {
+    renameWithRetry(path2, aside);
+    return aside;
+  } catch {
+    return null;
+  }
+}
+function readStoredIds(rootId, home = notionHome(), moveCorrupt = true) {
+  const path2 = notionIdsPath(rootId, home);
+  const read = readRegular(path2, MAX_IDS_BYTES);
+  if (read.kind === "absent") return { kind: "none", path: path2 };
+  if (read.kind === "text") {
+    const record2 = parseStoredIds(read.text, rootId);
+    if (record2 !== null) return { kind: "ok", path: path2, record: record2 };
+  }
+  if (read.kind === "unreadable" || !moveCorrupt) return { kind: "corrupt", path: path2, movedTo: null };
+  return { kind: "corrupt", path: path2, movedTo: moveAside(path2) };
+}
+function takeLock(lock) {
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (; ; ) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+      return true;
+    } catch (err2) {
+      if (errorCode(err2) !== "EEXIST") return false;
+    }
+    let removed = false;
+    try {
+      const info2 = lstatSync(lock);
+      if (info2.isFile() && Date.now() - info2.mtimeMs > LOCK_STALE_MS2) {
+        rmSync(lock);
+        removed = true;
+      }
+    } catch {
+      removed = false;
+    }
+    if (Date.now() > until) return false;
+    if (!removed) sleepSync(50);
+  }
+}
+function updateStoredIds(rootId, update, home = notionHome(), now = /* @__PURE__ */ new Date()) {
+  const path2 = notionIdsPath(rootId, home);
+  if (!update.seen.some((s) => s.id === rootId)) return { ok: false, path: path2, reason: "the root itself was not read" };
+  let dir;
+  try {
+    dir = ensureNotionKeyDir(home);
+  } catch (err2) {
+    return { ok: false, path: path2, reason: err2 instanceof Error ? err2.message : String(err2) };
+  }
+  const lock = `${path2}.lock`;
+  if (!takeLock(lock)) return { ok: false, path: path2, reason: "another RSCT process is updating the list" };
+  try {
+    const current = readStoredIds(rootId, home);
+    if (current.kind !== "ok" && !update.complete) {
+      return { ok: false, path: path2, reason: current.kind === "none" ? "no complete walk of this root yet" : "the stored list could not be read" };
+    }
+    const ids = current.kind === "ok" ? { ...current.record.ids } : {};
+    const seen = /* @__PURE__ */ new Set();
+    for (const s of update.seen) {
+      const id = canonicalNotionId(s.id);
+      if (id === null) continue;
+      seen.add(id);
+      ids[id] = { kind: s.kind, missed: 0 };
+    }
+    if (update.complete) {
+      for (const [id, entry] of Object.entries(ids)) {
+        if (seen.has(id)) continue;
+        const missed = entry.missed + 1;
+        if (missed >= DROP_AFTER_MISSES) delete ids[id];
+        else ids[id] = { ...entry, missed };
+      }
+    }
+    const stamp = now.toISOString();
+    const record2 = {
+      format: 1,
+      root: rootId,
+      ids,
+      last_complete_walk: update.complete ? stamp : current.kind === "ok" ? current.record.last_complete_walk : null,
+      digest: update.digest === void 0 ? current.kind === "ok" ? current.record.digest : null : update.digest,
+      root_parents: update.rootParents === void 0 ? current.kind === "ok" ? current.record.root_parents : [] : [...update.rootParents],
+      updated_at: stamp
+    };
+    writePrivateFile(dir, `${rootId}.ids.json`, `${JSON.stringify(record2)}
+`);
+    return { ok: true, path: path2, record: record2, corruptMovedTo: current.kind === "corrupt" ? current.movedTo : null };
+  } catch (err2) {
+    return { ok: false, path: path2, reason: errorCode(err2) };
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+var NOTION_KEY_SHAPE, NOTION_KINDS, MAX_KEY_BYTES, MAX_IDS_BYTES, LOCK_STALE_MS2, LOCK_WAIT_MS, RENAME_TRIES, DROP_AFTER_MISSES;
+var init_notion_store = __esm({
+  "src/lib/notion-store.ts"() {
+    init_esm_shims();
+    NOTION_KEY_SHAPE = /^(?:ntn|secret)_[A-Za-z0-9]{40,}$/;
+    NOTION_KINDS = ["page", "database", "data_source", "row", "block"];
+    MAX_KEY_BYTES = 1024;
+    MAX_IDS_BYTES = 8 * 1024 * 1024;
+    LOCK_STALE_MS2 = 3e4;
+    LOCK_WAIT_MS = 5e3;
+    RENAME_TRIES = 6;
+    DROP_AFTER_MISSES = 2;
+  }
+});
 
 // src/lib/markdown.ts
 function parseSections(body2) {
@@ -2031,9 +2303,10 @@ function configFacts(text2, where, dir, written) {
   try {
     parsed = JSON.parse(text2.replace(/^﻿/, ""));
   } catch {
-    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null, universeRemote: null };
+    return { where, dir, written, mode: null, app: null, org: null, universeName: null, universeLocal: null, universeRemote: null, notionRoots: [], notionRootsBroken: text2.includes("notion_roots") };
   }
   const o = asObject(parsed);
+  const anchors = notionAnchors(o.universe);
   return {
     where,
     dir,
@@ -2043,7 +2316,9 @@ function configFacts(text2, where, dir, written) {
     org: str(asObject(o.app).org),
     universeName: str(asObject(o.universe).name),
     universeLocal: str(asObject(o.universe).local),
-    universeRemote: str(asObject(o.universe).remote)
+    universeRemote: str(asObject(o.universe).remote),
+    notionRoots: anchors.roots,
+    notionRootsBroken: anchors.broken
   };
 }
 function git(executor, cwd2, args2) {
@@ -2111,7 +2386,9 @@ function readConfigSources(projectRoot, config2, executor) {
       org: config2.app?.org ?? null,
       universeName: config2.universe?.name ?? null,
       universeLocal: config2.universe?.local ?? null,
-      universeRemote: str(asObject(config2.universe).remote)
+      universeRemote: str(asObject(config2.universe).remote),
+      notionRoots: [],
+      notionRootsBroken: false
     });
   }
   return sources;
@@ -2258,7 +2535,9 @@ function contractUniverses(args2) {
     multiRepo: sources.some((s) => s.mode === "multi-repo"),
     roots: [...roots.values()],
     namedBy,
-    remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r) => r !== null))]
+    remotes: [...new Set(sources.map((s) => s.universeRemote).filter((r) => r !== null))],
+    notionRoots: [...new Set(sources.flatMap((s) => s.notionRoots))],
+    notionRootsBroken: sources.some((s) => s.notionRootsBroken)
   };
 }
 function gatherContractFacts(args2) {
@@ -2415,6 +2694,7 @@ var init_contract_facts = __esm({
     init_contracts();
     init_dialog_text();
     init_gate_exceptions();
+    init_notion_store();
     init_repo_anchor();
     init_universe();
     UNIVERSE_BASELINE_EVENT = "universe.baseline";
@@ -2688,6 +2968,8 @@ HEAD:./${FILE}
     notionUrl: null,
     rootId: null,
     anyNotion: versions.some((v) => v.setting.saysNotion),
+    notionRoots: [...new Set(versions.map((v) => v.setting.root).filter((r) => r !== null))],
+    notionWithoutRoot: versions.some((v) => v.setting.saysNotion && v.setting.root === null),
     diverges: new Set(versions.map((v) => settingKey(v.setting))).size > 1,
     unread: unread.length > 0,
     shown: false,
@@ -3152,267 +3434,6 @@ var init_notion_api = __esm({
     };
   }
 });
-function notionHome() {
-  return homedir();
-}
-function canonicalNotionId(value) {
-  const v = value.trim();
-  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
-  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
-  return null;
-}
-function notionKeyDir(home = notionHome()) {
-  return join(home, ".rsct", "keys", "notion");
-}
-function notionKeyPath(rootId, home = notionHome()) {
-  return join(notionKeyDir(home), checkedId(rootId));
-}
-function notionIdsPath(rootId, home = notionHome()) {
-  return join(notionKeyDir(home), `${checkedId(rootId)}.ids.json`);
-}
-function checkedId(rootId) {
-  if (!/^[0-9a-f]{32}$/.test(rootId)) throw new Error("a Notion id must be 32 lowercase hex digits");
-  return rootId;
-}
-function errorCode(err2) {
-  const code = err2?.code;
-  return typeof code === "string" ? code : "unknown error";
-}
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-function readRegular(path2, max) {
-  let info2;
-  try {
-    info2 = lstatSync(path2);
-  } catch (err2) {
-    return errorCode(err2) === "ENOENT" ? { kind: "absent" } : { kind: "unreadable", reason: errorCode(err2) };
-  }
-  if (!info2.isFile()) return { kind: "unreadable", reason: "not a regular file" };
-  if (info2.size > max) return { kind: "too_large" };
-  let fd;
-  try {
-    fd = openSync(path2, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-  } catch (err2) {
-    return { kind: "unreadable", reason: errorCode(err2) };
-  }
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile()) return { kind: "unreadable", reason: "not a regular file" };
-    if (opened.size > max) return { kind: "too_large" };
-    const buf = Buffer.alloc(opened.size);
-    let read = 0;
-    while (read < buf.length) {
-      const n = readSync(fd, buf, read, buf.length - read, read);
-      if (n === 0) break;
-      read += n;
-    }
-    return { kind: "text", text: buf.subarray(0, read).toString("utf8") };
-  } catch (err2) {
-    return { kind: "unreadable", reason: errorCode(err2) };
-  } finally {
-    closeSync(fd);
-  }
-}
-function readNotionKey(rootId, home = notionHome()) {
-  const path2 = notionKeyPath(rootId, home);
-  const read = readRegular(path2, MAX_KEY_BYTES);
-  if (read.kind === "absent") return { kind: "absent", path: path2 };
-  if (read.kind === "unreadable") return { kind: "unreadable", path: path2, reason: read.reason };
-  if (read.kind === "too_large") return { kind: "invalid", path: path2 };
-  const key = read.text.replace(/^\uFEFF/, "").trim();
-  return NOTION_KEY_SHAPE.test(key) ? { kind: "key", key, path: path2 } : { kind: "invalid", path: path2 };
-}
-function ensurePrivateDir(path2, tighten) {
-  let info2;
-  try {
-    info2 = lstatSync(path2);
-  } catch (err2) {
-    if (errorCode(err2) !== "ENOENT") throw err2;
-    mkdirSync(path2, { mode: 448  });
-    info2 = lstatSync(path2);
-  }
-  if (info2.isSymbolicLink() || !info2.isDirectory()) throw new Error(`${path2} is not a plain folder`);
-  if (process.platform !== "win32") chmodSync(path2, 448);
-}
-function ensureNotionKeyDir(home = notionHome()) {
-  const rsct = join(home, ".rsct");
-  try {
-    if (!statSync(rsct).isDirectory()) throw new Error(`${rsct} is not a folder`);
-  } catch (err2) {
-    if (errorCode(err2) !== "ENOENT") throw err2;
-    mkdirSync(rsct, { recursive: true });
-  }
-  const keys = join(rsct, "keys");
-  ensurePrivateDir(keys);
-  const dir = join(keys, "notion");
-  ensurePrivateDir(dir);
-  return dir;
-}
-function renameWithRetry(from, to) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      renameSync(from, to);
-      return;
-    } catch (err2) {
-      const code = errorCode(err2);
-      if (attempt >= RENAME_TRIES || !(code === "EPERM" || code === "EBUSY" || code === "EACCES")) throw err2;
-      sleepSync(25 * attempt);
-    }
-  }
-}
-function writePrivateFile(dir, name2, text2) {
-  const final = join(dir, name2);
-  const temp = join(dir, `.${name2}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-  writeFileSync(temp, text2, { mode: 384, flag: "wx" });
-  try {
-    renameWithRetry(temp, final);
-  } catch (err2) {
-    rmSync(temp, { force: true });
-    throw err2;
-  }
-  return final;
-}
-function writeNotionKey(rootId, key, home = notionHome()) {
-  checkedId(rootId);
-  if (!NOTION_KEY_SHAPE.test(key)) throw new Error("the key does not have the shape of a Notion key");
-  const dir = ensureNotionKeyDir(home);
-  return writePrivateFile(dir, rootId, `${key}
-`);
-}
-function parseStoredIds(text2, rootId) {
-  let raw;
-  try {
-    raw = JSON.parse(text2);
-  } catch {
-    return null;
-  }
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const r = raw;
-  if (r.format !== 1 || r.root !== rootId) return null;
-  if (r.ids === null || typeof r.ids !== "object" || Array.isArray(r.ids)) return null;
-  const ids = {};
-  for (const [id, value] of Object.entries(r.ids)) {
-    if (!/^[0-9a-f]{32}$/.test(id) || value === null || typeof value !== "object") return null;
-    const v = value;
-    if (!NOTION_KINDS.includes(v.kind) || !Number.isInteger(v.missed) || v.missed < 0) return null;
-    ids[id] = { kind: v.kind, missed: v.missed };
-  }
-  if (!(rootId in ids)) return null;
-  const stamp = (v) => v === null ? null : typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : void 0;
-  const last = stamp(r.last_complete_walk);
-  const updated = stamp(r.updated_at);
-  if (last === void 0 || updated === void 0 || updated === null) return null;
-  if (!(r.digest === null || typeof r.digest === "string" && /^[0-9a-f]{64}$/.test(r.digest))) return null;
-  return { format: 1, root: rootId, ids, last_complete_walk: last, digest: r.digest, updated_at: updated };
-}
-function moveAside(path2) {
-  const aside = `${path2}.corrupt-${Date.now()}-${randomBytes(3).toString("hex")}`;
-  try {
-    renameWithRetry(path2, aside);
-    return aside;
-  } catch {
-    return null;
-  }
-}
-function readStoredIds(rootId, home = notionHome()) {
-  const path2 = notionIdsPath(rootId, home);
-  const read = readRegular(path2, MAX_IDS_BYTES);
-  if (read.kind === "absent") return { kind: "none", path: path2 };
-  if (read.kind === "text") {
-    const record2 = parseStoredIds(read.text, rootId);
-    if (record2 !== null) return { kind: "ok", path: path2, record: record2 };
-  }
-  if (read.kind === "unreadable") return { kind: "corrupt", path: path2, movedTo: null };
-  return { kind: "corrupt", path: path2, movedTo: moveAside(path2) };
-}
-function takeLock(lock) {
-  const until = Date.now() + LOCK_WAIT_MS;
-  for (; ; ) {
-    try {
-      writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
-      return true;
-    } catch (err2) {
-      if (errorCode(err2) !== "EEXIST") return false;
-    }
-    let removed = false;
-    try {
-      const info2 = lstatSync(lock);
-      if (info2.isFile() && Date.now() - info2.mtimeMs > LOCK_STALE_MS2) {
-        rmSync(lock);
-        removed = true;
-      }
-    } catch {
-      removed = false;
-    }
-    if (Date.now() > until) return false;
-    if (!removed) sleepSync(50);
-  }
-}
-function updateStoredIds(rootId, update, home = notionHome(), now = /* @__PURE__ */ new Date()) {
-  const path2 = notionIdsPath(rootId, home);
-  if (!update.seen.some((s) => s.id === rootId)) return { ok: false, path: path2, reason: "the root itself was not read" };
-  let dir;
-  try {
-    dir = ensureNotionKeyDir(home);
-  } catch (err2) {
-    return { ok: false, path: path2, reason: err2 instanceof Error ? err2.message : String(err2) };
-  }
-  const lock = `${path2}.lock`;
-  if (!takeLock(lock)) return { ok: false, path: path2, reason: "another RSCT process is updating the list" };
-  try {
-    const current = readStoredIds(rootId, home);
-    if (current.kind !== "ok" && !update.complete) {
-      return { ok: false, path: path2, reason: current.kind === "none" ? "no complete walk of this root yet" : "the stored list could not be read" };
-    }
-    const ids = current.kind === "ok" ? { ...current.record.ids } : {};
-    const seen = /* @__PURE__ */ new Set();
-    for (const s of update.seen) {
-      const id = canonicalNotionId(s.id);
-      if (id === null) continue;
-      seen.add(id);
-      ids[id] = { kind: s.kind, missed: 0 };
-    }
-    if (update.complete) {
-      for (const [id, entry] of Object.entries(ids)) {
-        if (seen.has(id)) continue;
-        const missed = entry.missed + 1;
-        if (missed >= DROP_AFTER_MISSES) delete ids[id];
-        else ids[id] = { ...entry, missed };
-      }
-    }
-    const stamp = now.toISOString();
-    const record2 = {
-      format: 1,
-      root: rootId,
-      ids,
-      last_complete_walk: update.complete ? stamp : current.kind === "ok" ? current.record.last_complete_walk : null,
-      digest: update.digest === void 0 ? current.kind === "ok" ? current.record.digest : null : update.digest,
-      updated_at: stamp
-    };
-    writePrivateFile(dir, `${rootId}.ids.json`, `${JSON.stringify(record2)}
-`);
-    return { ok: true, path: path2, record: record2, corruptMovedTo: current.kind === "corrupt" ? current.movedTo : null };
-  } catch (err2) {
-    return { ok: false, path: path2, reason: errorCode(err2) };
-  } finally {
-    rmSync(lock, { force: true });
-  }
-}
-var NOTION_KEY_SHAPE, NOTION_KINDS, MAX_KEY_BYTES, MAX_IDS_BYTES, LOCK_STALE_MS2, LOCK_WAIT_MS, RENAME_TRIES, DROP_AFTER_MISSES;
-var init_notion_store = __esm({
-  "src/lib/notion-store.ts"() {
-    init_esm_shims();
-    NOTION_KEY_SHAPE = /^(?:ntn|secret)_[A-Za-z0-9]{40,}$/;
-    NOTION_KINDS = ["page", "database", "data_source", "row", "block"];
-    MAX_KEY_BYTES = 1024;
-    MAX_IDS_BYTES = 8 * 1024 * 1024;
-    LOCK_STALE_MS2 = 3e4;
-    LOCK_WAIT_MS = 5e3;
-    RENAME_TRIES = 6;
-    DROP_AFTER_MISSES = 2;
-  }
-});
 function fenceStep(line2, fence) {
   const m = FENCE.exec(line2);
   const indent = m === null ? 0 : m[0].length - m[1].length;
@@ -3598,7 +3619,15 @@ function str2(v) {
   return typeof v === "string" ? v : null;
 }
 async function walkGovernance(client, rootId, opts = {}) {
-  const result = { root: rootId, rootFailure: null, nodes: [], notRead: [], frontier: [], treeComplete: false, textComplete: true, stoppedBy: null, requests: 0 };
+  const result = { root: rootId, rootFailure: null, rootParent: null, nodes: [], notRead: [], frontier: [], treeComplete: false, textComplete: true, stoppedBy: null, requests: 0 };
+  const noteRootParent = (t, parent) => {
+    if (t.parent !== null) return;
+    const step = parentStep(parent);
+    if (step === null || step === "workspace") return;
+    const raw = parent;
+    const source = raw.type === "data_source_id" && typeof raw.data_source_id === "string" ? canonicalNotionId(raw.data_source_id) : null;
+    result.rootParent = { id: step.id, ids: [.../* @__PURE__ */ new Set([step.id, ...source !== null ? [source] : []])], page: raw.type === "page_id" };
+  };
   const visited = /* @__PURE__ */ new Set();
   let textUsed = 0;
   let incomplete = false;
@@ -3673,6 +3702,7 @@ ${markdown}`);
       return { node: null, children: [] };
     }
     const parent = meta2.json.parent;
+    noteRootParent(t, parent);
     const row = parent !== null && typeof parent === "object" && (parent.type === "data_source_id" || parent.type === "database_id");
     const read = await readMarkdown({ ...t, kind: row ? "row" : t.kind, title }, title, str2(meta2.json.last_edited_time), row ? propertiesText(meta2.json.properties) : null);
     return read === null ? { node: null, children: [] } : read;
@@ -3692,6 +3722,7 @@ ${markdown}`);
       miss({ ...t, title }, "in_trash");
       return { node: null, children: [] };
     }
+    noteRootParent(t, db.json.parent);
     const n = node2({ ...t, kind: "database" }, title, str2(db.json.last_edited_time), plain(db.json.description));
     const sources = Array.isArray(db.json.data_sources) ? db.json.data_sources : [];
     const children = [];
@@ -8348,7 +8379,7 @@ async function walkIds(io, key, root) {
 `);
   if (walk2.stoppedBy !== null) io.stdout.write(`The walk stopped early: ${notionFailureMessage(walk2.stoppedBy)}.
 `);
-  const saved = updateStoredIds(root, { seen: seenIds(walk2), complete: walk2.treeComplete }, io.home);
+  const saved = updateStoredIds(root, { seen: seenIds(walk2), complete: walk2.treeComplete, rootParents: walk2.rootParent?.ids ?? [] }, io.home);
   if (!saved.ok) {
     io.stderr.write(`The id list was not saved (${saved.reason}).${walk2.treeComplete ? "" : " The first list needs a complete walk: run `rsct-mcp notion-key --refresh` again later."}
 `);
@@ -8358,6 +8389,11 @@ async function walkIds(io, key, root) {
 `);
   io.stdout.write(`Saved ${counted(Object.keys(saved.record.ids).length, "id", "ids")} to ${saved.path}.
 `);
+  if (walk2.rootParent !== null) {
+    const holder = walk2.rootParent.page ? "the page" : "the block or database";
+    io.stdout.write(`The governance root is not at the top of the workspace: it sits under ${holder} with id ${walk2.rootParent.id}. Deleting, moving or rewriting what holds it takes the governance along, and RSCT refuses that only on that one id: move the root to the top of the workspace where you can.
+`);
+  }
   if (!walk2.treeComplete) {
     io.stdout.write(`The walk was not complete: the ids it found were added, and the list keeps its last complete walk (${saved.record.last_complete_walk ?? "none"}). Run \`rsct-mcp notion-key --refresh\` again later.
 `);
@@ -31260,7 +31296,7 @@ function getInstallDriftNotice(args2) {
   if (withoutOnFailure.length > 0) hints.push(describeWithoutOnFailure(withoutOnFailure));
   return { severity: "normal", affected_components, hint: hints.length > 0 ? hints.join(" ") : null };
 }
-var EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, ENFORCEMENT_SCRIPTS, STAMP_RE, STAMP_LINE_RE, settingsLabel, SETUP_SETTINGS_FILE, INERT_GUARD_NAME, INERT_GUARD_LINE, shippedCopies, GUARD_COMMANDS, LOADABLE_ON_FAILURE, NOT_RUNNING;
+var EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, GOVERNANCE_GUARD_HOOK, ENFORCEMENT_SCRIPTS, STAMP_RE, STAMP_LINE_RE, settingsLabel, SETUP_SETTINGS_FILE, INERT_GUARD_NAME, INERT_GUARD_LINE, shippedCopies, GUARD_COMMANDS, LOADABLE_ON_FAILURE, NOT_RUNNING;
 var init_version_drift = __esm({
   "src/lib/version-drift.ts"() {
     init_esm_shims();
@@ -31277,13 +31313,19 @@ var init_version_drift = __esm({
       command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/terminal-guard.js" || exit 2',
       onFailure: "block"
     };
+    GOVERNANCE_GUARD_HOOK = {
+      matcher: "[Nn][Oo][Tt][Ii][Oo][Nn]",
+      command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/governance-guard.js" || exit 2',
+      onFailure: "block"
+    };
     ENFORCEMENT_SCRIPTS = /* @__PURE__ */ new Map([
       [
         "sanitize-permissions.js",
         { event: "SessionStart", marker: ".rsct/scripts/sanitize-permissions.js" }
       ],
       ["edit-scope-guard.js", { event: "PreToolUse", marker: ".rsct/scripts/edit-scope-guard.js", canonical: EDIT_GUARD_HOOK }],
-      ["terminal-guard.js", { event: "PreToolUse", marker: ".rsct/scripts/terminal-guard.js", canonical: TERMINAL_GUARD_HOOK }]
+      ["terminal-guard.js", { event: "PreToolUse", marker: ".rsct/scripts/terminal-guard.js", canonical: TERMINAL_GUARD_HOOK }],
+      ["governance-guard.js", { event: "PreToolUse", marker: ".rsct/scripts/governance-guard.js", canonical: GOVERNANCE_GUARD_HOOK }]
     ]);
     STAMP_RE = /^\s*\/\/\s*rsct-mcp\s+v=([0-9]\S*)/;
     STAMP_LINE_RE = /^\s*\/\/\s*rsct-mcp\s+v=/;
@@ -31292,7 +31334,7 @@ var init_version_drift = __esm({
     INERT_GUARD_NAME = "edit-scope-guard.js";
     INERT_GUARD_LINE = "if (isCliEntry()) {";
     shippedCopies = /* @__PURE__ */ new Map();
-    GUARD_COMMANDS = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command];
+    GUARD_COMMANDS = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command, GOVERNANCE_GUARD_HOOK.command];
     LOADABLE_ON_FAILURE = [void 0, "continue", "block"];
     NOT_RUNNING = ["unregistered", "altered", "dropped"];
   }
@@ -36636,7 +36678,7 @@ async function readNotionGovernance(req, deps = {}) {
   const digest2 = walkDigest(walk2);
   const before = ids.kind === "ok" ? ids.record.digest : null;
   if (target === null) {
-    const saved = updateStoredIds(req.rootId, { seen: seenIds(walk2), complete: walk2.treeComplete, digest: digest2 }, home);
+    const saved = updateStoredIds(req.rootId, { seen: seenIds(walk2), complete: walk2.treeComplete, digest: digest2, rootParents: walk2.rootParent?.ids ?? [] }, home);
     if (saved.ok) view.id_list = idList({ kind: "ok", path: saved.path, record: saved.record });
   }
   const audit = auditEntry(req, target, view, walk2, walk2.stoppedBy, target !== null || digest2 !== before, digest2);

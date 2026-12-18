@@ -450,10 +450,12 @@ For each Category B item, the dev will choose:
 | `hooks.SessionStart[]` entries in `.claude/settings.json` matching the sanitizer marker | **remove** | yes (closes the §C-gated ceiling cleanly) | dev may choose to keep for staged uninstall |
 | `hooks.PreToolUse[]` entries matching the `edit-scope-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every edit |
 | `hooks.PreToolUse[]` entries matching the `terminal-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every terminal command |
+| `hooks.PreToolUse[]` entries matching the `governance-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every Notion tool call |
 | The `Read(~/.rsct/keys/**)` entry in `permissions.deny`, in `.claude/settings.json` and `.claude/settings.local.json` (#164) | **remove** | yes (4.V.a1 — by exact value; `deny` and `permissions` go when they end up empty) | none — it belongs with the terminal guard that 4.V.a1 removes |
 | `.rsct/scripts/sanitize-permissions.js` | **remove** | yes | none — pure framework code |
 | `.rsct/scripts/edit-scope-guard.js` | **remove** | yes (with `.rsct/scripts/`) | none — pure framework code |
 | `.rsct/scripts/terminal-guard.js` | **remove** | yes (with `.rsct/scripts/`, after 4.V.a1) | none — pure framework code |
+| `.rsct/scripts/governance-guard.js` | **remove** | yes (with `.rsct/scripts/`, after 4.V.a1) | none — pure framework code |
 | `.rsct/audit.log` | **keep** | no | dev may choose to delete for full clean removal |
 | The `rsct` entry in `enabledMcpjsonServers` of `.claude/settings.local.json` (#73) | **remove** | yes (4.V.a3 — by value; the key is dropped when its array empties, and the file only when nothing else remains) | none — a stale approval silently re-grants on the next install |
 | `.rsct/approvals-seen.json` | **remove** | yes (silent — no question raised) | none — internal state with no post-uninstall value |
@@ -560,6 +562,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | SessionStart hook in `.claude/settings.json` | `01-setup.md: Phase 4.V.c executing canonical structured-merge SessionStart hook install` | `remove` | `Phase 4.V.a executing canonical structured-merge SessionStart hook scrub` | `bash/block-smoke.test.ts` | `SessionStart sanitizer hook` |
 | `.rsct/scripts/edit-scope-guard.js` and its PreToolUse hook | `01-setup.md: Phase 4.V.d executing canonical edit-scope guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
 | `.rsct/scripts/terminal-guard.js`, its PreToolUse hook and the keys read rule | `01-setup.md: Phase 4.V.e executing canonical terminal guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
+| `.rsct/scripts/governance-guard.js` and its PreToolUse hook | `01-setup.md: Phase 4.V.e2 executing canonical governance guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
 | `rsct` entry in `.mcp.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a2 scrubbing project-scope rsct from .mcp.json` | `bash/block-smoke.test.ts` | `rsct server entry in .mcp.json` |
 | `rsct` approval in `.claude/settings.local.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a3 scrubbing the project MCP approval` | `bash/block-smoke.test.ts` | `rsct approval in .claude/settings.local.json` |
 | `read-only` | `02-canonical-source.md: Phase 1.1 executing canonical discovery probe (remote/org/app/universe identity)` | `read-only` | `none` | `none` | `-` |
@@ -658,6 +661,7 @@ Current branch: [CURRENT_BRANCH]
   .rsct/scripts/sanitize-permissions.js                : [present | absent]
   .rsct/scripts/edit-scope-guard.js                    : [present | absent]
   .rsct/scripts/terminal-guard.js                      : [present | absent]
+  .rsct/scripts/governance-guard.js                    : [present | absent]
   .rsct/audit.log                                       : [present (N lines) | absent]
   .rsct/approvals-seen.json                             : [present (M entries) | absent]
   .rsct/phase-state.json                                : [present | absent]
@@ -689,7 +693,7 @@ Current branch: [CURRENT_BRANCH]
   - .rsct/audit.log forensic record  : keep (recommended) | delete
     [with SHARED_WITH_WORKTREES: the linked worktrees use this log too — delete it
      only when none of them uses RSCT any more]
-  (the two PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, the .rsct/reports/review-comments-*.md sweep reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
+  (the three PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, the .rsct/reports/review-comments-*.md sweep reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
 
 ❓ Final branch for uninstall commits:
   - chore/rsct-uninstall (recommended — new branch from [CURRENT_BRANCH])
@@ -1346,16 +1350,16 @@ fi
 The script exits 0 unconditionally (mirrors the install side's never-block
 principle). Re-running scrub on an already-scrubbed file is a no-op.
 
-**4.V.a1 — Scrub the PreToolUse guard hooks (edit-scope guard, terminal guard)**
+**4.V.a1 — Scrub the PreToolUse guard hooks (edit-scope guard, terminal guard, governance guard)**
 
 Symmetric with 4.V.a but for the `hooks.PreToolUse[]` entries installed by
-01-setup.md Phases 4.V.d and 4.V.e — removes ONLY entries whose `command`
-contains the marker substring `.rsct/scripts/edit-scope-guard.js` or
-`.rsct/scripts/terminal-guard.js` (the guard SCRIPTS themselves are removed
+01-setup.md Phases 4.V.d, 4.V.e and 4.V.e2 — removes ONLY entries whose `command`
+contains the marker substring `.rsct/scripts/edit-scope-guard.js`,
+`.rsct/scripts/terminal-guard.js` or `.rsct/scripts/governance-guard.js` (the guard SCRIPTS themselves are removed
 with the rest of `.rsct/scripts/`, in a later step). Preserves every other
 hook. The order matters: a registered guard whose script is gone refuses every
 call it matches (it fails closed), so the entries go first and the scripts
-after. Both guard entries go whenever this phase runs, from
+after. All guard entries go whenever this phase runs, from
 `.claude/settings.json` and from `.claude/settings.local.json` (where a
 developer may have moved them), because 4.V.b removes their scripts. The same
 step removes the exact `Read(~/.rsct/keys/**)` entry that setup 4.V.e added to
@@ -1371,7 +1375,7 @@ for SETTINGS_PATH in "$(pwd)/.claude/settings.json" "$(pwd)/.claude/settings.loc
   node -e '
     const fs = require("fs");
     const target = process.argv[1];
-    const MARKERS = [".rsct/scripts/edit-scope-guard.js", ".rsct/scripts/terminal-guard.js"];
+    const MARKERS = [".rsct/scripts/edit-scope-guard.js", ".rsct/scripts/terminal-guard.js", ".rsct/scripts/governance-guard.js"];
     let settings;
     try {
       // #12: tolerate a UTF-8 BOM — see Phase 1.9 for the full reasoning.

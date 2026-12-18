@@ -1020,6 +1020,7 @@ describe('rsct_request_commit — install-drift advisory (#16)', () => {
     expect(entry?.tool).toBe('rsct_request_commit')
     expect((entry?.affected_components as Array<{ name: string }>).map((c) => c.name)).toEqual([
       'edit-scope-guard.js',
+      'governance-guard.js',
       'sanitize-permissions.js',
       'terminal-guard.js',
     ])

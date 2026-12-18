@@ -188,13 +188,17 @@ async function walkIds(io: NotionKeyIO, key: string, root: string): Promise<numb
   }
   for (const line of walkSummary(walk)) io.stdout.write(`${line}\n`)
   if (walk.stoppedBy !== null) io.stdout.write(`The walk stopped early: ${notionFailureMessage(walk.stoppedBy)}.\n`)
-  const saved = updateStoredIds(root, { seen: seenIds(walk), complete: walk.treeComplete }, io.home)
+  const saved = updateStoredIds(root, { seen: seenIds(walk), complete: walk.treeComplete, rootParents: walk.rootParent?.ids ?? [] }, io.home)
   if (!saved.ok) {
     io.stderr.write(`The id list was not saved (${saved.reason}).${walk.treeComplete ? '' : ' The first list needs a complete walk: run `rsct-mcp notion-key --refresh` again later.'}\n`)
     return 1
   }
   if (saved.corruptMovedTo !== null) io.stdout.write(`The old id list could not be read and was moved aside to ${saved.corruptMovedTo}.\n`)
   io.stdout.write(`Saved ${counted(Object.keys(saved.record.ids).length, 'id', 'ids')} to ${saved.path}.\n`)
+  if (walk.rootParent !== null) {
+    const holder = walk.rootParent.page ? 'the page' : 'the block or database'
+    io.stdout.write(`The governance root is not at the top of the workspace: it sits under ${holder} with id ${walk.rootParent.id}. Deleting, moving or rewriting what holds it takes the governance along, and RSCT refuses that only on that one id: move the root to the top of the workspace where you can.\n`)
+  }
   if (!walk.treeComplete) {
     io.stdout.write(`The walk was not complete: the ids it found were added, and the list keeps its last complete walk (${saved.record.last_complete_walk ?? 'none'}). Run \`rsct-mcp notion-key --refresh\` again later.\n`)
     return 1

@@ -4941,6 +4941,20 @@ var SEARCH_LONG = /* @__PURE__ */ new Set([
 new Set([...SEARCH_LONG, "--color", "--maxdepth", "--generate"].filter((f) => f !== "--ignore"));
 var COUNTED_LONG = /* @__PURE__ */ new Set(["--after", "--before", "--context", "--proximate"]);
 new Set([...SEARCH_LONG].filter((f) => !COUNTED_LONG.has(f)));
+function canonicalNotionId(value) {
+  const v = value.trim();
+  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
+  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
+  return null;
+}
+function notionAnchors(universe) {
+  if (universe === null || typeof universe !== "object" || Array.isArray(universe)) return { roots: [], broken: false };
+  const u = universe;
+  if (!Object.prototype.hasOwnProperty.call(u, "notion_roots")) return { roots: [], broken: false };
+  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true };
+  const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
+  return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
+}
 var MANAGERS = /* @__PURE__ */ new Map([
   ["npm", "npm"],
   ["pnpm", "pnpm"],
@@ -5105,7 +5119,8 @@ var DB_ENV_KEYS = /* @__PURE__ */ new Set(["DB_CONNECTION", "DB_DATABASE", "DB_U
 var RSCT_HOOK_MARKERS = [
   ".rsct/scripts/sanitize-permissions.js",
   ".rsct/scripts/edit-scope-guard.js",
-  ".rsct/scripts/terminal-guard.js"
+  ".rsct/scripts/terminal-guard.js",
+  ".rsct/scripts/governance-guard.js"
 ];
 var PASS2 = { block: false };
 var EDITOR_TOOLS = /* @__PURE__ */ new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -5386,6 +5401,14 @@ function judgeRsctConfigWrite(toolName, input, filePath, read = readOrNull) {
   }
   if (afterJson !== null && stable((beforeJson ?? {}).audit) !== stable(afterJson.audit)) {
     return { block: true, reason: `this write would change where or whether RSCT keeps its audit log ("audit" in .rsct.json); that is the developer's own edit` };
+  }
+  if (afterJson !== null && beforeJson !== null) {
+    const before = notionAnchors(beforeJson.universe);
+    const kept = new Set(notionAnchors(afterJson.universe).roots);
+    const listOf = (universe) => stable(universe?.notion_roots);
+    if (before.roots.some((root) => !kept.has(root)) || before.broken && listOf(beforeJson.universe) !== listOf(afterJson.universe)) {
+      return { block: true, reason: `this write would take a Notion governance root out of "universe.notion_roots" in .rsct.json, or change a list there that RSCT cannot read; it tells RSCT which Notion pages the agent must not change, so that is the developer's own edit` };
+    }
   }
   for (const key of DATABASE_SWITCH_KEYS) {
     const offAfter = afterJson ? afterJson[key] === false : new RegExp(`"${key}"\\s*:\\s*false`, "i").test(decodeUnicodeEscapes(after));

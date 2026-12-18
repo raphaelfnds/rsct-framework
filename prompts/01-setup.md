@@ -4120,7 +4120,7 @@ between the shebang and the imports is parsed away by Node without
 behavioral change.
 
 > **Line-2 stamp — authoritative format (issue #16).** The `echo`
-> lines below (here, in Phase 4.V.d and in Phase 4.V.e) are the sole writers of
+> lines below (here, in Phase 4.V.d, 4.V.e and 4.V.e2) are the sole writers of
 > `// rsct-mcp v=<version> — installed by /rsct-setup`, and
 > `mcp-server/src/lib/version-drift.ts` is the reader: it parses the
 > version for display with `/^\s*\/\/\s*rsct-mcp\s+v=([0-9]\S*)/`, and —
@@ -4130,7 +4130,7 @@ behavioral change.
 > Changing any of these `echo` lines must be done together with that reader.
 > The 4.V.b and 4.V.d blocks are pinned by `tests/bash/block-smoke.test.ts`
 > (anchors `Phase 4.V.b` / `Phase 4.V.d`), which asserts the produced line 2
-> verbatim; 4.V.e by `tests/bash/hook-registration.test.ts`, which reads the
+> verbatim; 4.V.e and 4.V.e2 by `tests/bash/hook-registration.test.ts`, which reads the
 > copy back as `current`.
 
 ```bash
@@ -4587,6 +4587,104 @@ fi
 `Bash`, `PowerShell` or `Monitor` call in this same run goes through it. Every bash block of
 this prompt passes it (pinned by `tests/unit/terminal-guard-prompts.test.ts`);
 the commit at the end of setup goes through `rsct_request_commit`.
+
+**4.V.e2 — Install the PreToolUse governance guard (#164)**
+
+The `governance-guard.js` script ships in the same `dist/scripts/` directory.
+Registered as a **PreToolUse** hook on every tool whose name contains `notion`
+(any case), it refuses (exit code 2) a Notion write that would change the org's
+governance when the org keeps it in Notion, and a write it cannot judge then.
+Reads through the claude.ai Notion connector pass without a check. In a project
+whose universe never chose Notion, with no root in `universe.notion_roots` of
+`.rsct.json` and no Notion key saved on the machine, every Notion call passes.
+It fails **closed** like the terminal guard: the command clears `NODE_OPTIONS`
+and ends in `|| exit 2`, and `"onFailure": "block"` blocks the call when the
+guard reaches its timeout. The entry is registered only when the copy landed.
+
+```bash
+echo "  CHECKPOINT: Phase 4.V.e2 executing canonical governance guard install"
+if [ -n "$SANITIZER_SRC" ]; then
+  GOVERNANCE_SRC="$(dirname "$SANITIZER_SRC")/governance-guard.js"
+  if [ ! -f "$GOVERNANCE_SRC" ]; then
+    echo "  ⚠ governance-guard.js not found beside the sanitizer (older rsct-mcp?) — governance guard NOT installed and NOT registered; upgrade rsct-mcp and re-run /rsct-setup." >&2
+  else
+    mkdir -p ".rsct/scripts" || { echo "  ⚠ ERROR: cannot create .rsct/scripts" >&2; exit 1; }
+    GOVERNANCE_TARGET="$(pwd)/.rsct/scripts/governance-guard.js"
+    GOVERNANCE_DESIRED=$(
+      echo "#!/usr/bin/env node"
+      echo "// rsct-mcp v=$RSCT_MCP_VERSION — installed by /rsct-setup"
+      tail -n +2 "$GOVERNANCE_SRC"
+    )
+    if [ -f "$GOVERNANCE_TARGET" ] && [ "$(tr -d '\r' < "$GOVERNANCE_TARGET")" = "$(printf '%s' "$GOVERNANCE_DESIRED" | tr -d '\r')" ]; then
+      echo "  governance guard already current (rsct-mcp v$RSCT_MCP_VERSION) — no rewrite needed"
+    else
+      printf '%s\n' "$GOVERNANCE_DESIRED" > "$GOVERNANCE_TARGET" \
+        || { echo "  ⚠ ERROR: write failed for .rsct/scripts/governance-guard.js" >&2; exit 1; }
+      [ -f "$GOVERNANCE_TARGET" ] || { echo "  ⚠ ERROR: governance-guard.js not created — aborting" >&2; exit 1; }
+      echo "  installed governance guard (rsct-mcp v$RSCT_MCP_VERSION)"
+    fi
+
+    # EXCEPTION: structured merge required — same as 4.V.c (the entry nests under a matcher).
+    SETTINGS_PATH="$(pwd)/.claude/settings.json"
+    mkdir -p ".claude" || { echo "  ⚠ ERROR: cannot create .claude" >&2; exit 1; }
+    node -e '
+      const fs = require("fs");
+      const target = process.argv[1];
+      const MARKER = ".rsct/scripts/governance-guard.js";
+      const QUOTE = String.fromCharCode(34);
+      const HOOK_CMD = "NODE_OPTIONS= node " + QUOTE + "${CLAUDE_PROJECT_DIR}/" + MARKER + QUOTE + " || exit 2";
+      const MATCHER = "[Nn][Oo][Tt][Ii][Oo][Nn]";
+      const LABEL = "RSCT PreToolUse governance guard hook";
+      let settings = {};
+      if (fs.existsSync(target)) {
+        try {
+          var raw = fs.readFileSync(target, "utf8");
+          if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
+          settings = JSON.parse(raw);
+        } catch (e) {
+          console.error("ERROR: " + target + " is malformed JSON — the developer fixes it in their own editor, then re-runs /rsct-setup.");
+          process.exit(1);
+        }
+      }
+      if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {
+        console.error("ERROR: " + target + " is not a JSON object — the developer fixes it in their own editor, then re-runs /rsct-setup.");
+        process.exit(1);
+      }
+      settings.hooks = settings.hooks || {};
+      settings.hooks.PreToolUse = settings.hooks.PreToolUse || [];
+      let canonical = false;
+      let completed = false;
+      let replaced = 0;
+      const emptied = new Set();
+      settings.hooks.PreToolUse.forEach(group => {
+        if (!group || !Array.isArray(group.hooks)) return;
+        const before = group.hooks.length;
+        group.hooks = group.hooks.filter(h => {
+          if (!h || typeof h.command !== "string" || h.command.indexOf(MARKER) === -1) return true;
+          if (!canonical && h.command === HOOK_CMD && group.matcher === MATCHER) {
+            canonical = true;
+            if (h.onFailure !== "block") { h.onFailure = "block"; completed = true; }
+            return true;
+          }
+          replaced += 1;
+          return false;
+        });
+        if (before > 0 && group.hooks.length === 0) emptied.add(group);
+      });
+      settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(group => !emptied.has(group));
+      if (!canonical) settings.hooks.PreToolUse.push({ matcher: MATCHER, hooks: [{ type: "command", command: HOOK_CMD, onFailure: "block" }] });
+      if (canonical && replaced === 0 && !completed) {
+        console.log(LABEL + " already present — no change.");
+      } else {
+        fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
+        if (replaced > 0) console.log("Re-registered the " + LABEL + " in the form this rsct-mcp installs (" + replaced + " older or changed entry/entries replaced) in " + target);
+        else if (completed) console.log("Set onFailure to block on the " + LABEL + " in " + target);
+        else console.log("Installed " + LABEL + " in " + target);
+      }
+    ' "$SETTINGS_PATH"
+  fi
+fi
+```
 
 **4.V.c2 — Register project-scope MCP (committable `.mcp.json`) (CAP-48)**
 

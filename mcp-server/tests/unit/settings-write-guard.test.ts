@@ -76,6 +76,14 @@ describe('judgeSettingsWrite — what it refuses', () => {
     expect(blocked('Edit', { file_path: file, old_string: 'false', new_string: 'true' }, file)).toBe(true)
   })
 
+  it('refuses removing or narrowing the governance guard entry (#164)', () => {
+    const entry = { hooks: { PreToolUse: [{ matcher: '[Nn][Oo][Tt][Ii][Oo][Nn]', hooks: [{ type: 'command', command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/governance-guard.js" || exit 2', onFailure: 'block' }] }] } }
+    const root = project(null, entry)
+    const file = join(root, '.claude', 'settings.json')
+    expect(blocked('Write', { file_path: file, content: '{}' }, file)).toBe(true)
+    expect(blocked('Edit', { file_path: file, old_string: '[Nn][Oo][Tt][Ii][Oo][Nn]', new_string: '^mcp__other__.*$' }, file)).toBe(true)
+  })
+
   it('refuses removing an RSCT hook entry, by Write, Edit or MultiEdit', () => {
     const root = project(null, GUARD_ENTRY)
     const file = join(root, '.claude', 'settings.json')
@@ -395,6 +403,44 @@ describe('judgeRsctConfigWrite — what keeps the edit checks and the audit log 
   it('still allows the fields /rsct-setup edits by hand', () => {
     const changed = JSON.stringify({ rsct_version: '1.0.0', app: { name: 'renamed', org: 'o' }, universe: { name: 'u', local: '../u-universe' } })
     expect(judgeRsctConfigWrite('Write', { content: changed }, join('p', '.rsct.json'), read(config)).block).toBe(false)
+  })
+})
+
+describe('judgeRsctConfigWrite — the Notion governance roots in universe.notion_roots stay (#164)', () => {
+  const read = (text: string) => () => text
+  const ROOT = 'c0ffee00c0ffee00c0ffee00c0ffee01'
+  const OTHER = 'c0ffee00c0ffee00c0ffee00c0ffee02'
+  const withRoots = (roots: unknown, extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, universe: { name: 'u', notion_roots: roots, ...extra } })
+  const judged = (before: string, after: string): boolean => judgeRsctConfigWrite('Write', { content: after }, join('p', '.rsct.json'), read(before)).block
+
+  it('refuses taking a root out, by dropping it, emptying the list, removing the key or the universe block', () => {
+    const before = withRoots([ROOT, OTHER])
+    expect(judged(before, withRoots([OTHER]))).toBe(true)
+    expect(judged(before, withRoots([]))).toBe(true)
+    expect(judged(before, JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, universe: { name: 'u' } }))).toBe(true)
+    expect(judged(before, JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' } }))).toBe(true)
+    expect(judged(before, withRoots('not a list'))).toBe(true)
+  })
+
+  it('refuses swapping a root for another, and accepts the same root written with hyphens or capitals', () => {
+    expect(judged(withRoots([ROOT]), withRoots([OTHER]))).toBe(true)
+    expect(judged(withRoots([ROOT]), withRoots(['C0FFEE00-C0FF-EE00-C0FF-EE00C0FFEE01']))).toBe(false)
+  })
+
+  it('refuses changing a list it cannot read, which holds every Notion write back, and accepts an edit beside it', () => {
+    const none = JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, universe: { name: 'u' } })
+    for (const broken of [[`https://app.notion.com/p/Rules-${ROOT}`], ROOT, [ROOT, 'governance']]) {
+      expect(judged(withRoots(broken), none), 'mutation: only the ids read from the list compared').toBe(true)
+      expect(judged(withRoots(broken), withRoots([ROOT])), JSON.stringify(broken)).toBe(true)
+      expect(judged(withRoots(broken), withRoots(broken, { local: '../u-universe' }))).toBe(false)
+    }
+  })
+
+  it('accepts adding a root, and any other edit that keeps the roots', () => {
+    expect(judged(withRoots([ROOT]), withRoots([ROOT, OTHER]))).toBe(false)
+    expect(judged(JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' } }), withRoots([ROOT]))).toBe(false)
+    expect(judged(withRoots([ROOT]), withRoots([ROOT], { local: '../u-universe' }))).toBe(false)
   })
 })
 

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { bashAvailable, repoRoot } from './lib/bash-lint.js'
 import { hasIn, nodeAvailable, readIn, runBlock, type RunBlockResult } from './lib/block-harness.js'
 import { bashBin } from './lib/resolve-bash.js'
-import { EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, readScriptEvidence, readScriptRegistration } from '../../src/lib/version-drift.js'
+import { EDIT_GUARD_HOOK, GOVERNANCE_GUARD_HOOK, TERMINAL_GUARD_HOOK, readScriptEvidence, readScriptRegistration } from '../../src/lib/version-drift.js'
 import { DENY_SLOW } from '../../src/lib/cmd-reading.js'
 
 const ROOT = repoRoot(__dirname)
@@ -18,11 +18,13 @@ const SESSION_HOOK_ANCHOR =
   'CHECKPOINT: Phase 4.V.c executing canonical structured-merge SessionStart hook install'
 const GUARD_ANCHOR = 'CHECKPOINT: Phase 4.V.d executing canonical edit-scope guard install'
 const TERMINAL_ANCHOR = 'CHECKPOINT: Phase 4.V.e executing canonical terminal guard install'
+const GOVERNANCE_ANCHOR = 'CHECKPOINT: Phase 4.V.e2 executing canonical governance guard install'
 const SCRUB_ANCHOR = 'CHECKPOINT: Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub'
 
 const GUARD = 'edit-scope-guard.js'
 const SANITIZER = 'sanitize-permissions.js'
 const TERMINAL = 'terminal-guard.js'
+const GOVERNANCE = 'governance-guard.js'
 const MATCHER = '^(Edit|Write|MultiEdit|NotebookEdit)$'
 const quoted = (name: string): string => `node "\${CLAUDE_PROJECT_DIR}/.rsct/scripts/${name}"`
 const legacy = (name: string): string => `node \${CLAUDE_PROJECT_DIR}/.rsct/scripts/${name}`
@@ -42,6 +44,7 @@ function seed(extra: Record<string, string> = {}): Record<string, string> {
     'fake-dist/sanitize-permissions.js': readFileSync(join(DIST, SANITIZER), 'utf8'),
     'fake-dist/edit-scope-guard.js': readFileSync(join(DIST, GUARD), 'utf8'),
     'fake-dist/terminal-guard.js': readFileSync(join(DIST, TERMINAL), 'utf8'),
+    'fake-dist/governance-guard.js': readFileSync(join(DIST, GOVERNANCE), 'utf8'),
     '.claude/settings.json': '{}\n',
     ...extra,
   }
@@ -257,6 +260,85 @@ describe.skipIf(!BASH || !NODE)('block: 4.V.e installs the terminal guard (#91)'
   }, 60_000)
 })
 
+describe.skipIf(!BASH || !NODE)('block: 4.V.e2 installs the governance guard (#164)', () => {
+  it('copies the script and registers the canonical entry, idempotently, and adds no permission rule', () => {
+    const r = run(GOVERNANCE_ANCHOR, seed(), 2)
+    expect(r.out).toContain('Installed RSCT PreToolUse governance guard hook')
+    expect(r.out).toContain('already present')
+    expect(groups(r, 'PreToolUse')).toEqual([entryOf(GOVERNANCE_GUARD_HOOK)])
+    expect(settingsIn(r)).not.toHaveProperty('permissions')
+    expect(readScriptRegistration(r.dir, GOVERNANCE)).toBe('registered')
+    expect(readScriptEvidence(r.dir, DIST).find((e) => e.name === GOVERNANCE)?.state).toBe('current')
+  }, 90_000)
+
+  it('replaces an entry under a narrower matcher and keeps the other guard entries beside it', () => {
+    const before = JSON.stringify({
+      hooks: {
+        PreToolUse: [
+          entryOf(EDIT_GUARD_HOOK),
+          entryOf(TERMINAL_GUARD_HOOK),
+          { matcher: '^mcp__claude_ai_Notion__.*$', hooks: [{ type: 'command', command: GOVERNANCE_GUARD_HOOK.command, onFailure: 'block' }] },
+        ],
+      },
+    })
+    const r = run(GOVERNANCE_ANCHOR, seed({ '.claude/settings.json': before }))
+    expect(r.out).toContain('Re-registered the RSCT PreToolUse governance guard hook')
+    expect(groups(r, 'PreToolUse')).toEqual([entryOf(EDIT_GUARD_HOOK), entryOf(TERMINAL_GUARD_HOOK), entryOf(GOVERNANCE_GUARD_HOOK)])
+  }, 60_000)
+
+  it('registers nothing when the script is not shipped beside the sanitizer', () => {
+    const files = seed()
+    delete files['fake-dist/governance-guard.js']
+    const r = run(GOVERNANCE_ANCHOR, files)
+    expect(r.exit).toBe(0)
+    expect(groups(r, 'PreToolUse')).toEqual([])
+    expect(() => readIn(r, `.rsct/scripts/${GOVERNANCE}`)).toThrow()
+  }, 60_000)
+})
+
+describe.skipIf(!BASH || !NODE)('block: the governance guard command setup registers fails closed (#164)', () => {
+  function installed(): { root: string; command: string; home: string } {
+    const r = run(GOVERNANCE_ANCHOR, seed({ '.rsct/scripts/package.json': '{ "type": "module" }\n' }))
+    const parent = mkdtempSync(join(tmpdir(), 'rsct governance space-'))
+    dirs.push(parent)
+    const root = join(parent, 'project')
+    cpSync(r.dir, root, { recursive: true })
+    writeFileSync(join(root, '.rsct.json'), '{ "rsct_version": "1.0.0", "app": { "name": "probe", "org": "probe" }, "universe": { "name": "probe", "notion_roots": ["c0ffee00c0ffee00c0ffee00c0ffee01"] } }\n')
+    const home = join(parent, 'home')
+    return { root: root.replace(/\\/g, '/'), command: groups(r, 'PreToolUse')[0]!.hooks[0]!.command, home }
+  }
+
+  function fire(command: string, root: string, home: string, tool: string): number | null {
+    const env: NodeJS.ProcessEnv = {}
+    for (const [key, value] of Object.entries(process.env)) {
+      if (key.toUpperCase() !== 'CLAUDE_PROJECT_DIR') env[key] = value
+    }
+    env.CLAUDE_PROJECT_DIR = root
+    env.HOME = home
+    env.USERPROFILE = home
+    const r = spawnSync(bashBin(), ['-c', command], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: `mcp__claude_ai_Notion__${tool}`, tool_input: { page_id: '11111111111111111111111111111111' }, cwd: root, mcp_server: { name: 'claude.ai Notion', source: 'claudeai' } }),
+      cwd: root,
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    return r.status
+  }
+
+  it('refuses a write and allows a read, in a project whose path has a space', () => {
+    const { root, command, home } = installed()
+    expect(fire(command, root, home, 'notion-update-page')).toBe(2)
+    expect(fire(command, root, home, 'notion-fetch')).toBe(0)
+  }, 90_000)
+
+  it('refuses every Notion call, reads too, when the script is missing', () => {
+    const { root, command, home } = installed()
+    rmSync(join(root, '.rsct', 'scripts', GOVERNANCE))
+    expect(fire(command, root, home, 'notion-fetch')).toBe(2)
+  }, 90_000)
+})
+
 const KEY_RULE = 'Read(~/.rsct/keys/**)'
 
 const settingsIn = (r: RunBlockResult, rel = '.claude/settings.json'): Record<string, unknown> =>
@@ -334,6 +416,7 @@ describe.skipIf(!BASH || !NODE)('block: 4.V.e adds the keys read rule (#164)', (
 describe.skipIf(!BASH || !NODE).each([
   ['4.V.d', GUARD_ANCHOR, GUARD, EDIT_GUARD_HOOK],
   ['4.V.e', TERMINAL_ANCHOR, TERMINAL, TERMINAL_GUARD_HOOK],
+  ['4.V.e2', GOVERNANCE_ANCHOR, GOVERNANCE, GOVERNANCE_GUARD_HOOK],
 ] as const)('block: %s sets onFailure to block on the guard entry (#160)', (_phase, anchor, script, hook) => {
   const own = { matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-own-hook.js' }] }
   const settings = (...entries: HookGroup[]): string => JSON.stringify({ hooks: { PreToolUse: entries } })
@@ -452,20 +535,21 @@ describe.skipIf(!BASH || !NODE)('block: the terminal guard command setup registe
   }, 90_000)
 })
 
-describe.skipIf(!BASH || !NODE)('block: 03-uninstall 4.V.a1 scrubs both guard entries (#91)', () => {
-  it('removes the edit-scope and terminal guard entries and keeps every other hook', () => {
+describe.skipIf(!BASH || !NODE)('block: 03-uninstall 4.V.a1 scrubs the guard entries (#91, #164)', () => {
+  it('removes the edit-scope, terminal and governance guard entries and keeps every other hook', () => {
     const before = JSON.stringify({
       hooks: {
         PreToolUse: [
           entryOf(EDIT_GUARD_HOOK),
           withoutKey(TERMINAL_GUARD_HOOK),
+          entryOf(GOVERNANCE_GUARD_HOOK),
           { matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-own-hook.js' }] },
         ],
       },
     })
     const r = runBlock(ROOT, { promptBasename: '03-uninstall.md', anchor: SCRUB_ANCHOR, seedFiles: { '.claude/settings.json': before } })
     dirs.push(r.dir)
-    expect(r.out).toContain('Scrubbed 2 RSCT PreToolUse guard hook entries')
+    expect(r.out).toContain('Scrubbed 3 RSCT PreToolUse guard hook entries')
     expect(groups(r, 'PreToolUse')).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-own-hook.js' }] }])
   }, 60_000)
 

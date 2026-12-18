@@ -131,8 +131,8 @@ It is **mandatory at every tier** and anchored mechanically at the commit gate �
   (`dist/`, `build/`, `coverage/` directly under a package root), vendored
   code, files the developer allowed without a mechanical check, and touched
   files in other languages are reported as not checked. Types are not judged.
-- The three scripts `/rsct-setup` installs (`.rsct/scripts/sanitize-permissions.js`,
-  `.rsct/scripts/edit-scope-guard.js`, `.rsct/scripts/terminal-guard.js`) need no REVIEW when their bytes are exactly
+- The four scripts `/rsct-setup` installs (`.rsct/scripts/sanitize-permissions.js`,
+  `.rsct/scripts/edit-scope-guard.js`, `.rsct/scripts/terminal-guard.js`, `.rsct/scripts/governance-guard.js`) need no REVIEW when their bytes are exactly
   the copy this `rsct-mcp` ships — shebang, the version stamp of this server, the
   shipped body; CRLF tolerated, nothing else. Any other content, path or version
   takes the path above (2.11.1).
@@ -224,7 +224,7 @@ never deferred.
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**41 tools · 5 resources · tsc strict · ESM (server and three hook scripts) ·
+**41 tools · 5 resources · tsc strict · ESM (server and four hook scripts) ·
 tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
@@ -1347,7 +1347,7 @@ In any project, managed or not, it also refuses (`claude_settings`) an `Edit`,
 `settings.local.json` in a folder named `.claude` (the project's or `~/.claude`), or since 2.24.2 in
 the folder `CLAUDE_CONFIG_DIR` names (the edit hook is the one RSCT file that reads it) — whose
 resulting text would set `"disableAllHooks": true`, change or remove an entry for
-one of the three RSCT hooks (its event, matcher or any field of the hook), leave a
+one of the four RSCT hooks (its event, matcher or any field of the hook), leave a
 settings file that holds RSCT hooks unparseable, or add, change or remove any `env`
 entry — since 2.23.0 every key, not only the ones that change how a hook shell or node starts
 (ADR-041) — or leave a result that does not parse with an `env` block in it.
@@ -1649,7 +1649,7 @@ servers' tools (ADR-051 lists the rest of its limits). The OS dialog of the RSCT
 closes the front door. The developer runs any of these commands in their own
 terminal — the guard sees only the agent's tools. Subagent tool calls and the developer's own `!` commands were not measured.
 
-The two PreToolUse guards are registered as
+The three PreToolUse guards are registered as
 `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/<name>.js" || exit 2`
 with `"onFailure": "block"`,
 the SessionStart sanitizer as `node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/sanitize-permissions.js"`.
@@ -1670,6 +1670,57 @@ settings, as enforcement not running.
 the bundle carried the sanitizer's entry block ahead of the guard's own code,
 so the installed file ran the sanitizer and exited 0. A project still holding
 such a copy gets the security-tier install notice until `/rsct-setup` runs again.
+
+### PreToolUse Notion governance guard (#164)
+
+A fourth standalone Node CLI, `dist/scripts/governance-guard.js`, installed by
+`/rsct-setup` (Phase 4.V.e2) and registered with the matcher `[Nn][Oo][Tt][Ii][Oo][Nn]` — Claude
+Code reads a matcher with `[` as an unanchored regular expression, so it runs on every tool whose
+name holds "notion" in any letter case. It keeps the agent from changing the organization's
+governance when it lives in Notion; the developer makes those changes in Notion.
+
+What it protects, read on every call:
+- every root that some version of a universe of the project names, with `governance.source:
+  "notion"` in `.universe.json` (the fetched default branch, HEAD and the working tree), and every
+  root `universe.notion_roots` names in a `.rsct.json` of the project (working tree and HEAD). For
+  these it uses the id list and the key `rsct-mcp notion-key` saved, and asks Notion;
+- every root with a key, an id list or a list moved aside in `~/.rsct/keys/notion/` on this machine.
+  For these it uses only the root and the saved list, never the network; a list moved aside with no
+  new one beside it counts as unreadable. The agent cannot write there (ADR-056).
+
+With nothing to protect, every call passes. Otherwise:
+- The claude.ai connector (`mcp__claude_ai_Notion__…` with `mcp_server.source` `"claudeai"`): its
+  reads and its personal tools (favourites, sidebar, skill settings, calendar, uploads, attachments)
+  pass before anything is read. Every other tool, a new one included, is a write.
+- A tool of another Notion server, or a connector tool on a Claude Code older than 2.1.274 (no
+  `mcp_server` in the hook input), is a write, reads included; the message names why.
+- A write is judged by the ids it names: every 32-hex or UUID token in its input, in any form
+  (`?p=`, `#block`, a custom domain, `collection://`). In free text of the connector (`content`,
+  `new_str`, `markdown`, `title`, rich text…) only the link of a tag counts (`<page url>`,
+  `<database url>`, `<synced-block-reference url>`…): mentions, link previews and plain links are
+  text, and a `<folder url>` cannot be told. `properties` is read value by value, never by name.
+  The connector's fields for an upload, a template, a teamspace, an account or a calendar name no
+  target; for another server a governance page in one of them is refused. A person in `properties`
+  or in a `user://` link is an id like any other: Notion answers 404 for it, so it passes, and it
+  counts towards the 12.
+- Refused: the root or a listed id; for a project root, an id the root's key sees (`/blocks/{id}`
+  200; on 404 `/data_sources/{id}` 200; on 400 `/databases/{id}` 200), at most 12 ids, 6 at a
+  time, within 5 s and 24 requests; a call naming a comment, discussion, view, folder, suggested
+  edit or upload, or a meeting note tied to a calendar event or without a parent; a field that
+  names a target without an id RSCT can read; a delete, move, version restore, `in_trash` or
+  `allow_deleting_content` rewrite of the page or database that holds a root (any call naming it,
+  for another server). A 401, 403, 429, 5xx, a timeout, a missing key or id list for a project root,
+  or an id list it cannot read, refuses every write that names a target outside what it already
+  knows. So does a version of `.universe.json` that says Notion with a link RSCT cannot read, a
+  `notion_roots` value that is not an id, a `.rsct.json` that names the field and does not parse, or
+  git unable to read the universe while a root is known.
+- Passes: a page or database created without a parent, in memory or at the top of a teamspace,
+  when it names no governance page; a write whose ids are all outside the governance.
+
+A fault inside the guard exits 2 with "STOP and tell the developer". The refusal tells the agent
+not to reach the change another way (the browser, Claude in Chrome, computer use, the Notion API,
+a terminal command or an artifact); the guard sees only Notion tool calls, so that sentence and
+the developer are what stop those routes. ADR-057 lists its limits.
 
 ### Audit log
 
@@ -1871,6 +1922,7 @@ Bounds:
 | `sql_dialect` | enum of `postgresql`, `mysql`, `none`; optional | an unknown dialect would make the REVIEW comment sweep read SQL with the wrong comment syntax; rejecting loudly beats sweeping wrongly |
 | `public_api` | array of non-empty path globs, relative to the project root (the directory holding `.rsct.json`) or to the repository root; optional; a malformed value is dropped, not fatal | exports reachable through a matching file — a re-export barrel included — are consumed outside the repository and are never reported dead; each exempted export is put to the developer once — the REVIEW dialog is forced until the audit log holds their yes for that declaration and that list (`review.public_api_approved`), so a new export, a changed declaration or a changed list asks again, and `rsct_request_commit` refuses a staged export the exemption covers while that yes is missing — and every export it exempts is written to the report that dialog names, so a broad glob is visible rather than silent |
 | `database_guard`, `database_test_guard` | `boolean`, optional; any other value is dropped (reads as on). The terminal guard reads them itself from the nearest `.rsct.json` above the project folder, so they hold even when the rest of the file is rejected | `false` turns the database rules (or only the Laravel test check) off; the edit guard refuses an agent edit that sets either to `false`, the terminal guard refuses a command that names either, and `rsct_status` reports one that is off |
+| `universe.notion_roots` | not in the schema: `universe` strips unknown keys, so an older server ignores it. The governance guard reads it itself from every `.rsct.json` between the project folder and the top of its git repository, in the working tree and in HEAD: a list of Notion page ids (32 hex digits, or hyphenated); any other value makes the guard refuse every Notion write that names a target | a root named here is protected like the root of a universe that says Notion; the edit guard refuses an agent edit that takes one out or changes a list RSCT cannot read, and adding one passes (#164) |
 | `conduct_rules_off` | not in the schema, so it is stripped like any unknown top-level key; `/rsct-setup` reads it (Phase 1.10 checks that it is there) and only its switch block (Phase 4.4c, also run from the chat) writes it (ids among `I`–`M`) | the §I–§M conduct rules are text in `CLAUDE.md`; no gate depends on them |
 | top-level fields | strip unknown silently | forward-compat: new optional fields don't break older `mcp-server` |
 
@@ -1986,10 +2038,11 @@ src/
 └── scripts/
     ├── sanitize-permissions.ts  # launcher: SessionStart hook → lib/sanitize-permissions.ts
     ├── edit-scope-guard.ts      # launcher: PreToolUse hook → lib/edit-scope-hook.ts
+    ├── governance-guard.ts      # launcher: PreToolUse hook → lib/governance-guard-hook.ts
     └── terminal-guard.ts        # launcher: PreToolUse hook → lib/terminal-guard-hook.ts
 ```
 
-The three files under `scripts/` are launchers: they read their input, call one
+The four files under `scripts/` are launchers: they read their input, call one
 function from `lib/` and exit with its code. They export nothing and nothing
 imports them (`tests/unit/script-entries.test.ts`), so a bundle can never carry
 a second program's entry block again.
@@ -2003,7 +2056,7 @@ stdio transport, so importing it from a test would boot a server;
 tool count and the boot-log tool list above against the live one. Update those
 docs in the same change — the test will tell you which.
 
-`tsup` builds four ESM entry points:
+`tsup` builds five ESM entry points:
 - `dist/index.js` — the MCP server (registered via `bin: { "rsct-mcp": ... }`).
 - `dist/scripts/sanitize-permissions.js` — the SessionStart hook CLI; copied to
   consuming projects' `.rsct/scripts/` by `/rsct-setup` Phase 4.V.
@@ -2011,8 +2064,10 @@ docs in the same change — the test will tell you which.
   to the same place by the same phase.
 - `dist/scripts/terminal-guard.js` — the PreToolUse terminal guard CLI, copied to
   the same place by Phase 4.V.e.
+- `dist/scripts/governance-guard.js` — the PreToolUse Notion governance guard CLI,
+  copied to the same place by Phase 4.V.e2.
 
-All four are **tracked** in git (`dist/` ships prebuilt so the install needs no
+All five are **tracked** in git (`dist/` ships prebuilt so the install needs no
 build toolchain) and are mode `100755` — a new bundle needs
 `git update-index --chmod=+x` or `verify:dist` fails on the Linux CI cell.
 

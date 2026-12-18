@@ -38,6 +38,8 @@ export interface GovernanceSource {
   notionUrl: string | null
   rootId: string | null
   anyNotion: boolean
+  notionRoots: string[]
+  notionWithoutRoot: boolean
   diverges: boolean
   unread: boolean
   shown: boolean
@@ -379,6 +381,8 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
     notionUrl: null,
     rootId: null,
     anyNotion: versions.some((v) => v.setting.saysNotion),
+    notionRoots: [...new Set(versions.map((v) => v.setting.root).filter((r): r is string => r !== null))],
+    notionWithoutRoot: versions.some((v) => v.setting.saysNotion && v.setting.root === null),
     diverges: new Set(versions.map((v) => settingKey(v.setting))).size > 1,
     unread: unread.length > 0,
     shown: false,

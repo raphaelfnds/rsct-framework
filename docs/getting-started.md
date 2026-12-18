@@ -73,9 +73,9 @@ updates what changed.
 | `documentation/` | Roadmap, requirements, architecture, decisions, knowledge, and impact templates you fill over time. Start with the roadmap: plans name its items. |
 | `.rsct.json` | Project config — protected branches, topology, the `install` block (the uninstall marker). |
 | Memory entries | Under `.claude/projects/.../memory/` — durable facts for the agent. |
-| `.claude/settings.json` | The SessionStart sanitizer hook and the two PreToolUse guards — edit scope and terminal (only if you opted into `rsct-mcp`). |
+| `.claude/settings.json` | The SessionStart sanitizer hook and the three PreToolUse guards — edit scope, terminal and Notion governance (only if you opted into `rsct-mcp`). |
 | `.gitignore` | A marker-wrapped block for the branch-local plan-tracking files. |
-| `.rsct/scripts/` | The three enforcement scripts the hooks above point at. |
+| `.rsct/scripts/` | The four enforcement scripts the hooks above point at. |
 | `.mcp.json` | Only when you chose the project registration scope at install time. Setup also approves it for you, in `.claude/settings.local.json` — a `.mcp.json` does not spawn until approved. |
 | `CONVENTIONS.md` | Optional, and only if you say yes — the standing code conventions. |
 

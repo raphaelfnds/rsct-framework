@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { KEY_READ_RULE } from './key-folder-guard.js'
+import { notionAnchors } from './notion-store.js'
 import { bareName, pathComponents } from './protected-paths.js'
 import { parseRsctConfigText } from './project-root.js'
 import { canonicalPath } from './repo-anchor.js'
@@ -10,6 +11,7 @@ export const RSCT_HOOK_MARKERS: readonly string[] = [
   '.rsct/scripts/sanitize-permissions.js',
   '.rsct/scripts/edit-scope-guard.js',
   '.rsct/scripts/terminal-guard.js',
+  '.rsct/scripts/governance-guard.js',
 ]
 
 export type SettingsWriteVerdict = { block: false } | { block: true; reason: string }
@@ -350,6 +352,14 @@ export function judgeRsctConfigWrite(
   }
   if (afterJson !== null && stable((beforeJson ?? {}).audit) !== stable(afterJson.audit)) {
     return { block: true, reason: "this write would change where or whether RSCT keeps its audit log (\"audit\" in .rsct.json); that is the developer's own edit" }
+  }
+  if (afterJson !== null && beforeJson !== null) {
+    const before = notionAnchors(beforeJson.universe)
+    const kept = new Set(notionAnchors(afterJson.universe).roots)
+    const listOf = (universe: unknown): string => stable((universe as { notion_roots?: unknown } | null | undefined)?.notion_roots)
+    if (before.roots.some((root) => !kept.has(root)) || (before.broken && listOf(beforeJson.universe) !== listOf(afterJson.universe))) {
+      return { block: true, reason: "this write would take a Notion governance root out of \"universe.notion_roots\" in .rsct.json, or change a list there that RSCT cannot read; it tells RSCT which Notion pages the agent must not change, so that is the developer's own edit" }
+    }
   }
   for (const key of DATABASE_SWITCH_KEYS) {
     const offAfter = afterJson ? afterJson[key] === false : new RegExp(`"${key}"\\s*:\\s*false`, 'i').test(decodeUnicodeEscapes(after))

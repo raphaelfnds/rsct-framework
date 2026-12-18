@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { describe, it, expect, afterEach } from 'vitest'
 import {
   EDIT_GUARD_HOOK,
+  GOVERNANCE_GUARD_HOOK,
   TERMINAL_GUARD_HOOK,
   getInstallDriftNotice,
   readScriptEvidence,
@@ -389,7 +390,7 @@ describe('readScriptEvidence', () => {
     const root = mkdtempSync(join(tmpdir(), 'rsct-drift-'))
     dirs.push(root)
     const ev = readScriptEvidence(root, null)
-    expect(ev.map((e) => e.name)).toEqual(['edit-scope-guard.js', 'sanitize-permissions.js', 'terminal-guard.js'])
+    expect(ev.map((e) => e.name)).toEqual(['edit-scope-guard.js', 'governance-guard.js', 'sanitize-permissions.js', 'terminal-guard.js'])
     expect(ev.every((e) => e.state === 'absent')).toBe(true)
   })
 
@@ -506,6 +507,14 @@ describe('readScriptRegistration — file-backed (#24)', () => {
     expect(states({ settings: all([block, bad], [block]) })).toEqual(['dropped', 'dropped', 'dropped'])
     expect(states({ settings: all([bad], [block]), local: guardWith(block) })).toEqual(['dropped', 'registered', 'dropped'])
     expect(states({ settings: all([block], [block]), local: guardWith(bad) })).toEqual(['registered', 'registered', 'registered'])
+  })
+
+  it('reads the governance guard entry setup writes as registered, another matcher as altered, and a rejected onFailure as dropped (#164)', () => {
+    expect(readScriptRegistration(project({ settings: canonicalGuard(GOVERNANCE_GUARD_HOOK) }), 'governance-guard.js')).toBe('registered')
+    const narrowed = JSON.stringify({ hooks: { PreToolUse: [{ matcher: '^mcp__claude_ai_Notion__.*$', hooks: [{ type: 'command', command: GOVERNANCE_GUARD_HOOK.command, onFailure: 'block' }] }] } })
+    expect(readScriptRegistration(project({ settings: narrowed }), 'governance-guard.js')).toBe('altered')
+    const rejected = guardWith({ onFailure: 'Block' }, GOVERNANCE_GUARD_HOOK)
+    expect(readScriptRegistration(project({ settings: rejected }), 'governance-guard.js')).toBe('dropped')
   })
 
   it('names every settings file whose guard entry lacks onFailure: block, whichever one Claude Code uses (#160)', () => {
@@ -653,6 +662,7 @@ describe('readScriptEvidence — against the real dist/scripts artifacts', () =>
             PreToolUse: [
               { matcher: EDIT_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: EDIT_GUARD_HOOK.command, onFailure: EDIT_GUARD_HOOK.onFailure }] },
               { matcher: TERMINAL_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: TERMINAL_GUARD_HOOK.command, onFailure: TERMINAL_GUARD_HOOK.onFailure }] },
+              { matcher: GOVERNANCE_GUARD_HOOK.matcher, hooks: [{ type: 'command', command: GOVERNANCE_GUARD_HOOK.command, onFailure: GOVERNANCE_GUARD_HOOK.onFailure }] },
             ],
           },
         },
@@ -661,7 +671,7 @@ describe('readScriptEvidence — against the real dist/scripts artifacts', () =>
       ) + '\n',
     )
 
-    for (const name of ['sanitize-permissions.js', 'edit-scope-guard.js', 'terminal-guard.js']) {
+    for (const name of ['sanitize-permissions.js', 'edit-scope-guard.js', 'terminal-guard.js', 'governance-guard.js']) {
       const shippedText = readFileSync(join(DIST, name), 'utf8')
       const body = shippedText.split('\n').slice(1).join('\n').replace(/\n+$/, '')
       writeFileSync(
