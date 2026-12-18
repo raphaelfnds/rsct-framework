@@ -3856,7 +3856,7 @@ var init_notion_governance = __esm({
     init_esm_shims();
     init_notion_store();
     THROUGH = /* @__PURE__ */ new Set(["data_source", "block"]);
-    SKIPPED_UNKNOWN = /* @__PURE__ */ new Set(["breadcrumb", "template", "link_preview", "link-preview"]);
+    SKIPPED_UNKNOWN = /* @__PURE__ */ new Set(["breadcrumb", "template", "link_preview", "link-preview", "alias"]);
     FENCE = /^[ \t]*(`{3,}(?!.*`)|~{3,})/;
     NOTION_FILE_URL = /\b(?:https?:\/\/[^\s)"'<>]*(?:X-Amz-Signature|X-Amz-Credential|file\.notion\.so|notion-static\.com|prod-files-secure)[^\s)"'<>]*|notion-file-block:\/\/[^\s)"'<>]+)/gi;
     NOTION_FILE_PLACEHOLDER = "notion-hosted-file";
@@ -8311,17 +8311,22 @@ async function testKey(io, key, root) {
   const refused = client.refusedPlan;
   return refused !== null ? notionFailureMessage(refused.failure, refused.detail) : notionFailureMessage(r.failure);
 }
+function counted(n, one2, many) {
+  return `${n} ${n === 1 ? one2 : many}`;
+}
 function walkSummary(walk2) {
   const count = (reason) => walk2.notRead.filter((r) => r.reason === reason).length;
-  const lines3 = [`Found ${walk2.nodes.length} pages, databases and rows under the root (${walk2.requests} requests).`];
-  if (count("no_access") > 0) lines3.push(`${count("no_access")} linked pages are not shared with the key's connection (Notion answered 404); their ids are kept.`);
-  if (count("in_trash") > 0) lines3.push(`${count("in_trash")} linked pages are in the Notion trash.`);
+  const lines3 = [`Found ${counted(walk2.nodes.length, "item", "items")} in the governance tree, the root included (pages, databases, data sources, rows and blocks), with ${counted(walk2.requests, "request", "requests")}.`];
+  const noAccess = count("no_access");
+  if (noAccess > 0) lines3.push(`${counted(noAccess, "item is", "items are")} not shared with the key's connection (Notion answered 404); ${noAccess === 1 ? "its id is" : "their ids are"} kept.`);
+  const trashed = count("in_trash");
+  if (trashed > 0) lines3.push(`${counted(trashed, "item is", "items are")} in the Notion trash.`);
   const unfinished = count("cap") + count("error") + count("incomplete_query");
-  if (unfinished > 0) lines3.push(`${unfinished} pages could not be walked.`);
+  if (unfinished > 0) lines3.push(`${counted(unfinished, "item", "items")} could not be walked.`);
   return lines3;
 }
 async function walkIds(io, key, root) {
-  io.stdout.write("Walking the governance tree for page ids, about one request per second. Ctrl+C stops it and leaves the saved list as it was.\n");
+  io.stdout.write("Walking the governance tree for ids, about one request per second. Ctrl+C stops it and leaves the saved list as it was.\n");
   const client = clientFor(io, key, WALK_BUDGET, WALK_DEADLINE_MS, WALK_INTERVAL_MS);
   const live = io.stderr.isTTY === true;
   const walk2 = await walkGovernance(client, root, {
@@ -8351,7 +8356,7 @@ async function walkIds(io, key, root) {
   }
   if (saved.corruptMovedTo !== null) io.stdout.write(`The old id list could not be read and was moved aside to ${saved.corruptMovedTo}.
 `);
-  io.stdout.write(`Saved ${Object.keys(saved.record.ids).length} ids to ${saved.path}.
+  io.stdout.write(`Saved ${counted(Object.keys(saved.record.ids).length, "id", "ids")} to ${saved.path}.
 `);
   if (!walk2.treeComplete) {
     io.stdout.write(`The walk was not complete: the ids it found were added, and the list keeps its last complete walk (${saved.record.last_complete_walk ?? "none"}). Run \`rsct-mcp notion-key --refresh\` again later.
@@ -8483,7 +8488,7 @@ var init_notion_key = __esm({
       "Usage: rsct-mcp notion-key [<link or id of the governance root page>]",
       "       rsct-mcp notion-key --refresh [<link or id of the governance root page>]",
       "",
-      "Saves the Notion key RSCT reads governance with, then walks the governance tree for page ids.",
+      "Saves the Notion key RSCT reads governance with, then walks the governance tree for ids.",
       "--refresh walks the tree again with the key already saved.",
       "Without a link, it uses the governance root of the universe linked to this folder.",
       ""
@@ -63084,8 +63089,8 @@ legacy_baseline (${legacy.length} file(s)): the first commit of branch '${specLa
       title: `RSCT \u2014 ${unverified.length} file(s) the comment sweep cannot verify`,
       message: "These exact file versions would become committable WITHOUT a mechanical comment or dead-code check. Yes = allow these versions. No = reject this REVIEW." + legacyLine + gateDialogFooter(projectRoot) + "\n\n" + dialogList(
         unverified.map((f) => {
-          const counted = f.reason === "legacy_baseline" ? `, comments: ${f.comment_count ?? "not counted"}` : "";
-          return `${f.path} \u2014 ${f.reason}${counted} (${(f.blob ?? "").slice(0, 10)})`;
+          const counted2 = f.reason === "legacy_baseline" ? `, comments: ${f.comment_count ?? "not counted"}` : "";
+          return `${f.path} \u2014 ${f.reason}${counted2} (${(f.blob ?? "").slice(0, 10)})`;
         }),
         40,
         DIALOG_UNCUT
