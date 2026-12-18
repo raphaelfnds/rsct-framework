@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runNotionKey, type NotionKeyIO } from '../../src/cli/notion-key.js'
 import { notionIdsPath, notionKeyPath, readStoredIds, writeNotionKey } from '../../src/lib/notion-store.js'
-import { DS, KEY, ROOT, fakeClock, fakeNotion, governanceTree, nid, notionError, type Route } from './notion-fixture.js'
+import { CHILD, DS, GRAND, KEY, RESTRICTED, ROOT, TRASHED, fakeClock, fakeNotion, governanceTree, markdown, nid, notionError, page, pageTag, type Route } from './notion-fixture.js'
 
 const OTHER = nid(90)
 const homes: string[] = []
@@ -114,8 +114,23 @@ describe('rsct-mcp notion-key: saving the key', () => {
     expect(r.out).toContain(`Saved the key to ${notionKeyPath(ROOT, r.home)}.`)
     expect(r.out).toContain('RSCT does not check whether the key can also write')
     expect(r.out).toContain('Last complete walk:')
+    expect(r.out, 'mutation: a count always singular').toMatch(/^Found 8 items in the governance tree, the root included \(pages, databases, data sources, rows and blocks\), with \d+ requests\.$/m)
+    expect(r.out, 'mutation: a count always plural').toContain("1 item is not shared with the key's connection (Notion answered 404); its id is kept.")
+    expect(r.out).toContain('1 item is in the Notion trash.')
+    expect(r.out).toMatch(/^Saved \d+ ids to /m)
     const ids = readStoredIds(ROOT, r.home)
     expect(ids.kind === 'ok' && ids.record.last_complete_walk).not.toBeNull()
+  })
+
+  it('the walk summary counts in the plural when more than one item is not shared or is in the trash', async () => {
+    const routes = withRoot(governanceTree())
+    routes[`GET /pages/${CHILD}/markdown`] = markdown(['Child body.', pageTag(GRAND, 'Grand'), pageTag(RESTRICTED, 'Restricted'), pageTag(nid(89), 'Restricted too'), pageTag(TRASHED, 'Old'), pageTag(nid(88), 'Old too')].join('\n'))
+    routes[`GET /pages/${nid(89)}`] = notionError(404, 'object_not_found')
+    routes[`GET /pages/${nid(88)}`] = page(nid(88), 'Old too', { trash: true })
+    const r = await run({ input: [`${KEY}\r`], routes })
+    expect(r.code).toBe(0)
+    expect(r.out, 'mutation: a count or its/their always singular').toContain("2 items are not shared with the key's connection (Notion answered 404); their ids are kept.")
+    expect(r.out, 'mutation: the trash count always singular').toContain('2 items are in the Notion trash.')
   })
 
   it('a pasted key with terminal paste marks, and a typo fixed with Backspace, is saved as typed', async () => {
@@ -198,6 +213,7 @@ describe('rsct-mcp notion-key --refresh: the id walk', () => {
     expect(r.code).toBe(1)
     expect(existsSync(notionKeyPath(ROOT, r.home))).toBe(true)
     expect(existsSync(notionIdsPath(ROOT, r.home)), 'mutation: a partial walk creates the list').toBe(false)
+    expect(r.out, 'mutation: a count always plural').toContain('1 item could not be walked.')
     expect(r.err).toContain('The first list needs a complete walk')
   })
 })

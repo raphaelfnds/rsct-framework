@@ -46,7 +46,7 @@ const USAGE = [
   'Usage: rsct-mcp notion-key [<link or id of the governance root page>]',
   '       rsct-mcp notion-key --refresh [<link or id of the governance root page>]',
   '',
-  'Saves the Notion key RSCT reads governance with, then walks the governance tree for page ids.',
+  'Saves the Notion key RSCT reads governance with, then walks the governance tree for ids.',
   '--refresh walks the tree again with the key already saved.',
   'Without a link, it uses the governance root of the universe linked to this folder.',
   '',
@@ -153,18 +153,24 @@ async function testKey(io: NotionKeyIO, key: string, root: string): Promise<stri
   return refused !== null ? notionFailureMessage(refused.failure, refused.detail) : notionFailureMessage(r.failure)
 }
 
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
 function walkSummary(walk: WalkResult): string[] {
   const count = (reason: string): number => walk.notRead.filter((r) => r.reason === reason).length
-  const lines = [`Found ${walk.nodes.length} pages, databases and rows under the root (${walk.requests} requests).`]
-  if (count('no_access') > 0) lines.push(`${count('no_access')} linked pages are not shared with the key's connection (Notion answered 404); their ids are kept.`)
-  if (count('in_trash') > 0) lines.push(`${count('in_trash')} linked pages are in the Notion trash.`)
+  const lines = [`Found ${counted(walk.nodes.length, 'item', 'items')} in the governance tree, the root included (pages, databases, data sources, rows and blocks), with ${counted(walk.requests, 'request', 'requests')}.`]
+  const noAccess = count('no_access')
+  if (noAccess > 0) lines.push(`${counted(noAccess, 'item is', 'items are')} not shared with the key's connection (Notion answered 404); ${noAccess === 1 ? 'its id is' : 'their ids are'} kept.`)
+  const trashed = count('in_trash')
+  if (trashed > 0) lines.push(`${counted(trashed, 'item is', 'items are')} in the Notion trash.`)
   const unfinished = count('cap') + count('error') + count('incomplete_query')
-  if (unfinished > 0) lines.push(`${unfinished} pages could not be walked.`)
+  if (unfinished > 0) lines.push(`${counted(unfinished, 'item', 'items')} could not be walked.`)
   return lines
 }
 
 async function walkIds(io: NotionKeyIO, key: string, root: string): Promise<number> {
-  io.stdout.write('Walking the governance tree for page ids, about one request per second. Ctrl+C stops it and leaves the saved list as it was.\n')
+  io.stdout.write('Walking the governance tree for ids, about one request per second. Ctrl+C stops it and leaves the saved list as it was.\n')
   const client = clientFor(io, key, WALK_BUDGET, WALK_DEADLINE_MS, WALK_INTERVAL_MS)
   const live = io.stderr.isTTY === true
   const walk = await walkGovernance(client, root, {
@@ -188,7 +194,7 @@ async function walkIds(io: NotionKeyIO, key: string, root: string): Promise<numb
     return 1
   }
   if (saved.corruptMovedTo !== null) io.stdout.write(`The old id list could not be read and was moved aside to ${saved.corruptMovedTo}.\n`)
-  io.stdout.write(`Saved ${Object.keys(saved.record.ids).length} ids to ${saved.path}.\n`)
+  io.stdout.write(`Saved ${counted(Object.keys(saved.record.ids).length, 'id', 'ids')} to ${saved.path}.\n`)
   if (!walk.treeComplete) {
     io.stdout.write(`The walk was not complete: the ids it found were added, and the list keeps its last complete walk (${saved.record.last_complete_walk ?? 'none'}). Run \`rsct-mcp notion-key --refresh\` again later.\n`)
     return 1

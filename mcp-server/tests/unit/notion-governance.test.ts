@@ -11,7 +11,7 @@ import {
   walkDigest,
   walkGovernance,
 } from '../../src/lib/notion-governance.js'
-import { BLOCK, CHILD, DB, DS, GRAND, RESTRICTED, ROOT, ROW1, ROW2, TRASHED, FAKE_IN_CODE, ESCAPED, INLINE_CODE, BREADCRUMB, clientOver, databaseTag, governanceTree, hyphenated, markdown, nid, notionError, page, pageTag, titled, unknownTag, type Route } from './notion-fixture.js'
+import { BLOCK, CHILD, DB, DS, GRAND, RESTRICTED, ROOT, ROW1, ROW2, TRASHED, FAKE_IN_CODE, ESCAPED, INLINE_CODE, BREADCRUMB, LINK_BLOCK, clientOver, databaseTag, governanceTree, hyphenated, markdown, nid, notionError, page, pageTag, titled, unknownTag, type Route } from './notion-fixture.js'
 
 describe('walkGovernance: the whole tree under the root', () => {
   it('reads breadth first in tree order, children only from the markdown, and says what was not read', async () => {
@@ -27,7 +27,7 @@ describe('walkGovernance: the whole tree under the root', () => {
     expect(walk.treeComplete, 'mutation: a 404 or the trash counted as an unfinished tree').toBe(true)
     expect(walk.textComplete, 'mutation: a 404 or a hosted file counted as text read').toBe(false)
     const asked = calls.map((c) => c.path).join('\n')
-    for (const never of [FAKE_IN_CODE, ESCAPED, INLINE_CODE, BREADCRUMB]) expect(asked, 'mutation: a tag inside code, an escaped tag or a breadcrumb read as a child').not.toContain(never)
+    for (const never of [FAKE_IN_CODE, ESCAPED, INLINE_CODE, BREADCRUMB, LINK_BLOCK]) expect(asked, 'mutation: a tag inside code, an escaped tag, a breadcrumb or a link to a page read as a child').not.toContain(never)
     expect(asked, 'mutation: /blocks/children used to build the tree').not.toContain('/children')
   })
 

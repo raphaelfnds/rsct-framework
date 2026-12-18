@@ -72,7 +72,7 @@ interface Found {
 }
 
 const THROUGH: ReadonlySet<NotionKind> = new Set(['data_source', 'block'])
-const SKIPPED_UNKNOWN = new Set(['breadcrumb', 'template', 'link_preview', 'link-preview'])
+const SKIPPED_UNKNOWN = new Set(['breadcrumb', 'template', 'link_preview', 'link-preview', 'alias'])
 const FENCE = /^[ \t]*(`{3,}(?!.*`)|~{3,})/
 const NOTION_FILE_URL = /\b(?:https?:\/\/[^\s)"'<>]*(?:X-Amz-Signature|X-Amz-Credential|file\.notion\.so|notion-static\.com|prod-files-secure)[^\s)"'<>]*|notion-file-block:\/\/[^\s)"'<>]+)/gi
 export const NOTION_FILE_PLACEHOLDER = 'notion-hosted-file'

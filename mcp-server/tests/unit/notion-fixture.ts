@@ -109,6 +109,7 @@ export const FAKE_IN_CODE = nid(99)
 export const ESCAPED = nid(98)
 export const INLINE_CODE = nid(97)
 export const BREADCRUMB = nid(96)
+export const LINK_BLOCK = nid(92)
 
 function signedImage(signature: string): string {
   return `![diagram](https://prod-files-secure.s3.us-west-2.amazonaws.com/x/y/diagram.png?X-Amz-Credential=a&X-Amz-Signature=${signature})`
@@ -130,11 +131,12 @@ export function governanceTree(signature = 'first'): Record<string, Route> {
     `Inline \`${pageTag(INLINE_CODE, 'inline').replace(/\n/g, ' ')}\` code.`,
     unknownTag(ROOT, BLOCK),
     unknownTag(ROOT, BREADCRUMB, 'breadcrumb'),
+    unknownTag(ROOT, LINK_BLOCK, 'alias'),
     signedImage(signature),
   ].join('\n')
   return {
     [`GET /pages/${ROOT}`]: page(ROOT, 'Governance'),
-    [`GET /pages/${ROOT}/markdown`]: markdown(rootText),
+    [`GET /pages/${ROOT}/markdown`]: markdown(rootText, { unknown_block_ids: [hyphenated(LINK_BLOCK), hyphenated(BREADCRUMB)] }),
     [`GET /pages/${CHILD}`]: page(CHILD, 'Child rules', { parent: { type: 'page_id', page_id: hyphenated(ROOT) } }),
     [`GET /pages/${CHILD}/markdown`]: markdown(['Child body.', pageTag(GRAND, 'Grand'), pageTag(RESTRICTED, 'Restricted'), pageTag(TRASHED, 'Old')].join('\n')),
     [`GET /pages/${GRAND}`]: page(GRAND, 'Grand', { parent: { type: 'page_id', page_id: hyphenated(CHILD) } }),
@@ -142,6 +144,7 @@ export function governanceTree(signature = 'first'): Record<string, Route> {
     [`GET /pages/${RESTRICTED}`]: notionError(404, 'object_not_found'),
     [`GET /pages/${TRASHED}`]: page(TRASHED, 'Old', { trash: true }),
     [`GET /pages/${BLOCK}/markdown`]: markdown('Synced text.'),
+    [`GET /pages/${LINK_BLOCK}/markdown`]: markdown(unknownTag(LINK_BLOCK, LINK_BLOCK, 'alias')),
     [`GET /databases/${DB}`]: { status: 200, json: { object: 'database', id: hyphenated(DB), title: [{ plain_text: 'Services' }], description: [], last_edited_time: '2026-12-02T10:00:00.000Z', data_sources: [{ id: hyphenated(DS), name: 'Services' }] } },
     [`GET /data_sources/${DS}`]: { status: 200, json: { object: 'data_source', id: hyphenated(DS), title: [{ plain_text: 'Services' }], properties: { Name: { id: 'title', type: 'title' }, Owner: { id: 'JJ%5Ed', type: 'rich_text' } } } },
     [`POST /data_sources/${DS}/query`]: {
