@@ -1532,7 +1532,7 @@ describe('architectural boundary — rsct-mcp does not know the host config (#73
       const file = queue.pop()!
       if (seen.has(file) || !existsSync(file)) continue
       seen.add(file)
-      for (const m of readFileSync(file, 'utf8').matchAll(/from '(\.{1,2}\/[^']+)\.js'/g)) queue.push(join(dirname(file), `${m[1]}.ts`))
+      for (const m of readFileSync(file, 'utf8').matchAll(/(?:from |import\()'(\.{1,2}\/[^']+)\.js'/g)) queue.push(join(dirname(file), `${m[1]}.ts`))
     }
     return seen
   }
@@ -1553,6 +1553,7 @@ describe('architectural boundary — rsct-mcp does not know the host config (#73
     const seen = reachedFromIndex()
     expect([...seen].some((f) => f.replace(/\\/g, '/').endsWith(REFUSAL_LIST)), 'settings-write-guard.ts reached from index.ts').toBe(false)
     expect(seen.size, 'the walk must reach the tools').toBeGreaterThan(20)
+    expect([...seen].some((f) => f.replace(/\\/g, '/').endsWith('cli/notion-key.ts')), 'the walk must reach the notion-key command too').toBe(true)
   })
 
   it('the server never loads the edit hook either, the one file allowed to read CLAUDE_CONFIG_DIR', () => {

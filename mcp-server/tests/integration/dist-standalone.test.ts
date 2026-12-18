@@ -143,3 +143,32 @@ describe('dist is self-contained (runs with no node_modules)', () => {
     expect(tools.length).toBeGreaterThanOrEqual(29)
   }, 30_000)
 })
+
+describe('dist dispatches notion-key before the server', () => {
+  function runDist(args: string[]): { status: number | null; stdout: string; stderr: string } {
+    if (!existsSync(DIST)) {
+      throw new Error(`dist/index.js not found at ${DIST} — run \`npm run build\` before this test`)
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'rsct-dispatch-'))
+    try {
+      const r = spawnSync('node', [DIST, ...args], { input: HANDSHAKE, cwd: dir, env: { ...process.env, RSCT_PROJECT_ROOT: dir }, encoding: 'utf8', timeout: 20_000 })
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('notion-key without a terminal refuses, and the server never starts', () => {
+    const r = runDist(['notion-key'])
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('needs a terminal')
+    expect(r.stderr, 'mutation: the server loaded before the dispatch').not.toMatch(/rsct-mcp ready/)
+    expect(r.stdout).toBe('')
+  }, 30_000)
+
+  it('the server still starts with --project-root, which is not the subcommand', () => {
+    const r = runDist(['--project-root', tmpdir()])
+    expect(r.stderr).toMatch(/rsct-mcp ready/)
+    expect(r.stdout).toContain('"id":2')
+  }, 30_000)
+})
