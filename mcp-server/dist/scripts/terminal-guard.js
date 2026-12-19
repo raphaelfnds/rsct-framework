@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { readFileSync, statSync, realpathSync, readdirSync, accessSync, constants, existsSync } from 'fs';
+import { writeSync, readFileSync, statSync, realpathSync, readdirSync, accessSync, constants, existsSync } from 'fs';
 import { homedir } from 'os';
 import { resolve, join, dirname, basename, posix, isAbsolute } from 'path';
-import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
+import { spawnSync } from 'child_process';
 
 createRequire(import.meta.url);
 var MAX_PACKAGE_BYTES = 1024 * 1024;
@@ -1269,6 +1269,271 @@ function upTo(p, t, pieceAt) {
     return ok;
   };
   return go(0, 0);
+}
+
+// src/lib/dialog-text.ts
+var SPEC_LABEL_LIMIT = 200;
+var DIALOG_UNCUT = Number.POSITIVE_INFINITY;
+var LINE_BREAK_CODES = [10, 11, 12, 13, 133, 8232, 8233];
+var BREAK_RUNS = new RegExp(`[${String.fromCharCode(9, ...LINE_BREAK_CODES)}]+`, "g");
+var FORMAT = new RegExp("\\p{Cf}", "gu");
+var CONTROL = new RegExp("\\p{Cc}", "gu");
+var MARK_PILE = new RegExp("(\\p{M}{4})\\p{M}+", "gu");
+function specLabel(text, limit = SPEC_LABEL_LIMIT) {
+  const flat2 = text.replace(FORMAT, "").replace(BREAK_RUNS, " ").replace(CONTROL, "").replace(MARK_PILE, "$1");
+  const points = Array.from(flat2);
+  return points.length > limit ? `${points.slice(0, limit - 1).join("")}\u2026` : flat2;
+}
+
+// src/lib/secrets.ts
+var MASK_PLACEHOLDER = "***MASKED***";
+var LINE_KEYS = /* @__PURE__ */ new WeakMap();
+var SECRET_KEY_PATTERN = /\b(jwt[._-]?secret|api[._-]?key|secret|token|password|bearer|credential)\b/i;
+var LINE_VALUE_PATTERNS = [
+  /\bsk-[a-zA-Z0-9]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bntn_[A-Za-z0-9]{40,}\b/,
+  /\bsecret_[A-Za-z0-9]{40,}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+];
+function compileExtraPatterns(patternStrings) {
+  const compiled = [];
+  const invalid = [];
+  patternStrings.forEach((str, index) => {
+    try {
+      compiled.push({ id: `extra-${index}`, pattern: new RegExp(str) });
+    } catch (err) {
+      invalid.push({
+        index,
+        pattern: str,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  });
+  return { compiled, invalid };
+}
+var FILE_HEADER_REGEX = /^\+\+\+\s+(.+?)\s*$/;
+var HUNK_HEADER_REGEX = /^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
+var COMBINED_HUNK_HEADER_REGEX = /^(@{3,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? \1/;
+var COMMIT_ID_LINE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
+var KEY_VALUE_REGEX = /["']?(?=[a-zA-Z])(?<![a-zA-Z][a-zA-Z0-9_.-]*?)([a-zA-Z](?=([a-zA-Z0-9_.-]+))\2)["']?\s*[:=]\s*["']?([^\s"',;}]+)["']?/g;
+var EXCERPT_MAX_LENGTH = 160;
+var C_ESCAPES = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", '"': '"', "\\": "\\" };
+function unquoteGitPath(path) {
+  if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) return path;
+  const chars = Array.from(path.slice(1, -1));
+  const bytes = [];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch !== "\\" || i === chars.length - 1) {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const octal = chars.slice(i + 1, i + 4).join("");
+    if (/^[0-7]{3}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8));
+      i += 3;
+      continue;
+    }
+    const next = chars[i + 1];
+    bytes.push(...Buffer.from(C_ESCAPES[next] ?? `\\${next}`, "utf8"));
+    i += 1;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+function headerPath(raw) {
+  const m = FILE_HEADER_REGEX.exec(raw);
+  if (!m?.[1] || m[1] === "/dev/null") return null;
+  const path = unquoteGitPath(m[1]);
+  return path.startsWith("b/") ? path.slice(2) : path;
+}
+function normalizeDiffLine(raw) {
+  const withoutNul = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
+  return withoutNul.endsWith("\r") ? withoutNul.slice(0, -1) : withoutNul;
+}
+function maskExcerpt(line, matched) {
+  const masked = matched.length > 0 ? line.split(matched).join(MASK_PLACEHOLDER) : line;
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
+}
+function scanDiffForSecrets(diff, extraPatterns = []) {
+  const scanner = createDiffScanner(extraPatterns);
+  for (const raw of diff.split("\n")) scanner.line(raw);
+  return scanner.findings;
+}
+function holdsSecret(text, extraPatterns = []) {
+  const lines = text.split(/\r\n|\r|\n/);
+  return scanDiffForSecrets(["diff --git a/text b/text", "+++ b/text", `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join("\n"), extraPatterns).length > 0;
+}
+var ADDRESS_WITH_LOGIN = /:\/\/[^/?#\s@:]*:[^/?#\s@]+@|https?:\/\/[^/?#\s@]+@/i;
+function looksSecret(value, extra, shown = specLabel(value, DIALOG_UNCUT)) {
+  const both = `${value}
+${shown}`;
+  return ADDRESS_WITH_LOGIN.test(both) || holdsSecret(both, extra);
+}
+function someLineLooksSecret(text, extra) {
+  return looksSecret(text, extra, text.split(/\r\n|\r|\n/).map((line) => specLabel(line, DIALOG_UNCUT)).join("\n"));
+}
+function createDiffScanner(extraPatterns = []) {
+  const findings = [];
+  let currentFile = null;
+  let currentCommit = null;
+  let inHunk = false;
+  let parents = 1;
+  let oldLeft = [0];
+  let newLeft = 0;
+  let newLineNumber = 0;
+  const found = (finding, content) => {
+    const recorded = currentCommit === null ? finding : { ...finding, commit: currentCommit };
+    LINE_KEYS.set(recorded, createHash("sha256").update(content).digest("hex"));
+    findings.push(recorded);
+  };
+  const scanAddedLine = (file, lineNumber, content) => {
+    let valueShapeHit = false;
+    for (const pattern of LINE_VALUE_PATTERNS) {
+      const m = pattern.exec(content);
+      if (m) {
+        found({ file, line_number: lineNumber, reason: "value-shape", excerpt: maskExcerpt(content, m[0]) }, content);
+        valueShapeHit = true;
+        break;
+      }
+    }
+    if (!valueShapeHit) {
+      KEY_VALUE_REGEX.lastIndex = 0;
+      let kv;
+      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+        const key = kv[1];
+        const value = kv[3];
+        if (key && value && SECRET_KEY_PATTERN.test(key)) {
+          found({ file, line_number: lineNumber, reason: "key-name", excerpt: maskExcerpt(content, value) }, content);
+          break;
+        }
+      }
+    }
+    for (const { id, pattern } of extraPatterns) {
+      pattern.lastIndex = 0;
+      const m = pattern.exec(content);
+      if (m && m[0].length > 0) {
+        found({
+          file,
+          line_number: lineNumber,
+          reason: "extra-pattern",
+          pattern_id: id,
+          excerpt: maskExcerpt(content, m[0])
+        }, content);
+        break;
+      }
+    }
+  };
+  const hunkLine = (input) => {
+    const raw = input === "" ? " ".repeat(parents) : input;
+    const prefix = raw.slice(0, parents);
+    if (prefix.length !== parents || !/^[ +-]+$/.test(prefix)) return false;
+    const removed = prefix.includes("-");
+    if (!removed) {
+      if (currentFile && !prefix.includes(" ")) scanAddedLine(currentFile, newLineNumber, raw.slice(parents));
+      newLineNumber++;
+      newLeft--;
+    }
+    for (let i = 0; i < parents; i++) {
+      if (prefix[i] === (removed ? "-" : " ")) oldLeft[i] = (oldLeft[i] ?? 0) - 1;
+    }
+    return true;
+  };
+  const openHunk = (counts, start, newCount) => {
+    parents = counts.length;
+    oldLeft = counts;
+    newLineNumber = start;
+    newLeft = newCount;
+    inHunk = newLeft > 0 || oldLeft.some((n) => n > 0);
+  };
+  const line = (input) => {
+    const raw = normalizeDiffLine(input);
+    if (inHunk) {
+      if (!hunkLine(raw) && !raw.startsWith("\\")) inHunk = false;
+      if (inHunk) {
+        if (newLeft <= 0 && oldLeft.every((n) => n <= 0)) inHunk = false;
+        return;
+      }
+    }
+    if (COMMIT_ID_LINE.test(raw)) {
+      currentCommit = raw;
+      currentFile = null;
+      return;
+    }
+    if (raw.startsWith("diff ")) {
+      currentFile = null;
+      return;
+    }
+    const hunk = HUNK_HEADER_REGEX.exec(raw);
+    if (hunk?.[2]) {
+      openHunk([hunk[1] === void 0 ? 1 : parseInt(hunk[1], 10)], parseInt(hunk[2], 10), hunk[3] === void 0 ? 1 : parseInt(hunk[3], 10));
+      return;
+    }
+    const combined = COMBINED_HUNK_HEADER_REGEX.exec(raw);
+    if (combined?.[3]) {
+      const ranges = combined[2].trim().split(" ").map((r) => r.includes(",") ? parseInt(r.slice(r.indexOf(",") + 1), 10) : 1);
+      if (ranges.length === combined[1].length - 1) {
+        openHunk(ranges, parseInt(combined[3], 10), combined[4] === void 0 ? 1 : parseInt(combined[4], 10));
+        return;
+      }
+    }
+    if (raw.startsWith("+++")) currentFile = headerPath(raw);
+  };
+  return { line, findings };
+}
+
+// src/lib/memory-command.ts
+var ANSWERS_WITHOUT_THE_DEVELOPER = /* @__PURE__ */ new Set(["dontAsk", "auto"]);
+var CLAUDE_FOLDER = /(?:\.claude|claude_config_dir)[}/]*projects|(?:claude_config_dir|(?:~|(?<![\w-])(?:home(?:dir)?|userprofile|xdg_config_home))(?:[\s/+%(){}\]]|-childpath|\.joinpath)+\.claude)\}*\/?(?![\w./}-])/;
+var PROJECTS_FOLDER = /(?<![\w.-])projects(?![\w.-])/;
+var MEMORY_FOLDER = /(?<![\w.-])memory(?:\.md)?(?![\w.-])/;
+function askOutput(reason) {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
+}
+function remembers(text) {
+  const parsed = parsePackage(".rsct.json", { kind: "text", text });
+  return parsed.ok && parsed.json.memory?.enabled === true ? parsed.json : null;
+}
+function projectWithMemory(start) {
+  const found = findUp(start, ".rsct.json", defaultPackageReader);
+  const config = found?.read.kind === "text" ? remembers(found.read.text) : null;
+  if (found === null || config === null) return null;
+  const listed = config.secrets_extra_patterns;
+  const extra = compileExtraPatterns(Array.isArray(listed) ? listed.filter((item) => typeof item === "string") : []).compiled;
+  return { root: dirname(found.path), holdsSecret: (text) => someLineLooksSecret(text, extra) };
+}
+function flat(text) {
+  return text.replace(/["']/g, "").replace(/[\\/]+/g, "/").replace(/, ?| \/ /g, "/").toLowerCase().replace(/\b([a-z]):\//g, "/$1/");
+}
+function withOwnFolder(text, transcript) {
+  const own = typeof transcript === "string" ? flat(transcript) : "";
+  const at = own.lastIndexOf("/projects/");
+  if (at < 1) return text;
+  const config = own.slice(0, at);
+  const [above, name] = config.split("/").slice(-2);
+  const known = text.replaceAll(config, "~/.claude");
+  return name === ".claude" ? known : known.replaceAll(`/${above}/${name}`, "/~/.claude").replaceAll(`/${name}`, "/.claude");
+}
+function fromClaudeFolder(text) {
+  const at = text.search(CLAUDE_FOLDER);
+  return at === -1 ? "" : text.slice(at);
+}
+function namesClaudeMemory(command, cwd, transcript) {
+  const text = `${fromClaudeFolder(withOwnFolder(flat(cwd), transcript))}
+${withOwnFolder(flat(command), transcript)}`;
+  return MEMORY_FOLDER.test(text) && PROJECTS_FOLDER.test(fromClaudeFolder(text));
+}
+function askBeforeMemoryCommand(command, session, call) {
+  const project = projectWithMemory(session);
+  if (project === null) return null;
+  if (project.holdsSecret(command)) {
+    return { exitCode: 2, message: "[rsct] Terminal command blocked: it names Claude Code's memory and looks like it holds a credential, and the project memory never keeps one. Write it without the value; if it is not a credential, the developer runs it in their own terminal." };
+  }
+  if (typeof call.mode === "string" && ANSWERS_WITHOUT_THE_DEVELOPER.has(call.mode)) {
+    const way = call.mode === "auto" ? "To write, use the Write or Edit tool, which asks the developer; to read, use the Read tool. Or the developer changes the mode for this step." : "The developer changes the mode for this step, or runs it in their own terminal.";
+    return { exitCode: 2, message: `[rsct] Terminal command blocked: it names Claude Code's project folders and a memory, and a change to that memory needs the developer's answer while the project memory is on, and this session's permission mode (${call.mode}) can answer without them. ${way} If the memory it names is something else, run that part as a command of its own.` };
+  }
+  return { exitCode: 0, message: null, ask: "[rsct] Project memory: this command names Claude Code's project folders and a memory, and later sessions read that memory as true. Approve it only if you want what it does there to stay." };
 }
 
 // src/lib/cmd-strict.ts
@@ -6309,10 +6574,10 @@ function judgePackagesUnder(manager, plan, root, ctx) {
   if (!listing.complete) {
     return deny2(`this command runs a package script in a folder the guard cannot tell, and ${root} holds more package files than the guard reads, so it was refused \u2014 change into the package folder by name, or the developer runs it`);
   }
-  const flat = { ...plan, workspaces: false };
+  const flat2 = { ...plan, workspaces: false };
   for (const path of listing.files) {
     if (ctx.now() > ctx.workDeadline) return denySlow();
-    const v = judgePackageScripts(manager, flat, dirname(path), ctx);
+    const v = judgePackageScripts(manager, flat2, dirname(path), ctx);
     if (isDeny(v)) return v;
   }
   return ALLOW;
@@ -7404,6 +7669,20 @@ function judgeCommand(text, options = {}) {
   }
   return isDeny(v) ? v : ctx.late.verdict ?? ALLOW;
 }
+var NO_PROGRAM = /* @__PURE__ */ new Set(["for", "done", "fi", "true", ":", "pwd", "exit"]);
+function commandOnlyReads(text, dialect, depth = 0) {
+  if (depth > MAX_DEPTH) return false;
+  const lexed = lex(text, dialect);
+  if (!lexed.nested.every((n) => commandOnlyReads(n.text, n.dialect, depth + 1))) return false;
+  const moves = dialect === "powershell" ? POWERSHELL_FOLDER_CHANGES : BASH_FOLDER_CHANGES;
+  return splitCommands(lexed.tokens).every((command) => {
+    if (command.tokens.some((t) => t.kind === "word" && t.redirect === true && t.stdin !== true && !isNullTarget(t.value))) return false;
+    const program2 = wordsOf(command.tokens).find((w) => !SHELL_KEYWORDS.has(w.value) && !(dialect === "bash" && ASSIGNED.test(w.value)));
+    if (program2 === void 0) return true;
+    const name = programName(program2.value);
+    return READ_ONLY_PROGRAMS.has(name) || moves.has(name) || NO_PROGRAM.has(name);
+  });
+}
 function denySlow() {
   return deny2(DENY_SLOW);
 }
@@ -7449,8 +7728,9 @@ function decideTerminal(rawStdin, env, cwd, judge = {}) {
       databaseTestGuard: switches.test,
       homes: defaultKeyHomes(env)
     });
-    if (verdict.verdict === "allow") return { exitCode: 0, message: null };
-    return refuse2(verdict.reason);
+    if (verdict.verdict === "deny") return refuse2(verdict.reason);
+    if (!namesClaudeMemory(command, callCwd, p.transcript_path) || commandOnlyReads(command, dialect)) return { exitCode: 0, message: null };
+    return askBeforeMemoryCommand(command, env.CLAUDE_PROJECT_DIR ?? callCwd, { mode: p.permission_mode, transcript: p.transcript_path }) ?? { exitCode: 0, message: null };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     return {
@@ -7469,6 +7749,8 @@ function readStdin() {
   }
 }
 var decision = decideTerminal(readStdin(), process.env, process.cwd());
+if (decision.ask !== void 0) writeSync(1, `${askOutput(decision.ask)}
+`);
 if (decision.message) process.stderr.write(`${decision.message}
 `);
 process.exit(decision.exitCode);
