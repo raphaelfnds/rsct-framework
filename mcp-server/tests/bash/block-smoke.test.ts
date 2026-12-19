@@ -1696,6 +1696,23 @@ describe.skipIf(!BASH)('block: uninstall removes REVIEW sweep reports only (03-u
     expect(hasIn(r, '.rsct/reports/dev-notes.md')).toBe(true)
   }, 60_000)
 
+  it('deletes the session facts reports, counts them apart, keeps other files (#165)', () => {
+    const r = run({
+      promptBasename: '03-uninstall.md', anchor: 'REPORTS_REMOVED=0',
+      seedFiles: {
+        '.rsct/reports/session-facts-aaaa.md': 'a\n',
+        '.rsct/reports/session-facts-bbbb.md': 'b\n',
+        '.rsct/reports/review-comments-cccc.md': 'c\n',
+        '.rsct/reports/session-notes.md': 'mine\n',
+      },
+    })
+    expect(r.out).toContain('REVIEW sweep reports removed: 1')
+    expect(r.out).toContain('session facts reports removed: 2')
+    expect(hasIn(r, '.rsct/reports/session-facts-aaaa.md')).toBe(false)
+    expect(hasIn(r, '.rsct/reports/session-facts-bbbb.md')).toBe(false)
+    expect(hasIn(r, '.rsct/reports/session-notes.md')).toBe(true)
+  }, 60_000)
+
   it('drops the empty reports directory', () => {
     const r = run({ promptBasename: '03-uninstall.md', anchor: 'REPORTS_REMOVED=0', seedFiles: { '.rsct/reports/review-comments-cccc.md': 'c\n' } })
     expect(r.out).toContain('REVIEW sweep reports removed: 1')

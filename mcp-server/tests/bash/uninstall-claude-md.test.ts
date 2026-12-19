@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { bashAvailable, repoRoot } from './lib/bash-lint.js'
 import { nodeAvailable } from './lib/block-harness.js'
@@ -581,6 +581,62 @@ describe.skipIf(!READY)('Phase 4.7 prunes only what is empty', () => {
     runBlockIn(ROOT, edited, block(A.prune))
     expect(read(edited, '.rsct/.gitignore')).toBe(`${SHARED_STATE_IGNORE}mine\n`)
   })
+
+  it('keeps the session records and the ignore file that hides them from git (#165)', () => {
+    const dir = chainDir()
+    repo(dir)
+    commit(dir)
+    put(dir, '.rsct/memory/.gitignore', '*\n')
+    put(dir, '.rsct/memory/sessions/20261219-172005-main.md', 'a record\n')
+    const r = runBlockIn(ROOT, dir, block(A.prune))
+    expect(r.out).toContain('kept .rsct/memory/ and what is in it, still out of git')
+    expect(read(dir, '.rsct/memory/sessions/20261219-172005-main.md')).toBe('a record\n')
+    expect(git(dir, 'status', '--porcelain', '--untracked-files=all')).toBe('')
+    put(dir, '.rsct/memory/.gitignore', '!*.md\n')
+    const open = runBlockIn(ROOT, dir, { ...block(A.prune), preamble: 'exec 2>&1' })
+    expect(open.out).toContain('git does not confirm that it ignores the folder')
+    expect(open.out).not.toContain('still out of git')
+  })
+
+  it('removes a memory folder that holds no record, and leaves one with a file of the developer (#165)', () => {
+    const dir = chainDir()
+    put(dir, '.rsct/memory/.gitignore', '*\r\n')
+    mkdirSync(join(dir, '.rsct/memory/sessions'))
+    runBlockIn(ROOT, dir, block(A.prune))
+    expect(existsSync(join(dir, '.rsct'))).toBe(false)
+    const bare = chainDir()
+    mkdirSync(join(bare, '.rsct/memory/sessions'), { recursive: true })
+    put(bare, '.rsct/.gitignore', SHARED_STATE_IGNORE)
+    const r = runBlockIn(ROOT, bare, { ...block(A.prune), preamble: 'exec 2>&1' })
+    expect(existsSync(join(bare, '.rsct'))).toBe(false)
+    expect(r.out).not.toContain('memory/.gitignore:')
+    const own = chainDir()
+    repo(own)
+    commit(own)
+    put(own, '.rsct/memory/.gitignore', '*\n')
+    put(own, '.rsct/memory/notes.md', 'mine\n')
+    mkdirSync(join(own, '.rsct/memory/sessions'))
+    runBlockIn(ROOT, own, block(A.prune))
+    expect(read(own, '.rsct/memory/notes.md')).toBe('mine\n')
+    expect(git(own, 'status', '--porcelain', '--untracked-files=all')).toBe('')
+    const edited = chainDir()
+    put(edited, '.rsct/memory/.gitignore', 'mine\n')
+    runBlockIn(ROOT, edited, block(A.prune))
+    expect(read(edited, '.rsct/memory/.gitignore')).toBe('mine\n')
+  })
+
+  it.skipIf(process.platform === 'win32')('leaves a memory folder that is a link, and what it points to (#165)', () => {
+    const dir = chainDir()
+    const target = chainDir()
+    put(target, '.gitignore', '*\n')
+    mkdirSync(join(target, 'sessions'))
+    mkdirSync(join(dir, '.rsct'))
+    symlinkSync(target, join(dir, '.rsct/memory'))
+    runBlockIn(ROOT, dir, block(A.prune))
+    expect(read(target, '.gitignore')).toBe('*\n')
+    expect(existsSync(join(target, 'sessions'))).toBe(true)
+    expect(existsSync(join(dir, '.rsct/memory'))).toBe(true)
+  })
 })
 
 describe.skipIf(!READY)('Phase 4.4b of the uninstall removes only the RSCT block', () => {
@@ -734,11 +790,13 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     put(mono, '.rsct/audit.log', 'shared\n')
     put(mono, '.rsct/approvals-seen.json', '{}\n')
     commit(mono)
+    put(mono, '.rsct/memory/sessions/20261219-172005-main.md', 'a record\n')
     const r = runBlockIn(ROOT, mono, block(A.shared, {}, 'packages/api'))
     const out = r.out.replace(/\r/g, '')
     expect(r.exit, out).toBe(0)
     expect(out).toMatch(/^\s*SHARED_FILE \S*\/\.rsct\/audit\.log$/m)
     expect(out).toMatch(/^\s*SHARED_FILE \S*\/\.rsct\/approvals-seen\.json$/m)
+    expect(out).toMatch(/^\s*SHARED_FILE \S*\/\.rsct\/memory\/sessions$/m)
     expect(out).toMatch(/^\s*OLD_COPY .*packages\/api\/\.rsct\/audit\.log$/m)
     expect(read(mono, '.rsct/audit.log')).toBe('shared\n')
     expect(read(mono, '.rsct/approvals-seen.json')).toBe('{}\n')

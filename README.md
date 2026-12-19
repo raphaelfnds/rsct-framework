@@ -588,7 +588,7 @@ Every artifact created or modified by RSCT is marked, so it can be removed clean
 | Memory entries | Same marker format | Same SHA256-based protection |
 | `.rsct.json` | The `install` block itself is the marker | Always safe to delete |
 | `.gitignore` block | `# RSCT-BEGIN … source=01-setup.md/4.4b` … `# RSCT-END` | Excised; a kept `.rsct/audit.log` gets a `.rsct/.gitignore` so it stays out of git |
-| State in `.rsct/` | file names (`audit.log`, `approvals-seen.json`, `phase-state.json`, `scripts/`, `reports/`) | Removed, except the audit log (kept by default); in a linked worktree or a monorepo package the repository-wide part is named, never removed |
+| State in `.rsct/` | file names (`audit.log`, `approvals-seen.json`, `phase-state.json`, `scripts/`, `reports/`, `memory/`) | Removed, except the audit log (kept by default) and the session records (always kept); in a linked worktree or a monorepo package the repository-wide part is named, never removed |
 | Pre-setup PT-BR content in `CLAUDE.md` | `install.setup_commit_sha_before` in `.rsct.json` | Offers `git checkout <SHA> -- CLAUDE.md` to restore |
 
 The setup commit captured in `setup_commit_sha_before` IS the backup —
@@ -859,7 +859,7 @@ quiet for good.
   accepted alias of `plan_<slug>.md` (same gitignore rule, same template)
   when the dev prefers the M3 "spec" wording
 - **`rsct-mcp` companion MCP server** (in [`mcp-server/`](mcp-server/README.md)) —
-  the mechanical recall + enforcement layer: **41 tools + 5 resources** spanning
+  the mechanical recall + enforcement layer: **42 tools + 5 resources** spanning
   Recall (M1), Enforcement (M2: §C-gated commit/push/merge + the SessionStart
   sanitizer hook + the `.rsct/audit.log` trail, whose routine entries are kept 10 days), the
   **R→S→V→C→T→REVIEW** phase machine + 6 personas + Tutor (M3 + DX-4), multi-repo
@@ -913,16 +913,17 @@ walk the surface end-to-end:
   the PreToolUse edit-scope, terminal and Notion governance guards + cross-platform OS dialog + audit log.
 - **M3 — Phase machine + V phase + personas + Tutor + issue capture:**
   17 tools across the RSCT cycle.
-- **Post-M3 — multi-repo, onboarding, REVIEW & plan-lifecycle-v2 (T1c/T2/T3 + DX):**
-  10 more — `rsct_get_universe`, `rsct_universe_sync`, `rsct_get_topology`, `rsct_detect_onboarding`,
+- **Post-M3 — multi-repo, onboarding, REVIEW, plan-lifecycle-v2 (T1c/T2/T3 + DX) & project memory:**
+  11 more — `rsct_get_universe`, `rsct_universe_sync`, `rsct_get_topology`, `rsct_detect_onboarding`,
   `rsct_plan_authorize`/`_revoke`, `rsct_phase_review_start`/`_complete`,
-  `rsct_plan_dispose` (keep|delete disposition for a plan's artifacts), and
-  `rsct_audit` (a report that never gates: install drift, mechanical-layer health,
+  `rsct_plan_dispose` (keep|delete disposition for a plan's artifacts),
+  `rsct_session_record` (a short record of the work, saved on this machine only after your
+  Yes; off until the project turns its memory on), and `rsct_audit` (a report that never gates: install drift, mechanical-layer health,
   open-phase age, and every plan at the project root; it writes only what the shared
   loaders do — the log line of a rejected `.rsct.json`, and the one-time copy
   of an old audit log to the repository).
 
-That's **7 + 7 + 17 + 10 = 41 tools**. Smoke: ask Claude to call
+That's **7 + 7 + 17 + 11 = 42 tools**. Smoke: ask Claude to call
 `rsct_classify_task` with any task description and confirm the returned tier +
 `recommended_phases[]` is sensible.
 

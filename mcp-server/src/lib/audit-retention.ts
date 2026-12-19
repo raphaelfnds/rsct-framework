@@ -63,6 +63,7 @@ export const PINNED_EVENTS: ReadonlySet<string> = new Set([
   'free_commit.locked',
   'sanitize.stripped',
   'audit_log.migrated',
+  'session_record.saved',
 ])
 
 export const NEWEST_ONLY_EVENTS: ReadonlySet<string> = new Set([

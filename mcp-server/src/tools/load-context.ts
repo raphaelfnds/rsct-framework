@@ -1,6 +1,7 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
-import { resolveProjectRoot } from '../lib/project-root.js'
+import { memoryEnabled, resolveProjectRoot } from '../lib/project-root.js'
+import { summarizeSessionMemory, type SessionMemorySummary } from '../lib/session-memory.js'
 import { readGitState, gitBranchMerged } from '../lib/git.js'
 import { effectiveProtectedList } from '../lib/branch-protection.js'
 import { findActivePlan, type ActivePlan } from '../lib/plan.js'
@@ -109,6 +110,7 @@ export interface LoadContextOutput {
   knowledge: KnowledgeIndex
   universe: UniverseBlock
   topology: TopologyBlock
+  session_memory?: SessionMemorySummary
   next_action_hints: string[]
 }
 
@@ -306,6 +308,12 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
     }
   }
 
+  const sessionMemory = memoryEnabled(resolution.config) ? summarizeSessionMemory(resolution.root, resolution.config, new Date()) : null
+  if (sessionMemory !== null) next_action_hints.push(...sessionMemoryHints(sessionMemory))
+  if (resolution.config?.memory?.unreadable === true) {
+    next_action_hints.push('⚠ "memory" in .rsct.json is not {"enabled": true} or {"enabled": false}, so the project memory is off. The developer has to fix it by hand.')
+  }
+
   return {
     mcp_server: { name: 'rsct-mcp', version: MCP_VERSION },
     rsct_installed: resolution.rsct_installed,
@@ -333,8 +341,17 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
     knowledge,
     universe: universe.block,
     topology: topology.block,
+    ...(sessionMemory !== null && { session_memory: sessionMemory }),
     next_action_hints,
   }
+}
+
+function sessionMemoryHints(memory: SessionMemorySummary): string[] {
+  const { last_record: last, unrecorded } = memory
+  return [
+    ...(last === null || last.path === null ? [] : [`The last session record is ${last.path}${last.same_folder ? '' : ' (from another folder of this repository)'}. Read it before you resume work. ${memory.notice}`]),
+    ...(unrecorded === null ? [] : [`${unrecorded.events} event(s) of the last days are in no session record. Offer the developer rsct_session_record when a milestone or the session ends.`]),
+  ]
 }
 
 const BOOTSTRAP_STALE_MIN = Math.round(BOOTSTRAP_STALE_MS / 60000)

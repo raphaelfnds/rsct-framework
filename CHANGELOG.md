@@ -12,6 +12,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **A project memory, off until the developer turns it on** (#165, ADR-059). With `"memory":
+  { "enabled": true }` in `.rsct.json`, `rsct_session_record` saves a short record of the work for the
+  next session. RSCT builds the facts from git and the audit log (commits, work done outside RSCT or
+  undone, phases, refusals, exceptions, files not committed), and the agent adds only what the developer
+  said, what failed and what is left, marked as told by the agent. No record is saved without a Yes in
+  the OS dialog, which shows the agent's lists in full and one line per fact, and names the file that
+  lists everything behind them. Each record covers everything since the last one, and stays on this
+  machine, out of git.
+- With the memory on, `rsct_load_context` names the last record and the work that is in none, and the
+  audit-log lines the tools write say which worktree and project folder they came from (#165).
+- With the memory on, the agent's Edit/Write cannot switch it off in `.rsct.json` (#165).
+
+### Changed
+
+- `/rsct-uninstall` keeps the session records and says where they are (#165).
+
 ## [2.31.0] - 2026-12-19
 
 ### Added

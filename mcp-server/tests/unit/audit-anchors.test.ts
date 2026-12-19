@@ -5,6 +5,7 @@ import { retentionClassOf } from '../../src/lib/audit-retention.js'
 
 const SRC = resolve(__dirname, '..', '..', 'src')
 const RETENTION_MODULE = join('lib', 'audit-retention.ts')
+const TELLS_THE_CUT = join('lib', 'session-facts.ts')
 const COMPARED = String.raw`\bevent(?:['"]\])?\s*[!=]==?\s*`
 const LITERAL = new RegExp(String.raw`${COMPARED}(['"\x60])([^'"\x60]+)\1`, 'g')
 const CONSTANT = new RegExp(String.raw`${COMPARED}([A-Z][A-Z0-9_]*)\b`, 'g')
@@ -36,9 +37,9 @@ function constantsIn(texts: string[]): Map<string, string> {
 }
 
 describe('audit-log readers and the retention rule name the same events (#93)', () => {
-  const files = sourceFiles(SRC).filter((file) => relative(SRC, file) !== RETENTION_MODULE)
+  const files = sourceFiles(SRC).filter((file) => ![RETENTION_MODULE, TELLS_THE_CUT].includes(relative(SRC, file)))
   const texts = files.map((file) => readFileSync(file, 'utf8'))
-  const constants = constantsIn(texts)
+  const constants = constantsIn(sourceFiles(SRC).map((file) => readFileSync(file, 'utf8')))
   const compared = new Map<string, string>()
   files.forEach((file, index) => {
     for (const name of comparedEvents(texts[index] ?? '', constants)) {
@@ -66,6 +67,21 @@ describe('audit-log readers and the retention rule name the same events (#93)', 
   it('every event a reader compares is one a cut never drops outright', () => {
     const dropped = [...compared.entries()].filter(([name]) => retentionClassOf(name) === 'dated')
     expect(dropped).toEqual([])
+  })
+
+  it('the session facts may read events a cut drops, since they tell the cut, and no gate reads them (#165)', () => {
+    const names = [...new Set(comparedEvents(readFileSync(join(SRC, TELLS_THE_CUT), 'utf8'), constants))].sort()
+    expect(names).toEqual([
+      'audit.pruned',
+      'phase_abandon.complete',
+      'request_commit.committed',
+      'roadmap.outside',
+      'session_record.rejected',
+      'session_record.saved',
+    ])
+    expect(names.filter((name) => retentionClassOf(name) === 'dated')).toEqual(['phase_abandon.complete', 'request_commit.committed', 'session_record.rejected'])
+    const importers = files.filter((_, index) => (texts[index] ?? '').includes('/session-facts.js')).map((file) => relative(SRC, file).split(sep).join('/'))
+    expect(importers.sort()).toEqual(['lib/session-memory.ts', 'tools/session-record.ts'])
   })
 
   it('would catch a new comparison whose event the retention rule does not know', () => {

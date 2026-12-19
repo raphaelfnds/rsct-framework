@@ -15,6 +15,12 @@ export interface RsctApprovalModes {
 export interface RsctAuditConfig {
   enabled?: boolean
   path?: string
+  stamp_origin?: true
+}
+
+export interface RsctMemoryConfig {
+  enabled: boolean
+  unreadable?: true
 }
 
 export interface RsctConfig {
@@ -50,6 +56,7 @@ export interface RsctConfig {
   }
   approval_modes?: RsctApprovalModes
   audit?: RsctAuditConfig
+  memory?: RsctMemoryConfig
   protected_patterns_extra?: string[]
   secrets_extra_patterns?: string[]
 }
@@ -91,6 +98,12 @@ const RsctAuditConfigSchema = z
     path: z.string().min(1).optional(),
   })
   .strict()
+
+const RsctMemoryConfigSchema = z
+  .object({ enabled: z.boolean() })
+  .strip()
+  .optional()
+  .catch((): RsctMemoryConfig => ({ enabled: false, unreadable: true }))
 
 const RsctConfigSchema = z
   .object({
@@ -138,6 +151,7 @@ const RsctConfigSchema = z
       .optional(),
     approval_modes: RsctApprovalModesSchema.optional(),
     audit: RsctAuditConfigSchema.optional(),
+    memory: RsctMemoryConfigSchema,
     protected_patterns_extra: z.array(z.string().min(1)).optional(),
     secrets_extra_patterns: z.array(z.string().min(1)).optional(),
   })
@@ -241,10 +255,14 @@ function readRsctConfig(projectRoot: string): RsctConfig | null {
   }
 
   const parsed = parseRsctConfigText(raw)
-  if (parsed.ok) return parsed.config
+  if (parsed.ok) return memoryEnabled(parsed.config) ? { ...parsed.config, audit: { ...parsed.config.audit, stamp_origin: true } } : parsed.config
   if (parsed.reason === 'malformed') emitConfigViolation(projectRoot, 'malformed', { error: parsed.error })
   else emitConfigViolation(projectRoot, 'bounds_violation', { validation_errors: parsed.issues })
   return null
+}
+
+export function memoryEnabled(config: RsctConfig | null): boolean {
+  return config?.memory?.enabled === true
 }
 
 export type RsctConfigParse =

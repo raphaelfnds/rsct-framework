@@ -331,6 +331,11 @@ function changedRsctEntry(before: Record<string, unknown>, after: Record<string,
 
 const DATABASE_SWITCH_KEYS = ['database_guard', 'database_test_guard'] as const
 
+function remembers(json: Record<string, unknown> | null): boolean {
+  const memory = json?.memory
+  return typeof memory === 'object' && memory !== null && (memory as Record<string, unknown>).enabled === true
+}
+
 export function judgeRsctConfigWrite(
   toolName: string,
   input: Record<string, unknown>,
@@ -352,6 +357,9 @@ export function judgeRsctConfigWrite(
   }
   if (afterJson !== null && stable((beforeJson ?? {}).audit) !== stable(afterJson.audit)) {
     return { block: true, reason: "this write would change where or whether RSCT keeps its audit log (\"audit\" in .rsct.json); that is the developer's own edit" }
+  }
+  if (remembers(beforeJson) && !remembers(afterJson)) {
+    return { block: true, reason: "this write would switch the project memory off (\"memory\" in .rsct.json); that is the developer's own edit" }
   }
   if (afterJson !== null && beforeJson !== null) {
     const before = notionAnchors(beforeJson.universe)

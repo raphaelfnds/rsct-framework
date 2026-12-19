@@ -138,6 +138,7 @@ const EXPECTED_PINNED = [
   'free_commit.locked',
   'sanitize.stripped',
   'audit_log.migrated',
+  'session_record.saved',
 ]
 
 const EXPECTED_NEWEST_ONLY = [

@@ -4909,6 +4909,83 @@ empty `name`, `local` or `remote`, which already turned RSCT off in that project
 `onboarding-detect.test.ts` and `bash/universe-governance.test.ts`, which runs the prompts' blocks with
 the built server, up to a Notion write refused in a project that has no copy of the universe.
 
+### ADR-059 — The project memory: nothing enters it without the developer, and the facts are not the agent's (#165)
+**Status**: active. First part: the key, the session record and what the bootstrap says. The question
+before a durable note is written, and the search, come next under the same issue.
+**Tags**: memory, audit-log, dialog, setup, cross-os
+
+**Context**: what happens in a session (what was tried, what failed, what was decided) was kept only in
+text the agent writes about its own work, and nothing checked it. ai-memory 3.7.5 (MIT), read as the model
+to adapt, saves by default at the end of each session with no approval, lets the page the agent wrote win
+over its own, and asks for failed attempts only "when useful". The maintainer decided not to install it: the
+developer approves what enters the memory, and a summary from one session to the next must not carry the
+agent's bias. MEASURED (2026-12-19, Linux):
+
+- With `.rsct/audit.log` and `.rsct/reports/` ignored, as setup leaves them, `git status` lists a file in
+  `.rsct/memory/`. With a `.gitignore` of `*` inside that folder it lists nothing, the ignore file included.
+- `git stash` and `git reset --hard HEAD` leave the same reflog line, `reset: moving to HEAD`.
+- In GTK 3, a dialog of 30 lines of 100 characters is 896 x 658 px; 35 lines are 743 px and 60 lines of 80 are
+  1168 px, so the buttons leave a screen of 1080.
+- A `memory` block checked like `audit` would reject the whole file on `"enabled": false`, and every RSCT
+  check of the project would be off.
+
+**Decision**:
+
+1. `"memory": { "enabled": true }` in `.rsct.json` turns it on. Any other value is off and never rejects
+   the file. The agent's Edit/Write cannot take `true` away.
+2. Two places. The session record stays on the machine, in `.rsct/memory/sessions/` of the repository; what
+   is worth keeping for the team goes to the files that exist in git. A record holds the developer's words
+   and failed attempts: in git they would be permanent, and fear of exposure hides failures.
+3. `rsct_session_record` builds the facts from git and the audit log. What the agent tells is in its own
+   block, between marks, and so are the reasons it gave for an abandoned phase or an exception.
+4. The period is everything since the last record of the worktree, kept as `session_record.saved`, which the
+   retention does not cut: the agent does not choose which session goes untold, and deleting the file does
+   not move the mark. Work of a worktree that no longer exists goes into the next record, once.
+5. What cannot be known is said: the log cut, lines with no origin, a source git could not read. That is why
+   the facts may read events the retention drops; no gate reads them.
+6. The dialog is forced and stays within 30 lines of 100 characters (a warning about a suspect approval adds
+   up to 4). The agent's lists are shown in full: text over its share is refused, with the section to
+   shorten, and the share for failures is the largest. A fact takes one line, cut, and everything the record
+   holds beyond the dialog is in a file in `.rsct/reports/` that the dialog names.
+7. The folder carries its own `.gitignore`, and a record is written only when git confirms that it ignores it
+   (a bare repository has no files to commit, so nothing is asked there).
+8. With the memory on, the audit-log lines the tools write name their worktree and project folder. Lines
+   written straight to the file (`approval.consumed`, the SessionStart sanitizer, the retention) do not, and no
+   fact comes from them.
+9. A V that a small task skips is not an approved exception: RSCT writes `verification.skip` with no question.
+   A `git reset` that only moves forward, as after a merged PR, undoes nothing and is not counted.
+10. An address with a login (`https://user:password@host`) counts as a credential here: the reflog keeps the
+   address of a `git pull` as it was typed, and the secret scan of a diff does not know that form.
+
+**Direction**: stricter. With the memory off no output, refusal, dialog, file or log line changes, except
+that the tool is in the catalog and answers `disabled`, and that `rsct_load_context` names a `memory` value it
+cannot read.
+
+**Alternatives considered**:
+- Installing ai-memory: it saves by itself, and its approval mode is off by default and does not cover the
+  consolidation.
+- A free summary by the agent, or a section for its own reading of the session: that is the bias.
+- A summary by a second model: it depends on #166, and still has to be checked by someone.
+- Checking the quotes against the transcript: Claude Code documents its format as internal and unstable.
+- A hook that logs commands that fail: the first word may be a credential (`KEY=... npm test`), and
+  `npm test | tail` exits 0.
+- Adding `memory/` to the shared ignore list: it changes the ignore files of projects with no memory.
+
+**What is given up, by name**:
+- The bias is reduced and named, not zero. RSCT does not see the conversation: the agent picks which words to
+  quote and which failures to tell, and a test that failed is in the record only if it says so.
+- `git restore` and `git checkout -- <file>` leave no trace. What the edit and terminal guards refuse is not
+  in the log.
+- The agent runs as the same user: from a shell it can write in `.rsct/` and in `.rsct.json`.
+- The first record starts at the first log line with the memory on, so a commit made by hand before it is out.
+- Records go when the folder goes (`git clean -fdx`, another machine).
+- The size of the dialog was measured only in GTK 3 on Linux.
+
+**Consequences**: `src/lib/session-facts.ts`, `src/lib/session-memory.ts`, `src/tools/session-record.ts`,
+`audit-log.ts`, `repo-anchor.ts`, `project-root.ts`, `secrets.ts`, `settings-write-guard.ts`,
+`audit-retention.ts`, `dev-approval.ts`, `tools/load-context.ts`; `prompts/03-uninstall.md`. Tests:
+`session-record.test.ts` and `bash/uninstall-claude-md.test.ts`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic

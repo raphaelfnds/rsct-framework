@@ -263,7 +263,9 @@ independently in Phase 2:
 | `.rsct/approvals-seen.json` | first successful `rsct_request_*` mutation (INV-2 anti-reuse store) | **remove** | Internal state with no post-uninstall value. |
 | `.rsct/phase-state.json` | M3 phase machine on every `rsct_phase_*_start/_complete` call | **remove** | Internal phase-machine state with no post-uninstall value (analogous to approvals-seen). |
 | `.rsct/reports/review-comments-*.md` | `rsct_phase_review_complete` when a REVIEW removed comments or allowed unverified files (#62) | **remove** | Per-REVIEW report shown in the approval dialog; the decisions it lists live in the audit log and the decisions files. |
+| `.rsct/reports/session-facts-*.md` | `rsct_session_record`, behind each record dialog (#165) | **remove** | What the dialog summed up. A saved record keeps its own copy of the events and reasons, and the first ten names of a longer list. |
 | `.rsct/reports/audit-prune.lock`, `audit-prune-new.log`, `audit-prune-old.log` | an audit-log retention cut that was interrupted (#93) | **remove always** | Working files of the cut; the `-old` one is the log as it was before it. See 4.V.c for what removing it can lose. |
+| `.rsct/memory/sessions/*.md` | `rsct_session_record`, each one after the developer's Yes (#165) | **keep** | The developer's own records of past sessions; `.rsct/memory/.gitignore` keeps them out of git after the uninstall. |
 
 Anything else in `.rsct/` (developer-added files, schema references):
 **always preserve** — never delete files the framework did not create.
@@ -272,10 +274,10 @@ Store as `RSCT_INVENTORY` (e.g., `scripts:present, audit:present(127 lines),
 approvals:present(3 entries), phase-state:present, other:none`).
 
 **State shared with the repository.** `rsct-mcp` keeps `audit.log`,
-`approvals-seen.json` and the audit-prune working files under `reports/` in the
-`.rsct/` folder of the repository when this project is not the repository itself: the
-main worktree for a linked worktree, the repository root for a monorepo package or a
-project inside another repository. That folder is shared by every RSCT project in the
+`approvals-seen.json`, the audit-prune working files under `reports/` and the session
+records under `memory/sessions/` in the `.rsct/` folder of the repository when this
+project is not the repository itself: the main worktree for a linked worktree, the
+repository root for a monorepo package or a project inside another repository. That folder is shared by every RSCT project in the
 repository — removing it here would reset the approval store and the audit history of
 the others. The block below finds it the same way the server does (`lib/repo-anchor.ts`).
 A `relocated` result is **named in the reports and never removed**. `same` means the
@@ -317,7 +319,7 @@ if [ "$SHARED_STATE" = same ]; then
   fi
 fi
 if [ "$SHARED_STATE" = relocated ]; then
-  for f in audit.log approvals-seen.json approvals-seen.json.tmp reports .gitignore; do
+  for f in audit.log approvals-seen.json approvals-seen.json.tmp reports memory/sessions .gitignore; do
     if [ -e "$SHARED_AT/.rsct/$f" ]; then echo "  SHARED_FILE $SHARED_AT/.rsct/$f"; fi
   done
   if [ -f "$P/.rsct/audit.log" ]; then echo "  OLD_COPY $P/.rsct/audit.log"; fi
@@ -461,7 +463,9 @@ For each Category B item, the dev will choose:
 | `.rsct/approvals-seen.json` | **remove** | yes (silent — no question raised) | none — internal state with no post-uninstall value |
 | `.rsct/phase-state.json` | **remove** | yes (silent — no question raised) | none — M3 phase-machine state with no post-uninstall value |
 | `.rsct/reports/review-comments-*.md` (and `.rsct/reports/` when it ends up empty) | **remove** | yes (silent — no question raised) | none — REVIEW sweep reports with no post-uninstall value |
+| `.rsct/reports/session-facts-*.md` (#165) | **remove** | yes (silent — no question raised) | none — a saved record keeps its own copy of the events and reasons, and the first ten names of a longer list |
 | `.rsct/reports/audit-prune.lock`, `audit-prune-new.log`, `audit-prune-old.log` (#93) | **remove** | yes (silent — no question raised) | none — working files of an interrupted audit-log cut (4.V.c says what goes with them); any other file under `.rsct/reports/` is kept |
+| `.rsct/memory/sessions/*.md` (#165) | **keep** | no | none — the developer's records, named in the report; `.rsct/memory/` goes only when it holds no record (4.7) |
 | `.rsct/.gitignore` | **write** when `.rsct/audit.log` is kept; **remove** only when its bytes are the RSCT ones and nothing else is left in `.rsct/` | yes (4.V.c, 4.7) | none — it keeps a kept log out of git once 4.4b takes the `.gitignore` block away |
 | The repository `.rsct/` folder (`SHARED_STATE=relocated`, Phase 1.6) | **keep** | no | none — shared with every RSCT project of the repository; named, never removed |
 | Any other file under `.rsct/` not listed above | **keep** | no | preserved unconditionally — never delete unknowns |
@@ -480,6 +484,8 @@ applies, in Phase 3 (before the OK) and again in Phase 6, so the developer never
 to find a leftover on their own:
 - `.rsct/audit.log` (kept by default) and the `.rsct/.gitignore` written to keep it
   out of git; the project's old copy (`OLD_COPY`, Phase 1.6) under the same choice
+- `.rsct/memory/sessions/` when it holds session records, with the `.rsct/memory/.gitignore`
+  that keeps them out of git — the developer deletes the folder when they no longer want them
 - the repository `.rsct/` files (`SHARED_FILE`, Phase 1.6) — shared with the other
   RSCT projects of that repository; with `SHARED_WITH_WORKTREES`, this folder's
   `.rsct/approvals-seen.json`, which the linked worktrees use
@@ -580,6 +586,8 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `.rsct/approvals-seen.json.tmp` | `rsct-mcp: recordConsumedApproval` | `remove with the store` | `Phase 4.V.c removing the approval store unless linked worktrees use it` | `bash/uninstall-claude-md.test.ts` | `.rsct/approvals-seen.json` |
 | `.rsct/reports/` audit-prune working files | `rsct-mcp: pruneAuditLog` | `remove; keep the folder when others remain` | `agent step 4.V.c` | `bash/block-smoke.test.ts` | `audit-prune working files` |
 | `.rsct/reports/review-comments-*.md` | `rsct-mcp: writeReport` | `remove; keep the folder when others remain` | `agent step 4.V.c` | `bash/block-smoke.test.ts` | `.rsct/reports/review-comments-*.md` |
+| `.rsct/reports/session-facts-*.md` | `rsct-mcp: writeListReport` | `remove; keep the folder when others remain` | `agent step 4.V.c` | `bash/block-smoke.test.ts` | `.rsct/reports/session-facts-*.md` |
+| `.rsct/memory/` | `rsct-mcp: saveRecord` | `keep; remove when it holds no record` | `Phase 4.7 pruning .rsct/ and .claude/ when nothing is left in them` | `bash/uninstall-claude-md.test.ts` | `.rsct/memory/sessions/` |
 | permission entries in `.claude/settings.json` and `.claude/settings.local.json` | `rsct-mcp: sanitize` | `keep — not put back` | `none` | `none` | `permission entries the SessionStart sanitizer removed` |
 | `.rsct/phase-state.json` | `rsct-mcp: writePhaseState` | `remove` | `agent step 4.V.c` | `none` | `.rsct/phase-state.json` |
 | `.rsct/phase-state.lock` | `rsct-mcp: writePhaseState` | `remove` | `agent step 4.V.c` | `none` | `.rsct/phase-state.json` |
@@ -668,6 +676,8 @@ Current branch: [CURRENT_BRANCH]
   .rsct/approvals-seen.json                             : [present (M entries) | absent]
   .rsct/phase-state.json                                : [present | absent]
   .rsct/reports/review-comments-*.md                    : [N files | absent]
+  .rsct/reports/session-facts-*.md                      : [N files | absent]
+  .rsct/memory/sessions/ (kept)                         : [N records | absent]
   rsct server entry in .mcp.json                        : [present | absent]
   rsct approval in .claude/settings.local.json          : [present | absent]
 
@@ -695,7 +705,7 @@ Current branch: [CURRENT_BRANCH]
   - .rsct/audit.log forensic record  : keep (recommended) | delete
     [with SHARED_WITH_WORKTREES: the linked worktrees use this log too — delete it
      only when none of them uses RSCT any more]
-  (the three PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, the .rsct/reports/review-comments-*.md sweep reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
+  (the three PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, the .rsct/reports/review-comments-*.md sweep reports, the .rsct/reports/session-facts-*.md reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
 
 ❓ Final branch for uninstall commits:
   - chore/rsct-uninstall (recommended — new branch from [CURRENT_BRANCH])
@@ -1627,9 +1637,11 @@ prior phase-machine write crashed mid-flight and left a stale lock.
 ```
 
 `.rsct/reports/review-comments-*.md` are the REVIEW comment-sweep reports (#62),
-always removed when Category E is in scope. Only the names listed in this step are
-deleted — those reports and the three working files below; `rmdir` then drops
-`.rsct/reports/` only if nothing else is left in it.
+always removed when Category E is in scope. So are `.rsct/reports/session-facts-*.md`
+(#165), the lists behind each session record: a saved record keeps its own copy of the
+events and reasons, and the first ten names of a longer list. Only the names listed in
+this step are deleted — those reports and the three working files below; `rmdir` then
+drops `.rsct/reports/` only if nothing else is left in it.
 
 `.rsct/reports/audit-prune.lock`, `audit-prune-new.log` and `audit-prune-old.log` are
 the working files of the audit-log retention cut (#93). They exist only while a cut
@@ -1642,10 +1654,15 @@ through `rsct_request_commit` once the lock file is at least a minute old.
 
 ```bash
 REPORTS_REMOVED=0
+FACTS_REMOVED=0
 if [ -d .rsct/reports ]; then
   for report in .rsct/reports/review-comments-*.md; do
     [ -f "$report" ] || continue
     rm -f "$report" && REPORTS_REMOVED=$((REPORTS_REMOVED + 1))
+  done
+  for report in .rsct/reports/session-facts-*.md; do
+    [ -f "$report" ] || continue
+    rm -f "$report" && FACTS_REMOVED=$((FACTS_REMOVED + 1))
   done
   rm -f .rsct/reports/audit-prune.lock .rsct/reports/audit-prune-new.log .rsct/reports/audit-prune-old.log
   if [ -e .rsct/reports/audit-prune.lock ] || [ -e .rsct/reports/audit-prune-new.log ] || [ -e .rsct/reports/audit-prune-old.log ]; then
@@ -1654,8 +1671,12 @@ if [ -d .rsct/reports ]; then
   rmdir .rsct/reports 2>/dev/null || true
 fi
 echo "  REVIEW sweep reports removed: $REPORTS_REMOVED"
+echo "  session facts reports removed: $FACTS_REMOVED"
 if ls .rsct/reports/review-comments-*.md >/dev/null 2>&1; then
   echo "  ⚠ some REVIEW sweep reports were not removed — inspect .rsct/reports/" >&2
+fi
+if ls .rsct/reports/session-facts-*.md >/dev/null 2>&1; then
+  echo "  ⚠ some session facts reports were not removed — inspect .rsct/reports/" >&2
 fi
 ```
 
@@ -1667,6 +1688,22 @@ preserving:
 
 ```bash
 echo "  CHECKPOINT: Phase 4.7 pruning .rsct/ and .claude/ when nothing is left in them"
+if [ -d .rsct/memory ] && [ ! -L .rsct/memory ]; then
+  rmdir .rsct/memory/sessions 2>/dev/null
+  OTHERS=0
+  for f in .rsct/memory/* .rsct/memory/.[!.]* .rsct/memory/..?*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    [ "$f" = .rsct/memory/.gitignore ] || OTHERS=$((OTHERS + 1))
+  done
+  if [ "$OTHERS" -eq 0 ]; then
+    if [ -f .rsct/memory/.gitignore ] && [ "$(tr -d '\r' < .rsct/memory/.gitignore)" = "*" ]; then rm -f .rsct/memory/.gitignore; fi
+    rmdir .rsct/memory 2>/dev/null && echo "  removed .rsct/memory/ (it held no record)"
+  elif git check-ignore -q .rsct/memory/sessions/record.md 2>/dev/null; then
+    echo "  kept .rsct/memory/ and what is in it, still out of git"
+  else
+    echo "  ⚠ kept .rsct/memory/ and what is in it, but git does not confirm that it ignores the folder: it can be committed by mistake" >&2
+  fi
+fi
 RSCT_IGNORE_BYTES="$(printf '%s\n' audit.log approvals-seen.json approvals-seen.json.tmp reports/ .gitignore)"
 if [ -f .rsct/.gitignore ] && [ ! -L .rsct/.gitignore ] && [ "$(cat .rsct/.gitignore)" = "$RSCT_IGNORE_BYTES" ]; then
   OTHERS=0
@@ -1689,7 +1726,8 @@ fi
 `rmdir` only succeeds when the directory is empty — this is the explicit
 safety net against accidentally clobbering preserved state. `.rsct/.gitignore` is
 removed only when its content is exactly what RSCT writes (4.V.c or `rsct-mcp`) and
-it is the last file in `.rsct/`; a file the developer wrote or changed is kept.
+it is the last file in `.rsct/`; a file the developer wrote or changed is kept. The same
+holds for `.rsct/memory/.gitignore`, which goes only when the folder holds nothing else.
 
 ---
 
@@ -1744,6 +1782,7 @@ Removed:
 Kept on purpose (Category K — every item that applies):
   - documentation/architecture.md (kept, marker stripped)
   - .rsct/audit.log (kept by default for forensic record) and .rsct/.gitignore
+  - .rsct/memory/sessions/ (kept: [N] session records — what 4.7 said about git)
   - .rsct/ (preserved — still contains non-framework files)
   - CLAUDE.md [kept — the reason 4.3c printed], with [the KEPT_BODY sections | an
     edited CONVENTIONS-REF pointer | the CREATE template lines] in it
@@ -1824,8 +1863,8 @@ the Phase 1.1 listing:
 2. Delete the `documentation/` files whose first line is `<!-- RSCT-GENERATED …`
    (dev decision for any you edited)
 3. Delete `~/.claude/projects/<PROJECT_ENCODED>/memory/` entries if dev wants
-4. Delete `.rsct.json` if present; delete the RSCT files under `.rsct/` and keep
-   `audit.log` if you want the record
+4. Delete `.rsct.json` if present; delete the RSCT files under `.rsct/`, but keep
+   `.rsct/memory/` (your session records), and `audit.log` if you want the record
 5. Remove the RSCT entries from `.claude/settings.json`, `.claude/settings.local.json`
    and `.mcp.json`, and the `# RSCT-BEGIN` … `# RSCT-END` block from `.gitignore`
 6. Use `git log` to find any setup commit and revert if convenient
