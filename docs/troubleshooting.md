@@ -438,11 +438,46 @@ sidebar, calendar, uploads) pass on Claude Code 2.1.274 or later. The message na
 - **"the governance guard failed (…)"** — see "Every terminal command, every edit, or every
   Notion tool is refused" above.
 
+A root page the org no longer uses keeps its protection: the developer takes its id out of
+`universe.notion_roots` in `.rsct.json`, in every project, and commits (the agent is refused), then
+deletes `~/.rsct/keys/notion/<old id>*`.
+
 A teammate who opens the project without RSCT installed still runs the committed guard, with
 Node. It knows the governance lives in Notion only from a clone of the universe it can find or
 from `universe.notion_roots` in `.rsct.json`. With one of them and no saved key, their Notion
 writes that name a page are refused; they install RSCT and run `rsct-mcp notion-key`. With
 neither, the guard has nothing to protect on that machine and every call passes.
+
+## `/rsct-universe` stops on where the governance lives
+
+It writes nothing until the source is clear (#164). The message names the reason:
+
+- **"rsct-mcp was not found or is older than this prompt"** — the universe names a source, or you chose
+  Notion, and only a current server reads and records it. Run `bash scripts/install.sh` from the
+  framework's clone, then `/rsct-universe` again.
+- **"the universe has a governance choice RSCT does not follow yet"** — the `.universe.json` in your copy
+  differs from the version RSCT follows. If the change is already merged into the default branch of the
+  universe, let the agent run `rsct_universe_sync` and run the command again; if not, commit and merge it
+  first. If it is not yours, undo it. (When the default branch says the governance is in git, Notion only
+  in your copy, as an edit or a commit, does not stop it, unless something fetched from the remote
+  since the last sync changes the choice too: it links the project to git and says so.)
+- **"is not one RSCT can use"** — the `governance` in your copy has a link or a value RSCT does not accept.
+  Fix or undo it, and do not commit it: merged, it would leave the whole org with no source.
+- **"This folder has no .universe.json"** — run `/rsct-universe` inside the universe to create it.
+- **"the developer fixes .universe.json first"** — the file is not JSON, or `governance` is not a source
+  RSCT knows. `{ "source": "universe" }` and `{ "source": "notion", "notion_url": "<link>" }` are.
+- **"that is not the link of a Notion page"** — use "Copy link" on the page itself. A link opened in a side
+  peek (`?p=`), a public `notion.site` page and a bare id are refused.
+- **"git could not read every version of the universe"** — see `rsct_status` for what git said (a folder of
+  another user, a broken worktree).
+- **"has an empty name, local or remote"** — an empty value makes RSCT reject the whole `.rsct.json`, as if
+  the project did not use it. Take the key out.
+- **"link NOT finished"** — the root page is not in `.rsct.json`, so a machine without the universe would
+  not protect it, or section 0 of `CLAUDE.md` still has the git sections. Fix the cause and run the block
+  again before you commit.
+
+`rsct_load_context` says to run `/rsct-universe` in a project when its section 0 still points at
+`docs/governance/`, or its `.rsct.json` does not name the root page.
 
 ## "This project's RSCT enforcement scripts are not the ones rsct-mcp vX ships"
 

@@ -559,7 +559,7 @@ The block is **always present** with these fields:
 | `registered_apps_count` | number | Count of `applications/<app>/` **directories** (ground truth — not the `.universe.json` list length). |
 | `this_app_registered` | boolean | Whether this project's app is registered in the universe. |
 | `note` | string \| null | Diagnostic for the degraded / configured-missing / reconciliation states. |
-| `governance` | object | Index of the universe's org-level governance docs (slugs only): `{ available, governance_dir, docs[], has_index }`. Read their content with [`rsct_get_universe`](#rsct_get_universe). Empty when no universe or no `docs/governance/`. |
+| `governance` | object | Index of the org's governance: `{ available, governance_dir, docs[], has_index }`, slugs only, plus `source` (`universe`, `notion` or `invalid`) and, with `notion`, the link of the root page in `notion_url`. Read the content with [`rsct_get_universe`](#rsct_get_universe). Empty when no universe or no `docs/governance/`; with `notion` the slugs are always empty, and that is never "no governance". |
 
 When the block carries an actionable message, a one-line `hint` is also pushed into
 `hints` (status) / `next_action_hints` (load_context). States:
@@ -728,15 +728,46 @@ map before proposing structure (the §0 rule treats org standards as authoritati
 local guesses). The universe layout is **not** the project layout: a universe has no
 `documentation/{decisions,knowledge,architecture}`; its authority lives under
 `docs/governance/`. Resolution reuses the same single source as the [`universe` block](#the-universe-block).
+When `.universe.json` says the org keeps its governance in Notion, the same tool reads it there
+([below](#governance-in-notion-164)).
 
 - Input: `project_root?`, `scope?: 'governance'|'index'|'all'` (default `governance`), `doc?` (governance slug, narrows scope=governance; ignored for scope=index), `query?` (case-insensitive substring across heading + body)
-- Output: `universe_available`, `universe_path`, `governance` index, `docs[]` (each `{ slug, exists, path, sections[] }`) + hints
+- Output: `universe_available`, `universe_path`, `governance` index, `docs[]` (each `{ slug, exists, path, sections[] }`), `notion` (only with the governance in Notion) + hints
 
 Fail-graceful: no universe linked, or governance unscaffolded → `universe_available: false`
 / empty `docs` with a hint (never an error). A `doc` slug that names no governance doc — one
 with a path separator, `..` or an absolute path included — is left out of `docs`, and a hint
 lists the slugs there are (no hint with `scope: 'index'`, where `doc` is ignored). An entry
 with `exists: false` is a doc that could not be read, or a missing `docs/INDEX.md`.
+
+#### Governance in Notion (#164)
+
+`governance.source` in `.universe.json` is one value for the whole org. RSCT follows the version in the
+universe's default branch as of the last `rsct_universe_sync`, else HEAD, else the working tree, and
+reports the others when they differ.
+
+- `scope: 'governance'` and `'all'` read the pages under the root, `'index'` lists their titles and
+  ids, `doc` takes the id or link of one page under the root. `docs` stays empty.
+- `notion` holds `read` (`complete`, `partial`, `failed`, `skipped`), `index[]` or `documents[]` (each
+  with the date of its last change and a hash of the text read), `children[]`, and `not_read[]` with the reason for
+  each page left out. One call makes at most 60 requests and returns at most 40 000 characters; the rest
+  is in `not_read`. Each read goes to the audit log without the text (`notion_governance.read`).
+- The key is the developer's: `rsct-mcp notion-key`, in their own terminal, asks for the root page and
+  the key, checks it, saves it in `~/.rsct/keys/notion/` and walks the tree once to save the ids of its
+  pages, which the [guard](#pretooluse-notion-governance-guard-164) uses. `--refresh` walks again with
+  the saved key. The agent cannot read that folder (ADR-056).
+- Without a key, on a failed read, or with no universe on the machine, the hints name the root page and
+  say to read it with the claude.ai Notion connector.
+
+`rsct-mcp governance` is what `/rsct-universe` runs. It uses no network and no key, and ends with
+`GOVERNANCE_OK=yes` only when it did what was asked (exit 1: refused, nothing written; 2: wrong usage):
+
+- `read <universe folder>` prints the source in effect, the one in the folder, how the two compare
+  (`GOVERNANCE_COPY`), every note, and `GOVERNANCE_ONLY_HERE=yes` when the folder differs from
+  the synced default branch and nothing fetched from the remote since then changes the choice;
+- `set <universe folder> universe` or `set <universe folder> notion <link>` writes `governance` in
+  `.universe.json` and changes nothing else in the file;
+- `anchor <project folder> <link or id>` adds the root page to `universe.notion_roots` in `.rsct.json`.
 
 ### `rsct_universe_sync`
 
@@ -1922,7 +1953,7 @@ Bounds:
 | `sql_dialect` | enum of `postgresql`, `mysql`, `none`; optional | an unknown dialect would make the REVIEW comment sweep read SQL with the wrong comment syntax; rejecting loudly beats sweeping wrongly |
 | `public_api` | array of non-empty path globs, relative to the project root (the directory holding `.rsct.json`) or to the repository root; optional; a malformed value is dropped, not fatal | exports reachable through a matching file — a re-export barrel included — are consumed outside the repository and are never reported dead; each exempted export is put to the developer once — the REVIEW dialog is forced until the audit log holds their yes for that declaration and that list (`review.public_api_approved`), so a new export, a changed declaration or a changed list asks again, and `rsct_request_commit` refuses a staged export the exemption covers while that yes is missing — and every export it exempts is written to the report that dialog names, so a broad glob is visible rather than silent |
 | `database_guard`, `database_test_guard` | `boolean`, optional; any other value is dropped (reads as on). The terminal guard reads them itself from the nearest `.rsct.json` above the project folder, so they hold even when the rest of the file is rejected | `false` turns the database rules (or only the Laravel test check) off; the edit guard refuses an agent edit that sets either to `false`, the terminal guard refuses a command that names either, and `rsct_status` reports one that is off |
-| `universe.notion_roots` | not in the schema: `universe` strips unknown keys, so an older server ignores it. The governance guard reads it itself from every `.rsct.json` between the project folder and the top of its git repository, in the working tree and in HEAD: a list of Notion page ids (32 hex digits, or hyphenated); any other value makes the guard refuse every Notion write that names a target | a root named here is protected like the root of a universe that says Notion; the edit guard refuses an agent edit that takes one out or changes a list RSCT cannot read, and adding one passes (#164) |
+| `universe.notion_roots` | not in the schema: `universe` strips unknown keys, so an older server ignores it. The governance guard reads it itself from every `.rsct.json` between the project folder and the top of its git repository, in the working tree and in HEAD: a list of Notion page ids (32 hex digits, or hyphenated); any other value makes the guard refuse every Notion write that names a target | a root named here is protected like the root of a universe that says Notion; `/rsct-universe` adds it (`rsct-mcp governance anchor`), and `rsct_load_context` says when it is missing; the edit guard refuses an agent edit that takes one out or changes a list RSCT cannot read, and adding one passes (#164) |
 | `conduct_rules_off` | not in the schema, so it is stripped like any unknown top-level key; `/rsct-setup` reads it (Phase 1.10 checks that it is there) and only its switch block (Phase 4.4c, also run from the chat) writes it (ids among `I`–`M`) | the §I–§M conduct rules are text in `CLAUDE.md`; no gate depends on them |
 | top-level fields | strip unknown silently | forward-compat: new optional fields don't break older `mcp-server` |
 

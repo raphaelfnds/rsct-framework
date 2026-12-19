@@ -20,6 +20,11 @@ A single-source-of-truth repository for an organization: architecture diagrams,
 governance docs (LGPD, DNS, naming, retention), and the inventory of apps and
 hosts. It is created once per org, then every project links to it.
 
+The org chooses where its governance lives: in the universe, in git (the default), or
+in Notion, where directors and managers edit it. The choice is `governance` in
+`.universe.json`, one for the whole org, never per developer or per project. With
+Notion the universe keeps the contracts, the app registry and the diagrams.
+
 This command unifies two responsibilities that used to be separate commands:
 
 - **Create / adjust the universe repo** (was `/rsct-init-universe`).
@@ -140,7 +145,8 @@ and when a state is destructive-ish (creating a repo) confirm first.
 | State | Condition | Action |
 |---|---|---|
 | **A — Inside the universe** | `INSIDE_UNIVERSE=yes` | **Adjust/refresh** the universe skeleton: execute **`prompts/04-init-universe.md`** in its idempotent re-run/update mode (it never overwrites existing files; only adds what is missing). |
-| **B — No universe found** | `INSIDE_UNIVERSE=no` AND `UNIVERSE_PATH=<none>` | **Create the org universe AND link this project — both, in one run.** See "State B is a two-step chain" below. If `CREATE_DECLINED` is set, restate that the dev previously declined and ask whether to proceed anyway before creating. |
+| **E — Linked, but no copy on this machine** | `INSIDE_UNIVERSE=no` AND `UNIVERSE_PATH=<none>` AND `PROJECT_LINKED=yes` | The org already has a universe: **never** create one here, so never run `04`. Ask the dev for its path, or to clone it (the address is `universe.remote` in `.rsct.json`), or for remote-only access; then **refresh** the link: execute **`prompts/02-canonical-source.md`** with that path, or with its remote-only option. When the dev says the org never had a universe, that block is a leftover: show it, let them take it out of `.rsct.json`, and run this command again. Check this row before B. |
+| **B — No universe found** | `INSIDE_UNIVERSE=no` AND `UNIVERSE_PATH=<none>` AND `PROJECT_LINKED=no` | **Create the org universe AND link this project — both, in one run.** See "State B is a two-step chain" below. If `CREATE_DECLINED` is set, restate that the dev previously declined and ask whether to proceed anyway before creating. |
 | **C — Universe exists, project not linked** | `UNIVERSE_PATH` found AND `PROJECT_LINKED=no` | **Link** this project: execute **`prompts/02-canonical-source.md`** (it writes the `## 0. Canonical architectural source` section into CLAUDE.md and the `.rsct.json` universe block, pointing at `UNIVERSE_PATH`). |
 | **D — Exists and linked** | `UNIVERSE_PATH` found AND `PROJECT_LINKED=yes` | **Refresh** the link: re-run **`prompts/02-canonical-source.md`** in its UPDATE mode (idempotent marker re-write) so the canonical-source section reflects any path/name change. Report "already linked — refreshed" when nothing changed. |
 
@@ -150,6 +156,18 @@ follow it literally from its Phase 1 onward, reusing the values you already
 discovered (`ORG_SLUG`, `UNIVERSE_NAME`, `UNIVERSE_PATH`) instead of
 re-probing. Do NOT duplicate their bash here — they remain the canonical
 engines; this dispatcher only decides WHICH one runs.
+
+### Choosing or changing where the governance lives
+
+`04` asks it, so it happens **inside the universe** (state A) or when the universe is
+created (state B). In a project (states C, D and E) the question is not asked: `02`
+follows what the universe says. When a dev asks for the change from a project, send
+them to run `/rsct-universe` in the universe's folder.
+
+A change takes effect only once it is merged into the universe's default branch and
+synced (`rsct_universe_sync`). After that, **every project needs `/rsct-universe` again**:
+it rewrites section 0 and records the Notion root page in `.rsct.json`. `04` Phase 5
+has the whole order, for each direction.
 
 ### State B is a two-step chain — create THEN link
 
@@ -169,7 +187,11 @@ With the dev's OK at each step:
 echo "  CHECKPOINT: Phase 2 executing canonical post-create universe verification"
 # NEW_UNIVERSE_PATH is the path 04 reported as "Universe created at:".
 NEW_UNIVERSE_PATH="${NEW_UNIVERSE_PATH:-}"
-if [ -n "$NEW_UNIVERSE_PATH" ] && [ -f "$NEW_UNIVERSE_PATH/.universe.json" ]; then
+GOV_SOURCE="${GOV_SOURCE:-}"   # universe | notion, the answer 04 stored
+if [ "$GOV_SOURCE" = "notion" ] && ! grep -qF '"governance"' "$NEW_UNIVERSE_PATH/.universe.json" 2>/dev/null; then
+  echo "UNIVERSE_CREATED=no"
+  echo "  the dev chose Notion and .universe.json does not record it" >&2
+elif [ -n "$NEW_UNIVERSE_PATH" ] && [ -f "$NEW_UNIVERSE_PATH/.universe.json" ]; then
   echo "UNIVERSE_CREATED=yes"
   echo "UNIVERSE_PATH=$NEW_UNIVERSE_PATH"
 else
@@ -177,10 +199,10 @@ else
 fi
 ```
 
-   If `UNIVERSE_CREATED=no` (creation aborted, was declined, or templates were
-   missing): **STOP the chain cleanly.** Tell the dev nothing was linked and
-   that re-running `/rsct-universe` is safe. Do NOT attempt the link — linking
-   to a universe that is not there writes a broken `universe.local`.
+   If `UNIVERSE_CREATED=no` (creation aborted, was declined, templates were
+   missing, or the Notion choice was not recorded): **STOP the chain cleanly.**
+   Tell the dev nothing was linked and that re-running `/rsct-universe` is safe.
+   Do NOT attempt the link — linking to a universe that is not there writes a broken `universe.local`.
 3. **Link** — execute `prompts/02-canonical-source.md` with `UNIVERSE_PATH` set
    to the verified `<new-universe-path>`. This is state C's action; it OWNS
    `universe.local`, `canonical_source_added` and the CLAUDE.md section.
@@ -190,7 +212,7 @@ linked to it"), and never claim the link when step 2 stopped the chain.
 
 **Idempotency:** every state is safe to re-run. A → adds only missing skeleton
 files; B → after the first run the probe finds the universe, so a re-run lands
-in C or D rather than creating a second one; C/D → marker-guarded
+in C or D rather than creating a second one; C/D/E → marker-guarded
 CLAUDE.md/`.rsct.json` edits that do not duplicate.
 
 ---

@@ -618,6 +618,7 @@ keep meaning "what the resolver returned". It is the `[PATH]` source for the �
 | `fix-universe-link` | Render the 🔧 UNIVERSE LINK BROKEN notice (do NOT register). |
 | `none` (situation `offer-register`) | Nothing extra — Phase 4.8 self-guards registration. |
 | `none` (situation `has-universe-linked` / `solo`) | Nothing extra (near-zero-config). |
+| `none` (situation `universe-configured-missing`) | Linked to a universe that is not on this machine: one line saying so, and never the 🌱 CREATE offer. |
 
 When the detector ran, its `recommended_route` is the AUTHORITY for which universe
 offer (if any) Phase 3 shows — it supersedes the Phase 1.9 bash probe for routing.
@@ -1740,6 +1741,7 @@ If `.rsct.json` exists, fields are handled in **two categories**:
 | `install.setup_commit_sha_before` | Overwriting destroys uninstall's ability to restore pre-setup state via `git checkout` |
 | `install.canonical_source_added` | Managed only by `02-canonical-source.md` (link step of `/rsct-universe`) |
 | `install.mode` | Reflects the original install type (CREATE vs UPDATE); never changes across re-runs |
+| `universe.notion_roots` | The Notion pages that hold the org's governance, added by the link step of `/rsct-universe`; RSCT protects them from it. Only the developer takes one out, by hand |
 
 The `install.applied_at` field is **rotated** to current UTC time on
 every re-run (not preserved, not requiring user OK — it is intentionally
@@ -1769,7 +1771,8 @@ the strict schema in `lib/project-root.ts` requires `min(1)` on those
 fields. The block is `optional()` in the schema — omitting it is the
 correct null state. `02-canonical-source.md` (the link step of `/rsct-universe`,
 command) is the path that adds the universe block later when the dev
-adopts a universe.
+adopts a universe. A `universe` block that holds `notion_roots` is never omitted, whatever
+the answer: keep `notion_roots`, and leave out only the other keys that have no value.
 
 **Anti-pattern (forbidden):** applying the rule "If exists: only add
 missing keys — never overwrite existing values" blanket-style to

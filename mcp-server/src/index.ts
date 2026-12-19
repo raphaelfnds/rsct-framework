@@ -3,6 +3,9 @@ if (process.argv[2] === 'notion-key') {
   const code = await runNotionKey(process.argv.slice(3), processNotionKeyIO())
   process.exitCode = code
   setTimeout(() => process.exit(code), 2_000).unref()
+} else if (process.argv[2] === 'governance') {
+  const { runGovernance } = await import('./cli/governance.js')
+  process.exitCode = runGovernance(process.argv.slice(3), { stdout: process.stdout, stderr: process.stderr, cwd: process.cwd() })
 } else {
   await import('./server.js')
 }

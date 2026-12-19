@@ -15,7 +15,7 @@ see [`rsct_get_topology`](../mcp-server/README.md#rsct_get_topology) and
 | Layer | What lives there | Who edits it |
 |---|---|---|
 | **App repo** | Your application + its `CLAUDE.md`, `documentation/`, `.rsct.json`. | The app's developers, in the app session. |
-| **Org universe** | One repo per organization: governance docs, the `applications/` registry, and `contracts.json`. Marked by a `.universe.json` file. | The org owner, **by hand**, committed from the universe's own session. |
+| **Org universe** | One repo per organization: governance docs (or the link to them, [in Notion](#governance-in-notion)), the `applications/` registry, and `contracts.json`. Marked by a `.universe.json` file. | The org owner, **by hand**, committed from the universe's own session. |
 | **The link** | Each app repo points at the universe as its *canonical architectural source* (added by [`/rsct-universe`](commands.md#rsct-universe)). | Written into the app repo. |
 
 ## Which session edits which repo
@@ -59,6 +59,66 @@ fetches it for you, so a contract a teammate sent is seen without anyone running
 No access to the universe's remote, or working offline? Commits work; push and merge from your own
 terminal. Governance documents in the universe are read from the local copy, so they are as new as its
 last update. A merge done on GitHub does not pass through any of this.
+
+## Governance in Notion
+
+Directors and managers often write the rules of the organization, and Notion is where they can. The
+org chooses, once for everybody, where its governance lives: in the universe (`docs/governance/` and
+`hosts/`, the default) or in Notion. `governance` in `.universe.json` records it. With Notion, the
+universe keeps what needs version control: contracts, the app registry, diagrams.
+
+**What goes where.** Under the Notion root page: rules, org-level decisions, and the evidence about
+servers and processes. The decisions of one project stay in that project. Keep no credentials in
+those pages, and no personal data beyond what your LGPD matrix allows: **what an agent reads there
+goes to the model of its session.**
+
+**Who does what.** People edit in Notion. The agent reads and does not write: with `rsct-mcp`
+installed, a hook refuses its Notion writes on those pages
+([what it covers, and what it does not see](../mcp-server/README.md#pretooluse-notion-governance-guard-164)).
+
+### Turning it on
+
+1. **The Notion workspace owner**, once:
+   - put the root page at the top of the workspace, not inside another page;
+   - create an internal connection in the [developer portal](https://app.notion.com/developers/connections)
+     and, in its **Configuration**, leave only **Read content** and **No user information** (a new one
+     starts with writing on);
+   - on the root page, `•••` → **Add connections** → that connection; the pages under it come along.
+     Share nothing else with it: RSCT treats every page it can see as governance;
+   - give developers view access, and hand them the key over a safe channel, never in a chat with an
+     agent, in a repository or on GitHub.
+2. **Every developer** updates RSCT on every machine. A version before 2.31.0 ignores the choice and
+   suggests creating `docs/governance/`.
+3. **The org owner** runs `/rsct-universe` **inside the universe**, answers "Notion", gives the link of the
+   root page, commits `.universe.json` and merges it into the default branch. A machine that has run
+   `rsct_universe_sync` changes only after that merge and a new sync; one that never ran it follows
+   the commit checked out in its copy of the universe.
+4. **Every developer** lets the agent run `rsct_universe_sync`, then runs `rsct-mcp notion-key` in
+   their own terminal. Without the key RSCT does not read the pages (the agent can still read them with the
+   claude.ai Notion connector), and every Notion write that names a page is refused in the org's projects.
+5. **In every project**: `/rsct-setup` (installs the hook), then `/rsct-universe` (section 0 of
+   `CLAUDE.md` and the root page in `.rsct.json`), and commit.
+
+RSCT moves and deletes nothing: copy the content of `docs/governance/` and `hosts/` to Notion yourself,
+check it, then delete the files and adjust what still points at them.
+
+### Changing the root page, or going back to git
+
+- **Back to git:** bring the content back to the universe, run `/rsct-universe` there and answer
+  "universe", and merge. Every developer lets the agent run `rsct_universe_sync`; then run
+  `/rsct-universe` again in every project.
+- **The old root stays protected** until you take it out: in every project, remove its id from
+  `universe.notion_roots` in `.rsct.json` yourself (the agent is refused) and commit; then every
+  developer deletes `~/.rsct/keys/notion/<old id>` and the `.ids.json` beside it. Until then, a project
+  with no copy of the universe is still told that the governance lives under that page.
+
+### What to expect
+
+- One source for the whole org. RSCT follows the version of `.universe.json` in the universe's default
+  branch, as of the last sync; a different value in a local copy is reported and not followed.
+- Without a copy of the universe on the machine RSCT does not read the pages, even with a key; the guard
+  still protects the roots named in `.rsct.json`.
+- A key belongs to one root page and stays on that machine. Change it when someone leaves the team.
 
 ## Topology modes
 
@@ -193,8 +253,8 @@ graph payload, the override field), see
 ## Multi-repo setup — step by step
 
 1. **Create the universe** (org owner, once): in the directory where the universe
-   should live, run [`/rsct-universe`](commands.md#rsct-universe). Commit
-   the skeleton.
+   should live, run [`/rsct-universe`](commands.md#rsct-universe). It asks whether the
+   governance lives there or [in Notion](#governance-in-notion). Commit the skeleton.
 2. **In each app repo**, run [`/rsct-setup`](commands.md#rsct-setup), then
    [`/rsct-universe`](commands.md#rsct-universe) to link it to the
    universe. Confirm the topology as `multi-repo` when asked.

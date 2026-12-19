@@ -439,11 +439,12 @@ One idempotent command that detects the current state and does the right thing:
   naming/retention, `docs/diagrams/` `.drawio` placeholders, `applications/`,
   `hosts/`) **and links this project to it in the same run** — one command takes
   you from nothing to linked. Templates carry TODO placeholders you fill as the
-  org grows.
+  org grows. It asks where the org's governance lives: in the universe (the default) or
+  [in Notion](docs/multi-repo.md#governance-in-notion), where directors and managers edit it.
 - **Universe exists but this project isn't linked** → adds the
   `## 0. Canonical architectural source` section to `CLAUDE.md`, pointing at it.
 - **Inside the universe repo** → adjusts/refreshes the skeleton (adds only
-  what's missing).
+  what's missing), and changes where the governance lives.
 - **Already linked** → refreshes the link.
 
 > Replaces the older `/rsct-init-universe` and `/rsct-canonical-source`

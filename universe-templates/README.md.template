@@ -1,17 +1,31 @@
 <!-- RSCT-GENERATED v=1.0.0 created=[CREATED_AT] kind=universe-readme -->
 # [ORG_SLUG]-universe
 
+<!-- RSCT-GOVERNANCE-IF universe -->
 Central repository for the [ORG_SLUG] software ecosystem: architecture,
 governance, application inventory, host inventory.
+<!-- RSCT-GOVERNANCE-ENDIF -->
+<!-- RSCT-GOVERNANCE-IF notion -->
+Central repository for the [ORG_SLUG] software ecosystem: architecture,
+application inventory, contracts between projects. The governance lives in Notion:
+`governance.notion_url` in `.universe.json` is its root page.
+<!-- RSCT-GOVERNANCE-ENDIF -->
 
 ## What's here
 
 - **CLAUDE.md** — read first if you're an AI agent (operational protocol §0)
+<!-- RSCT-GOVERNANCE-IF universe -->
 - **docs/governance/** — LGPD, naming, DNS, retention rules
+<!-- RSCT-GOVERNANCE-ENDIF -->
 - **docs/diagrams/** — C4, deployment, DFD diagrams (drawio files)
 - **applications/** — one folder per app
+<!-- RSCT-GOVERNANCE-IF universe -->
 - **hosts/** — one folder per production host
 - **.universe.json** — metadata (org, registered apps)
+<!-- RSCT-GOVERNANCE-ENDIF -->
+<!-- RSCT-GOVERNANCE-IF notion -->
+- **.universe.json** — metadata (org, registered apps, where the governance lives)
+<!-- RSCT-GOVERNANCE-ENDIF -->
 
 ## How to use as a developer
 

@@ -1,5 +1,6 @@
 # [ORG_SLUG]-universe — Documentation Index
 
+<!-- RSCT-GOVERNANCE-IF universe -->
 ## Governance
 - [governance/document-control.md](governance/document-control.md)
 - [governance/canonical-sources-map.md](governance/canonical-sources-map.md)
@@ -7,10 +8,17 @@
 - [governance/lgpd-system-matrix.md](governance/lgpd-system-matrix.md)
 - [governance/naming-standards.md](governance/naming-standards.md)
 - [governance/retention-technical-annexes/](governance/retention-technical-annexes/)
+<!-- RSCT-GOVERNANCE-ENDIF -->
+<!-- RSCT-GOVERNANCE-IF notion -->
+## Governance
+In Notion: `governance.notion_url` in [../.universe.json](../.universe.json) is the root page.
+<!-- RSCT-GOVERNANCE-ENDIF -->
 
 ## Diagrams
 - [diagrams/README.md](diagrams/README.md) — list of diagrams and conventions
 
 ## Inventory
 - [../applications/](../applications/) — applications of [ORG_SLUG]
+<!-- RSCT-GOVERNANCE-IF universe -->
 - [../hosts/](../hosts/) — production hosts
+<!-- RSCT-GOVERNANCE-ENDIF -->

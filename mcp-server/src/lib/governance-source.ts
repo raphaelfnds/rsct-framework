@@ -4,6 +4,7 @@ import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
 import { spawnGitSyncBuffer } from './git-launch.js'
 import type { RsctConfig } from './project-root.js'
+import { canonicalNotionId, notionAnchors } from './notion-store.js'
 import { MAX_UNIVERSE_JSON_BYTES, getUniverse, type UniverseOptions, type UniverseResult } from './universe.js'
 import { EMPTY_GOVERNANCE_INDEX, type GovernanceSourceName } from './universe-content.js'
 
@@ -33,6 +34,8 @@ export interface GovernanceGitResult {
 
 export type GovernanceGit = (cwd: string, args: readonly string[], input: string, ceiling: string | null) => GovernanceGitResult
 
+export type GovernanceCopy = 'same' | 'behind' | 'differs' | 'unreadable' | 'absent'
+
 export interface GovernanceSource {
   source: GovernanceSourceName
   notionUrl: string | null
@@ -45,6 +48,10 @@ export interface GovernanceSource {
   shown: boolean
   lead: string | null
   notes: string[]
+  found: boolean
+  workingTree: Setting | null
+  copy: GovernanceCopy
+  fromDefaultBranch: boolean
 }
 
 export interface GovernedUniverse extends UniverseResult {
@@ -179,6 +186,22 @@ export function notionPage(value: unknown): { url: string; id: string } | null {
   const id = /(?:^|-)([0-9a-f]{32})$/i.exec(segment)?.[1]
   if (id === undefined) return null
   return { url: `https://${url.hostname}${url.pathname}`, id: id.toLowerCase() }
+}
+
+export function notionPageId(text: string): string | null {
+  return canonicalNotionId(text) ?? notionPage(text.trim())?.id ?? null
+}
+
+export function projectUniverseLink(projectRoot: string): { remote: string; roots: string[]; broken: boolean } {
+  try {
+    const path = join(projectRoot, '.rsct.json')
+    if (statSync(path).size > MAX_UNIVERSE_JSON_BYTES) return { remote: '', roots: [], broken: false }
+    const universe = (JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) as { universe?: unknown } | null)?.universe
+    const remote = (universe as { remote?: unknown } | null | undefined)?.remote
+    return { remote: typeof remote === 'string' ? remote.trim() : '', ...notionAnchors(universe) }
+  } catch {
+    return { remote: '', roots: [], broken: false }
+  }
 }
 
 function invalidSetting(problem: string, opts: { saysNotion?: boolean; fileLevel?: boolean } = {}): Setting {
@@ -388,6 +411,10 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
     shown: false,
     lead: null,
     notes: [],
+    found: versions.length > 0 || unread.length > 0 || working !== null,
+    workingTree: working,
+    copy: working === null ? 'absent' : working.fileLevel ? 'unreadable' : effective !== undefined && settingKey(working) === settingKey(effective.setting) ? 'same' : 'differs',
+    fromDefaultBranch: effective?.where === 'default branch',
   }
   if (effective === undefined) {
     if (!result.unread) return result
@@ -419,6 +446,7 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
     if (effective.where === 'default branch' && headVersion !== undefined && head !== null && main !== null && settingKey(headVersion.setting) !== settingKey(setting)) {
       const base = baseKey(git, head, main)
       if (base === settingKey(headVersion.setting)) {
+        if (result.copy === 'differs' && working !== null && settingKey(working) === base) result.copy = 'behind'
         result.notes.push("This copy of the universe does not have the change made in the default branch of its remote, and RSCT already follows that branch.")
       } else if (base === settingKey(setting)) {
         const sent = git(['for-each-ref', '--contains', head, '--format=%(refname)', 'refs/remotes'])
@@ -447,6 +475,20 @@ export function readGovernanceSource(universeRoot: string, run: GovernanceGit = 
     }
   }
   return result
+}
+
+export function choiceOnlyInThisCopy(universeRoot: string, source: GovernanceSource, run: GovernanceGit = defaultGovernanceGit): boolean {
+  if (source.copy !== 'differs' || !source.fromDefaultBranch || source.unread) return false
+  if (lstatSync(join(universeRoot, FILE), { throwIfNoEntry: false })?.isSymbolicLink() !== false) return false
+  const ceiling = governanceCeiling(nearestGitDir(universeRoot))
+  const changed = run(universeRoot, ['rev-list', '--full-history', '--remotes', '--not', UNIVERSE_DEFAULT_REF, '--', FILE], '', ceiling)
+  if (!changed.ok || /^(warning|error|fatal):/im.test(changed.stderr)) return false
+  const commits = changed.stdout.toString('utf8').split(/\s+/).filter((oid) => oid.length > 0)
+  if (commits.length === 0) return true
+  const read = run(universeRoot, ['cat-file', '--batch', '--follow-symlinks'], commits.map((oid) => `${oid}:./${FILE}\n`).join(''), ceiling)
+  const items = read.ok ? parseBatch(read.stdout, commits.length) : null
+  const followed = `${source.source}:${source.rootId ?? ''}`
+  return items !== null && items.every((item) => item?.type === 'blob' && settingKey(parseGovernanceSetting(item.body.toString('utf8'))) === followed)
 }
 
 function isDirectory(path: string): boolean {

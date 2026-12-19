@@ -16,7 +16,6 @@ function tmp(): string {
 function cfg(p: Partial<RsctConfig> = {}): RsctConfig {
   return { rsct_version: '1.0.0', app: { name: 'app-a', org: 'acme' }, ...p }
 }
-// Make a sibling app dir; with `org` it gets an RSCT .rsct.json, else bare.
 function mkApp(parent: string, name: string, org?: string): string {
   const d = join(parent, name)
   mkdirSync(d, { recursive: true })
@@ -39,16 +38,57 @@ function mkUniverse(parent: string, name: string, registered: string[]): string 
   )
   return uni
 }
-// Always probe an EMPTY home so the real ~/projetos/<org>-universe never leaks in.
 function opts() {
   return { home: tmp() }
 }
+
+describe('onboarding-detect — linked to a universe that is not on this machine (#164)', () => {
+  it('never offers to create a second one, with a sibling beside it or not', () => {
+    for (const universe of [{ remote: 'https://github.com/acme/acme-universe' }, { notion_roots: ['0123456789abcdef0123456789abcdef'] }, { notion_roots: 'a link pasted by hand' }]) {
+      for (const sibling of [true, false]) {
+        const parent = tmp()
+        const root = join(parent, 'acme-web')
+        mkdirSync(root)
+        const text = { ...cfg({ app: { name: 'acme-web', org: 'acme' } }), universe }
+        writeFileSync(join(root, '.rsct.json'), JSON.stringify(text))
+        if (sibling) mkApp(parent, 'acme-api', 'acme')
+        const d = detectOnboarding(cfg({ app: { name: 'acme-web', org: 'acme' }, universe: 'remote' in universe ? universe : {} }), root, opts())
+        expect(d.recommended_route, 'mutation: only universe.local counts as linked').toBe('none')
+        expect(d.situation).toBe('universe-configured-missing')
+        expect(d.hints.join(' ')).toContain('Do NOT offer to create another one')
+      }
+    }
+  })
+
+  it('counts the link of a .rsct.json that RSCT rejects for an empty local', () => {
+    const parent = tmp()
+    const root = join(parent, 'acme-web')
+    mkdirSync(root)
+    mkGitRemote(root, 'git@github.com:acme/acme-web.git')
+    writeFileSync(join(root, '.rsct.json'), JSON.stringify({ app: { name: 'acme-web', org: 'acme' }, universe: { local: '', remote: 'https://github.com/acme/acme-universe' } }))
+    mkApp(parent, 'acme-api', 'acme')
+    const d = detectOnboarding(null, root, opts())
+    expect(d.siblings).toHaveLength(1)
+    expect(d.recommended_route, 'mutation: the link read only from a config that passed').toBe('none')
+  })
+
+  it('a copy found beside the project is still offered', () => {
+    const parent = tmp()
+    mkUniverse(parent, 'acme-universe', [])
+    const root = mkApp(parent, 'acme-web', 'acme')
+    mkGitRemote(root, 'git@github.com:acme/acme-web.git')
+    writeFileSync(join(root, '.rsct.json'), JSON.stringify({ app: { name: 'acme-web', org: 'acme' }, universe: { remote: 'https://github.com/acme/acme-universe' } }))
+    const d = detectOnboarding(null, root, opts())
+    expect(d.discovered_universe_path, 'the copy has to be found, or the case proves nothing').not.toBeNull()
+    expect(d.recommended_route, 'mutation: the link looked at before the copy').toBe('offer-link-existing')
+  })
+})
 
 describe('onboarding-detect — universe≠app guard (G3)', () => {
   it('is_universe_repo short-circuits → is-universe/guard, no sibling scan', () => {
     const parent = tmp()
     const root = mkUniverse(parent, 'acme-universe', [])
-    mkApp(parent, 'acme-api', 'acme') // a real sibling that must NOT be scanned
+    mkApp(parent, 'acme-api', 'acme')
     const d = detectOnboarding(cfg({ app: { name: 'acme-universe', org: 'acme' } }), root, opts())
     expect(d.is_universe_repo).toBe(true)
     expect(d.situation).toBe('is-universe')
@@ -67,10 +107,6 @@ describe('onboarding-detect — universe≠app guard (G3)', () => {
   })
 })
 
-// #65 — before `.rsct.json` exists, `getUniverse` early-returns and `uni.available` is
-// false by construction, so `offer-link-existing` was unreachable pre-install. A fresh
-// project beside an existing universe was told to CREATE a second one over apps already
-// governed. These are the regressions; the guards live in universe.test.ts.
 describe('onboarding-detect — universe discovery before install (#65)', () => {
   it('T1 — the reported field state routes to link, keeping the siblings', () => {
     const parent = tmp()
@@ -80,19 +116,15 @@ describe('onboarding-detect — universe discovery before install (#65)', () => 
     mkdirSync(root, { recursive: true })
     mkGitRemote(root, 'https://github.com/acme/novo.git')
 
-    // config === null — the project has no .rsct.json yet, which is the whole point.
     const d = detectOnboarding(null, root, opts())
 
     expect(d.situation).toBe('has-universe-unlinked')
     expect(d.recommended_route).toBe('offer-link-existing')
     expect(d.discovered_universe_path).toBe(join(parent, 'acme-universe'))
-    // The promotion must not cost the caller the sibling list.
     expect(d.siblings.map((s) => s.dir)).toEqual(['acme-01', 'acme-02', 'acme-03'])
   })
 
   it('T8 — the promoted branch reports discovery WITHOUT claiming it resolved', () => {
-    // `universe.available` and `local_path` keep meaning exactly what `getUniverse`
-    // returned. Asserted together with the situation, or the test passes on main.
     const parent = tmp()
     mkUniverse(parent, 'acme-universe', [])
     const root = join(parent, 'novo')
@@ -106,8 +138,6 @@ describe('onboarding-detect — universe discovery before install (#65)', () => 
   })
 
   it('T7 — the link hint carries a real path on BOTH branches', () => {
-    // The route is reached from two places that populate opposite fields. Reading either
-    // one alone prints "A universe was found at null" on the other.
     const p1 = tmp()
     mkUniverse(p1, 'acme-universe', [])
     const preInstall = join(p1, 'novo')
@@ -130,10 +160,6 @@ describe('onboarding-detect — universe discovery before install (#65)', () => 
   })
 
   it('T2 — discovery survives past the sibling cap', () => {
-    // MAX_SIBLINGS is 50 and the scan's own universe check sits after the break, so a
-    // discovery folded into that loop would miss a universe that sorts late. The fixture
-    // names siblings `acme-NN` on purpose: with `app-NN` the universe lands at readdir
-    // index 0 and the test would pass under its own mutation.
     const parent = tmp()
     for (let i = 1; i <= 52; i++) mkApp(parent, `acme-${String(i).padStart(2, '0')}`, 'acme')
     mkUniverse(parent, 'acme-universe', [])
@@ -157,12 +183,9 @@ describe('onboarding-detect — universe discovery before install (#65)', () => 
   })
 
   it('T10 — a repo that IS a universe short-circuits even when one IS discoverable', () => {
-    // The root must not itself be a candidate basename, or the sibling is never the thing
-    // being raced against and the guard wins by default — the test would then pass with
-    // the guard demoted below discovery, which is the mutation it exists to catch.
     const parent = tmp()
     const root = mkUniverse(parent, 'acme-governance', [])
-    mkUniverse(parent, 'acme-universe', []) // genuinely discoverable for org `acme`
+    mkUniverse(parent, 'acme-universe', [])
     mkApp(parent, 'acme-01', 'acme')
     const d = detectOnboarding(cfg({ app: { name: 'acme-governance', org: 'acme' } }), root, opts())
     expect(d.recommended_route).toBe('guard-universe-repo')
@@ -252,10 +275,10 @@ describe('onboarding-detect — git_remote fallback is ADVISORY (R5)', () => {
   it('an rsct_json sibling with a DIFFERENT org is NOT rescued by git_remote', () => {
     const parent = tmp()
     const root = mkApp(parent, 'acme-api')
-    const sib = mkApp(parent, 'mislabeled', 'globex') // rsct says globex
-    mkGitRemote(sib, 'git@github.com:acme/mislabeled.git') // git says acme
+    const sib = mkApp(parent, 'mislabeled', 'globex')
+    mkGitRemote(sib, 'git@github.com:acme/mislabeled.git')
     const d = detectOnboarding(cfg({ app: { name: 'acme-api', org: 'acme' } }), root, opts())
-    expect(d.siblings).toEqual([]) // rsct_json org wins → not ours
+    expect(d.siblings).toEqual([])
   })
 })
 
@@ -335,11 +358,7 @@ describe('onboarding-detect — traversal / fail-graceful', () => {
     const parent = tmp()
     const root = mkApp(parent, 'acme-api')
     mkApp(parent, 'acme-web', 'acme')
-    // A .universe.json-bearing dir whose name is NOT `<org>-universe`, so
-    // getUniverse's name-based probe won't auto-resolve it → the SIBLING SCAN
-    // runs and must skip it via isUniverseDir (never list it as an app).
     mkUniverse(parent, 'acme-governance', ['app-x'])
-    // a symlink to a same-org app — must be skipped (best-effort; Windows may EPERM)
     const realApp = mkApp(tmp(), 'acme-linked', 'acme')
     let symlinkMade = true
     try {
@@ -349,7 +368,7 @@ describe('onboarding-detect — traversal / fail-graceful', () => {
     }
     const d = detectOnboarding(cfg({ app: { name: 'acme-api', org: 'acme' } }), root, opts())
     expect(d.situation).toBe('siblings-no-universe')
-    expect(d.siblings.map((s) => s.dir)).not.toContain('acme-governance') // universe dir skipped
+    expect(d.siblings.map((s) => s.dir)).not.toContain('acme-governance')
     expect(d.siblings.map((s) => s.dir)).toContain('acme-web')
     if (symlinkMade) expect(d.siblings.map((s) => s.dir)).not.toContain('acme-symlinked')
   })
@@ -362,7 +381,7 @@ describe('onboarding-detect — traversal / fail-graceful', () => {
     writeFileSync(join(bad, '.rsct.json'), 'not json {')
     mkApp(parent, 'acme-web', 'acme')
     const d = detectOnboarding(cfg({ app: { name: 'acme-api', org: 'acme' } }), root, opts())
-    expect(d.siblings.map((s) => s.dir)).toEqual(['acme-web']) // broken excluded, no throw
+    expect(d.siblings.map((s) => s.dir)).toEqual(['acme-web'])
   })
 
   it('CRLF .git/config and origin-vs-upstream resolve the origin org', () => {
@@ -370,7 +389,6 @@ describe('onboarding-detect — traversal / fail-graceful', () => {
     const root = mkApp(parent, 'acme-api')
     const sib = join(parent, 'acme-web')
     mkdirSync(join(sib, '.git'), { recursive: true })
-    // origin = acme, upstream = globex, with CRLF line endings
     const conf =
       '[remote "upstream"]\r\n\turl = git@github.com:globex/acme-web.git\r\n' +
       '[remote "origin"]\r\n\turl = git@github.com:acme/acme-web.git\r\n'
@@ -394,10 +412,10 @@ describe('onboarding-detect — accepted false-positive + guards', () => {
   it('org-2024 vs org-2025 collapse to the same key (documented accepted FP)', () => {
     const parent = tmp()
     const root = mkApp(parent, 'acme-api')
-    mkApp(parent, 'acme-web', 'acme-2025') // self org normalizes to "acme" too
+    mkApp(parent, 'acme-web', 'acme-2025')
     const d = detectOnboarding(cfg({ app: { name: 'acme-api', org: 'acme-2024' } }), root, opts())
-    expect(d.app.org).toBe('acme') // -\d* stripped
-    expect(d.siblings.map((s) => s.dir)).toEqual(['acme-web']) // collapse → matched
+    expect(d.app.org).toBe('acme')
+    expect(d.siblings.map((s) => s.dir)).toEqual(['acme-web'])
   })
 
   it('no derivable org (config=null, no .git remote) → no sibling scan', () => {
@@ -426,12 +444,11 @@ describe('onboarding-detect — parseGitRemoteOrg (documented scope)', () => {
     expect(parseGitRemoteOrg('ssh://git@host.com:2222/acme/repo.git')).toBe('acme')
     expect(parseGitRemoteOrg('git://github.com/acme/repo.git')).toBe('acme')
     expect(parseGitRemoteOrg('git@gitlab.com:group/subgroup/repo.git')).toBe('group')
-    expect(parseGitRemoteOrg('https://github.com/acme/repo/')).toBe('acme') // trailing slash
-    expect(parseGitRemoteOrg('git@github.com:acme/repo')).toBe('acme') // no .git
-    // out of scope → null
+    expect(parseGitRemoteOrg('https://github.com/acme/repo/')).toBe('acme')
+    expect(parseGitRemoteOrg('git@github.com:acme/repo')).toBe('acme')
     expect(parseGitRemoteOrg('file:///home/x/repo')).toBeNull()
     expect(parseGitRemoteOrg('C:\\Users\\x\\repo')).toBeNull()
-    expect(parseGitRemoteOrg('git@host:onlyrepo')).toBeNull() // no org/repo split
+    expect(parseGitRemoteOrg('git@host:onlyrepo')).toBeNull()
     expect(parseGitRemoteOrg('')).toBeNull()
   })
 })

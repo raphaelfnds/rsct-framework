@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
-import { getGovernedUniverse, notionPage } from '../lib/governance-source.js'
+import { getGovernedUniverse, notionPageId } from '../lib/governance-source.js'
 import { NotionClient, notionFailureMessage, type NotionTransport } from '../lib/notion-api.js'
 import { seenIds, walkGovernance, type WalkResult } from '../lib/notion-governance.js'
 import { resolveProjectRoot } from '../lib/project-root.js'
-import { NOTION_KEY_SHAPE, canonicalNotionId, notionHome, readNotionKey, updateStoredIds, writeNotionKey } from '../lib/notion-store.js'
+import { NOTION_KEY_SHAPE, notionHome, readNotionKey, updateStoredIds, writeNotionKey } from '../lib/notion-store.js'
 
 const WALK_BUDGET = 20_000
 const WALK_DEADLINE_MS = 6 * 60 * 60 * 1000
@@ -66,10 +66,6 @@ export function universeRootFor(cwd: string): string | null {
   } catch {
     return null
   }
-}
-
-function rootFrom(text: string): string | null {
-  return canonicalNotionId(text) ?? notionPage(text.trim())?.id ?? null
 }
 
 const ESCAPE = String.fromCharCode(27)
@@ -233,7 +229,7 @@ export async function runNotionKey(args: readonly string[], io: NotionKeyIO): Pr
   const linked = io.universeRoot(io.cwd)
   let root: string | null
   if (positional.length === 1) {
-    root = rootFrom(positional[0]!)
+    root = notionPageId(positional[0]!)
     if (root === null) {
       io.stderr.write('That is not the link or id of a Notion page.\n')
       return 2
@@ -246,7 +242,7 @@ export async function runNotionKey(args: readonly string[], io: NotionKeyIO): Pr
       io.stderr.write('Cancelled. Nothing was saved.\n')
       return 130
     }
-    root = rootFrom(line)
+    root = notionPageId(line)
     if (root === null) {
       io.stderr.write('That is not the link or id of a Notion page. Nothing was saved.\n')
       return 2
