@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.31.0] - 2026-12-19
+
 ### Added
 
 - **The org chooses where its governance lives: in the universe (git) or in Notion** (#164, ADR-058).
