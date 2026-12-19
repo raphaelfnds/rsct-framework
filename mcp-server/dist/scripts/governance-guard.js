@@ -1256,7 +1256,11 @@ HEAD:./${FILE}
     unread: unread.length > 0,
     shown: false,
     lead: null,
-    notes: []
+    notes: [],
+    found: versions.length > 0 || unread.length > 0 || working !== null,
+    workingTree: working,
+    copy: working === null ? "absent" : working.fileLevel ? "unreadable" : effective !== void 0 && settingKey(working) === settingKey(effective.setting) ? "same" : "differs",
+    fromDefaultBranch: effective?.where === "default branch"
   };
   if (effective === void 0) {
     if (!result.unread) return result;
@@ -1286,6 +1290,7 @@ HEAD:./${FILE}
     if (effective.where === "default branch" && headVersion !== void 0 && head !== null && main !== null && settingKey(headVersion.setting) !== settingKey(setting)) {
       const base = baseKey(git2, head, main);
       if (base === settingKey(headVersion.setting)) {
+        if (result.copy === "differs" && working !== null && settingKey(working) === base) result.copy = "behind";
         result.notes.push("This copy of the universe does not have the change made in the default branch of its remote, and RSCT already follows that branch.");
       } else if (base === settingKey(setting)) {
         const sent = git2(["for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes"]);
