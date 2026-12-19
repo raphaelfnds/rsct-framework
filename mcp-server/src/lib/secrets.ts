@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { DIALOG_UNCUT, specLabel } from './dialog-text.js'
 
 export const MASK_PLACEHOLDER = '***MASKED***'
 
@@ -160,6 +161,17 @@ export function scanDiffForSecrets(
 export function holdsSecret(text: string, extraPatterns: ReadonlyArray<ExtraPattern> = []): boolean {
   const lines = text.split(/\r\n|\r|\n/)
   return scanDiffForSecrets(['diff --git a/text b/text', '+++ b/text', `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n'), extraPatterns).length > 0
+}
+
+const ADDRESS_WITH_LOGIN = /:\/\/[^/?#\s@:]*:[^/?#\s@]+@|https?:\/\/[^/?#\s@]+@/i
+
+export function looksSecret(value: string, extra: ReadonlyArray<ExtraPattern>, shown: string = specLabel(value, DIALOG_UNCUT)): boolean {
+  const both = `${value}\n${shown}`
+  return ADDRESS_WITH_LOGIN.test(both) || holdsSecret(both, extra)
+}
+
+export function someLineLooksSecret(text: string, extra: ReadonlyArray<ExtraPattern>): boolean {
+  return looksSecret(text, extra, text.split(/\r\n|\r|\n/).map((line) => specLabel(line, DIALOG_UNCUT)).join('\n'))
 }
 
 export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = []): DiffScanner {

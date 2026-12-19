@@ -50,7 +50,7 @@ const BACKSLASH = String.fromCharCode(92)
 const NETWORK_ROOT = BACKSLASH + BACKSLASH
 const GIT_BASH_DRIVE = /^\/([A-Za-z])\/(.*)$/
 
-function asTheClientReads(path: string, deps: ScopePathDeps): string {
+export function asTheClientReads(path: string, deps: ScopePathDeps): string {
   if (deps.sep !== BACKSLASH) return path
   const drive = GIT_BASH_DRIVE.exec(path)
   return drive === null ? path : `${drive[1]}:${BACKSLASH}${drive[2]}`

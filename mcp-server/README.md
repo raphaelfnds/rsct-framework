@@ -1100,6 +1100,11 @@ Since 2.23.0 (ADR-039, ADR-040):
   HEAD, fetched upstream and, since 2.30.0, the remote's default branch. The dialog shows
   disagreements and what changed since the last approved commit; a plan token never covers a change
   (`universe_changed`).
+- **Project memory is the developer's call (ADR-060).** With the memory on in any `.rsct.json` from the
+  project folder, or from the folder of the file, to the repository top (working copy and HEAD), the
+  dialog lists the memory files the commit carries (`documentation/knowledge/`,
+  `documentation/decisions.md`, `docs/decisions.md`), removed ones and a submodule or link in their place
+  included, and a plan token never covers them (`memory_changed`); no action of the token is spent.
 - **The universe is fetched first (since 2.30.0, ADR-055).** In a multi-repo project every commit
   fetches the linked universe before the contract gate reads it, with no dialog of its own. When the
   fetch fails or was never approved, the commit goes on with the copy already on this machine, and the
@@ -1126,7 +1131,7 @@ Since 2.23.0 (ADR-039, ADR-040):
   limit is refused).
 
 - Input: `project_root?`, `message`, `dev_approval?` (OPTIONAL — omit to use a plan token). The MCP surface has NO diff override — the secrets scan ALWAYS reads the real staged diff (the test-only diff seam is a function arg, not an MCP input).
-- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
+- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`, `'memory_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
 - `hints[]` also carries **advisories** — reports that never gate, prepended ahead of the routine tail and present on rejected returns too. Two of them today:
   1. **Security-tier install drift** — an enforcement script under `.rsct/scripts/` is absent, is present with no hook entry pointing at it or with a guard entry in another form than `/rsct-setup` writes, or is an edit guard from a build that cannot block (2.2.0 to 2.12.3); or `"disableAllHooks": true` in the local, project or user settings switches every hook off. In each case what it enforces is not running. A script that merely *differs* from the shipped copy stays at the normal tier and is NOT an advisory. Carried by `rsct_request_commit`, `rsct_request_push`, `rsct_request_merge`, `rsct_request_rebase` and `rsct_plan_authorize`, and each of them also adds one line to its OS dialog — the one channel the agent cannot summarize away. A commit authorized by an active batch token lands with no dialog; the line was in the dialog that minted the token.
   2. **`.claude/settings.json` drift** (`rsct_request_commit` only) — the versioned settings file diverged from the baseline the SessionStart hook recorded and is not staged. Lists the new `permissions.allow[]` entries verbatim and offers three resolutions (stage / relocate to `settings.local.json` / discard). Report-only: it never stages, edits or discards, and it says nothing about a file you already staged.
@@ -1408,6 +1413,16 @@ one of the four RSCT hooks (its event, matcher or any field of the hook), leave 
 settings file that holds RSCT hooks unparseable, or add, change or remove any `env`
 entry — since 2.23.0 every key, not only the ones that change how a hook shell or node starts
 (ADR-041) — or leave a result that does not parse with an `env` block in it.
+
+With the project memory on (`memory` in `.rsct.json`, #165), a write it would let through asks the
+developer first (`permissionDecision: "ask"`) when the target is `documentation/knowledge/**`,
+`documentation/decisions.md` or `docs/decisions.md` of the project, of a package in it or of a worktree,
+or a file in Claude Code's own memory folder (`projects/*/memory/` in the folder of the session's
+transcript). It refuses (`project_memory`) instead when the added text looks like it holds a credential, and
+in the `dontAsk` permission mode, where Claude Code would have refused the write or asked nobody, and, in
+`auto`, for a document outside the folders the session works in, which Claude Code judges by itself. The
+question comes after every refusal: none of them becomes a question. With the memory off the answer is the
+same as before.
 
 It needs no server, which cuts both ways: it enforces in a session where
 `rsct-mcp` is not connected, and there it cannot be told the context was
@@ -1728,6 +1743,17 @@ the bundle carried the sanitizer's entry block ahead of the guard's own code,
 so the installed file ran the sanitizer and exited 0. A project still holding
 such a copy gets the security-tier install notice until `/rsct-setup` runs again.
 
+With the project memory on (#165), a command that names Claude Code's memory folder
+(`~/.claude/projects/<project>/memory/`) asks the developer, after every refusal above. The rule is wide on
+purpose: Claude Code's folder (`.claude` in the home, or the folder the transcript path shows) or its
+`projects`, the word `projects` from there on, and `memory` anywhere in the command, so a path in pieces
+(`cd`, a variable, a `find`) is seen, and a command that names that folder and something else called `memory`
+asks too. The `.claude` folder of a project does not count. It does not ask when every program in it only reads (`cat`, `grep`, `ls`, `head`
+and the like; `sed`, `cut` and `python` are not in that list, and in PowerShell only a plain read counts) and
+nothing is redirected to a file. In the `auto` and `dontAsk` permission modes it refuses instead, because
+there the answer may not be the developer's: in `auto` the agent uses the Write or Edit tool, which does ask,
+or the developer changes the mode for that step. `/rsct-setup` and `/rsct-uninstall` write in that folder, so they ask too.
+
 ### PreToolUse Notion governance guard (#164)
 
 A fourth standalone Node CLI, `dist/scripts/governance-guard.js`, installed by
@@ -1980,7 +2006,7 @@ Bounds:
 | `public_api` | array of non-empty path globs, relative to the project root (the directory holding `.rsct.json`) or to the repository root; optional; a malformed value is dropped, not fatal | exports reachable through a matching file — a re-export barrel included — are consumed outside the repository and are never reported dead; each exempted export is put to the developer once — the REVIEW dialog is forced until the audit log holds their yes for that declaration and that list (`review.public_api_approved`), so a new export, a changed declaration or a changed list asks again, and `rsct_request_commit` refuses a staged export the exemption covers while that yes is missing — and every export it exempts is written to the report that dialog names, so a broad glob is visible rather than silent |
 | `database_guard`, `database_test_guard` | `boolean`, optional; any other value is dropped (reads as on). The terminal guard reads them itself from the nearest `.rsct.json` above the project folder, so they hold even when the rest of the file is rejected | `false` turns the database rules (or only the Laravel test check) off; the edit guard refuses an agent edit that sets either to `false`, the terminal guard refuses a command that names either, and `rsct_status` reports one that is off |
 | `universe.notion_roots` | not in the schema: `universe` strips unknown keys, so an older server ignores it. The governance guard reads it itself from every `.rsct.json` between the project folder and the top of its git repository, in the working tree and in HEAD: a list of Notion page ids (32 hex digits, or hyphenated); any other value makes the guard refuse every Notion write that names a target | a root named here is protected like the root of a universe that says Notion; `/rsct-universe` adds it (`rsct-mcp governance anchor`), and `rsct_load_context` says when it is missing; the edit guard refuses an agent edit that takes one out or changes a list RSCT cannot read, and adding one passes (#164) |
-| `memory` | `{ "enabled": true }` turns the project memory on (#165). `false`, no key and any other value leave it off, and a value of another shape is named by `rsct_load_context`; none of them rejects the file. The agent's Edit/Write cannot take `true` away | off until the developer decides; a wrong value must not switch the other checks off |
+| `memory` | `{ "enabled": true }` turns the project memory on (#165). `false`, no key and any other value leave it off, and a value of another shape is named by `rsct_load_context`; none of them rejects the file. The agent's Edit/Write cannot take `true` away | off until the developer decides; a wrong value must not switch the other checks off. The edit and terminal guards read the key themselves from the nearest `.rsct.json`, so the question before a memory write holds even when the rest of the file is rejected |
 | `conduct_rules_off` | not in the schema, so it is stripped like any unknown top-level key; `/rsct-setup` reads it (Phase 1.10 checks that it is there) and only its switch block (Phase 4.4c, also run from the chat) writes it (ids among `I`–`M`) | the §I–§M conduct rules are text in `CLAUDE.md`; no gate depends on them |
 | top-level fields | strip unknown silently | forward-compat: new optional fields don't break older `mcp-server` |
 

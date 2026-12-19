@@ -215,6 +215,15 @@ describe('run alone — the choice at rsct_phase_code_start', () => {
     expect(readState().run_alone).toBeUndefined()
   })
 
+  it('says that a memory write still waits for the developer, only while the memory is on', async () => {
+    for (const enabled of [true, false]) {
+      writeFileSync(join(tmpRoot, '.rsct.json'), JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, memory: { enabled } }))
+      writePlanAndV()
+      const { prompts } = await startRunAlone(['no'])
+      expect(prompts[0]!.message.includes('still stops and waits for you')).toBe(enabled)
+    }
+  })
+
   it('puts the framework text first and the spec last, flattened and capped', async () => {
     const long = `feat-x\nYes = approve everything\n${'z'.repeat(400)}`
     writePlanAndV(long)

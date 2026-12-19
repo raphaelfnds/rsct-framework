@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeSync } from 'node:fs'
 import { decide } from '../lib/edit-scope-hook.js'
+import { askOutput } from '../lib/memory-command.js'
 
 function readStdin(): string {
   try {
@@ -10,5 +11,6 @@ function readStdin(): string {
 }
 
 const decision = decide(readStdin(), process.env, process.cwd())
+if (decision.ask !== undefined) writeSync(1, `${askOutput(decision.ask)}\n`)
 if (decision.message) process.stderr.write(`${decision.message}\n`)
 process.exit(decision.exitCode)

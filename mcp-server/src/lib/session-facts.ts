@@ -6,7 +6,7 @@ import { DIALOG_UNCUT, specLabel } from './dialog-text.js'
 import { safeGitRead } from './git.js'
 import { sameDirectory } from './repo-anchor.js'
 import type { RsctConfig } from './project-root.js'
-import { compileExtraPatterns, holdsSecret, type ExtraPattern } from './secrets.js'
+import { compileExtraPatterns, looksSecret, type ExtraPattern } from './secrets.js'
 
 export const SESSION_RECORD_SAVED = 'session_record.saved'
 
@@ -19,7 +19,6 @@ const PHASE_EVENT = /^(research|spec|verification|code|test|review)\.(start|comp
 const STOPPED_EVENT = /^(.+)\.(rejected|declined|mutation_failed)$/
 const ROUTINE_HEAD_MOVES = /^(?:checkout|clone|Branch|rebase|pull --rebase)\b/
 const STAYS_AT_HEAD = 'reset: moving to HEAD'
-const ADDRESS_WITH_LOGIN = /:\/\/[^/?#\s@:]*:[^/?#\s@]+@|https?:\/\/[^/?#\s@]+@/i
 const REBASE_DONE = /^rebase\b.*\bfinish/
 
 interface LogLine {
@@ -132,11 +131,6 @@ function tally(names: readonly string[]): string {
 function several(names: readonly string[]): string {
   const more = names.length - NAMES_SHOWN
   return `${names.slice(0, NAMES_SHOWN).join(', ')}${more > 0 ? ` … and ${more} more` : ''}`
-}
-
-export function looksSecret(value: string, extra: ReadonlyArray<ExtraPattern>): boolean {
-  const both = `${value}\n${specLabel(value, DIALOG_UNCUT)}`
-  return ADDRESS_WITH_LOGIN.test(both) || holdsSecret(both, extra)
 }
 
 function resetKind(projectRoot: string, move: HeadMove, moves: readonly HeadMove[]): 'stays' | 'onward' | 'leaves' {

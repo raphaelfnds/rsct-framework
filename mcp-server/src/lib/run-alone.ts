@@ -20,7 +20,7 @@ import {
   type RunAloneBlock,
   type RunAlonePendingEntry,
 } from './phase-scope.js'
-import type { RsctConfig } from './project-root.js'
+import { memoryEnabled, type RsctConfig } from './project-root.js'
 import { anchorFor, sameDirectory } from './repo-anchor.js'
 import { gateRequest, inferRejectKind, type GateRejectKind } from './request-gate.js'
 import { specLabel } from './dialog-text.js'
@@ -68,13 +68,14 @@ export function startWouldBeRefused(state: PhaseState, specRef: string, specSlug
   return leftoverTaskSlug(state, 'code', specRef, specSlug) !== null
 }
 
-function runAloneChoiceDialog(projectRoot: string, specSlug: string, warningLine: string | null): DialogOptions {
+function runAloneChoiceDialog(projectRoot: string, specSlug: string, warningLine: string | null, remembers: boolean): DialogOptions {
   return {
     title: 'RSCT — run alone?',
     message:
       'Let the agent run code → tests → review on its own and stop before the commit?' +
       (warningLine ? `\n${warningLine}` : '') +
       '\n\nCode and tests close with no dialog. When you are back, you approve each phase in its own dialog — code, tests, review — before any commit.' +
+      (remembers ? ' The project memory is on: a write to the decisions or the knowledge files still stops and waits for you.' : '') +
       gateDialogFooter(projectRoot) +
       `\nSpec: '${specLabel(specSlug)}'`,
   }
@@ -118,7 +119,7 @@ export async function gateRunAloneChoice(args: {
     approval: args.devApproval,
     forceDialog: true,
     forceDialogReason: "running code, tests and review with no dialog is the developer's choice alone",
-    dialog: runAloneChoiceDialog(args.projectRoot, args.specSlug, advisory.dialogLine),
+    dialog: runAloneChoiceDialog(args.projectRoot, args.specSlug, advisory.dialogLine, memoryEnabled(args.config)),
     projectRoot: args.projectRoot,
     ...(args.config?.approval_modes !== undefined && { approvalModes: args.config.approval_modes }),
     auditConfig: args.config?.audit,

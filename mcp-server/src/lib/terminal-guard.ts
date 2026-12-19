@@ -4891,6 +4891,22 @@ export function judgeCommand(text: string, options: JudgeOptions = {}): Terminal
   return isDeny(v) ? v : (ctx.late.verdict ?? ALLOW)
 }
 
+const NO_PROGRAM = new Set(['for', 'done', 'fi', 'true', ':', 'pwd', 'exit'])
+
+export function commandOnlyReads(text: string, dialect: ShellDialect, depth = 0): boolean {
+  if (depth > MAX_DEPTH) return false
+  const lexed = lex(text, dialect)
+  if (!lexed.nested.every((n) => commandOnlyReads(n.text, n.dialect, depth + 1))) return false
+  const moves = dialect === 'powershell' ? POWERSHELL_FOLDER_CHANGES : BASH_FOLDER_CHANGES
+  return splitCommands(lexed.tokens).every((command) => {
+    if (command.tokens.some((t) => t.kind === 'word' && t.redirect === true && t.stdin !== true && !isNullTarget(t.value))) return false
+    const program = wordsOf(command.tokens).find((w) => !SHELL_KEYWORDS.has(w.value) && !(dialect === 'bash' && ASSIGNED.test(w.value)))
+    if (program === undefined) return true
+    const name = programName(program.value)
+    return READ_ONLY_PROGRAMS.has(name) || moves.has(name) || NO_PROGRAM.has(name)
+  })
+}
+
 function denySlow(): TerminalVerdict {
   return deny(DENY_SLOW)
 }
