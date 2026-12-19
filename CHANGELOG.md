@@ -14,6 +14,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The org chooses where its governance lives: in the universe (git) or in Notion** (#164, ADR-058).
+  `/rsct-universe`, run inside the universe, asks and records the answer in `.universe.json`; the
+  default is the universe, and nothing changes for an org that keeps it. With Notion, where directors
+  and managers can edit, the universe keeps contracts, the app registry and diagrams, and
+  `docs/governance/` and `hosts/` are not created. In a project, `/rsct-universe` writes section 0 of
+  `CLAUDE.md` for the source in effect and records the root page in `.rsct.json`. The change takes
+  effect when it is merged into the universe's default branch and synced. The steps are in
+  `docs/multi-repo.md`, "Governance in Notion".
+- `rsct_get_universe` reads the governance pages from Notion, read-only, with a key each developer
+  saves once with `rsct-mcp notion-key` in their own terminal. It lists what it did not read, and
+  without a key it names the root page and the claude.ai Notion connector. Text it returns goes to the
+  session's model: keep no credentials in those pages (#164).
+- `rsct-mcp governance read|set|anchor`, which `/rsct-universe` uses to read and record the source
+  without touching the rest of the file (#164).
+- `rsct_load_context` says to run `/rsct-universe` when section 0 still points at `docs/governance/` or
+  `.rsct.json` does not name the root page (#164).
 - **The agent cannot change the org's governance in Notion** (#164, ADR-057). A new PreToolUse hook,
   `governance-guard.js`, runs on every tool whose name holds "notion" in any letter case. When a
   universe of the project keeps its governance in Notion, `.rsct.json` names a governance root, or this
@@ -49,6 +65,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Upgrading:** before an org moves its governance to Notion, every developer updates RSCT on every
+  machine. An older server ignores the choice and suggests creating `docs/governance/`, and an older
+  `/rsct-universe` can drop the recorded root page from `.rsct.json` (#164).
 - **Upgrading:** `/rsct-setup` installs the governance guard (Phase 4.V.e2) in every project, and until
   it runs `rsct_status` reports the guard missing as enforcement not running (#164). The guard needs
   Claude Code 2.1.274 or later: an older one does not say which server a tool comes from, so the guard
@@ -85,6 +104,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unwrap into more than 256 programs, or into more than 64 from one word and the 64 words after it, is
   refused. A long command read in dozens of ways can take the guard seconds, and past its 5 s budget it
   is refused, as any command it cannot judge in time (#164).
+
+### Fixed
+
+- `/rsct-universe` no longer writes an empty `local` or `remote` in `.rsct.json`, which made RSCT answer
+  as if the project did not use it, and stops when it finds one (#164).
+- A project linked to a universe that is not on the machine is no longer offered a new one:
+  `/rsct-universe` asks for a path, a clone or remote-only access, and `rsct_detect_onboarding` answers
+  `universe-configured-missing` (#164).
 
 ## [2.30.0] - 2026-12-14
 

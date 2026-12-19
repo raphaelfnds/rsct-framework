@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, parse, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  choiceOnlyInThisCopy,
   defaultGovernanceGit,
   getGovernedUniverse,
   governanceCeiling,
@@ -78,9 +79,9 @@ function repo(text: string, sub = ''): { top: string; universe: string; first: s
   return { top, universe, first: commit(top, 'universe') }
 }
 
-function project(universe: string, claudeMd?: string): string {
+function project(universe: string, claudeMd?: string, roots?: unknown): string {
   const dir = tmp()
-  put(dir, '.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'api', org: 'acme' }, universe: { local: universe } }))
+  put(dir, '.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'api', org: 'acme' }, universe: { local: universe, ...(roots === undefined ? {} : { notion_roots: roots }) } }))
   if (claudeMd !== undefined) put(dir, 'CLAUDE.md', claudeMd)
   return dir
 }
@@ -738,6 +739,32 @@ describe('readGovernanceSource: which version decides', () => {
     expect(r).toMatchObject({ source: 'notion', unread: false, diverges: false, notes: [] })
   })
 
+  it('what git could not read from the remote never makes a choice "only here"', () => {
+    const dir = tmp()
+    put(dir, '.universe.json', universeJson(NOTION_A))
+    const asked: string[] = []
+    const onlyHere = (changed: GovernanceGitResult, files: GovernanceGitResult = ok('')): boolean => {
+      const answer = batch([commitItem(C1), commitItem(C1), blobItem(universeJson()), blobItem(universeJson())])
+      const run: GovernanceGit = (_cwd, args, input) => {
+        asked.push(args[0] ?? '')
+        return args[0] === 'rev-list' ? changed : args[0] !== 'cat-file' ? failed(128, 'fatal: unexpected') : input.startsWith(`${C2}:`) ? files : ok(answer)
+      }
+      const source = readGovernanceSource(dir, run)
+      expect(asked, 'mutation: asked in every read, also by the guard').not.toContain('rev-list')
+      const only = choiceOnlyInThisCopy(dir, source, run)
+      expect(asked.splice(0).filter((name) => name !== 'cat-file')).toEqual(['rev-list'])
+      return only
+    }
+    const commit = ok(`${C2}\n`)
+    expect(onlyHere(ok(''))).toBe(true)
+    expect(onlyHere(commit, ok(batch([blobItem(universeJson())])))).toBe(true)
+    expect(onlyHere(failed(128, 'fatal: bad object origin/main')), 'mutation: a list git refused taken for no change').toBe(false)
+    expect(onlyHere(failed(-1, 'git was stopped (ETIMEDOUT)')), 'mutation: a git that was stopped taken for no change').toBe(false)
+    expect(onlyHere({ ...ok(''), stderr: 'warning: ignoring broken ref refs/remotes/origin/main\n' }), 'mutation: a ref git skipped taken for no change').toBe(false)
+    expect(onlyHere(commit, failed(128, 'fatal: bad object')), 'mutation: commits git refused to read taken for none').toBe(false)
+    expect(onlyHere(commit, ok(`${C2}:./.universe.json missing\n`)), 'mutation: a file a partial clone does not have taken for no change').toBe(false)
+  })
+
   it('the version both share tells who changed it; when it cannot be read, the note does not guess', () => {
     const dir = tmp()
     put(dir, '.universe.json', universeJson())
@@ -1053,9 +1080,65 @@ describe('rsct_status and rsct_load_context with the governance source', () => {
 
   it('section 0 still pointing at docs/governance/ is flagged when the source is Notion', async () => {
     const { universe } = repo(universeJson(NOTION_A))
-    const out = await loadContextHandler({ project_root: project(universe, SECTION) })
-    expect(out.next_action_hints.join('\n')).toContain(`The universe's governance lives in Notion (root page ${ROOT_A}), but section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe, which is no longer read.`)
-    expect(out.next_action_hints.join('\n')).not.toContain('re-run /rsct-universe')
+    const out = await loadContextHandler({ project_root: project(universe, SECTION, [ROOT_A]) })
+    const hint = out.next_action_hints.join('\n')
+    expect(hint).toContain(`The universe's governance lives in Notion (root page ${ROOT_A}), but section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe, which is no longer read.`)
+    expect(hint, 'mutation: the way out left out').toContain('run /rsct-universe in this project')
+    expect(hint, 'mutation: an anchor that is there told as missing').not.toContain('notion_roots')
+  })
+
+  it('a project whose .rsct.json does not name the root page is told, once, with section 0', async () => {
+    const { universe } = repo(universeJson(NOTION_A))
+    const about = async (claudeMd: string | undefined, roots: unknown): Promise<string[]> =>
+      (await loadContextHandler({ project_root: project(universe, claudeMd, roots) })).next_action_hints.filter((h) => h.includes('lives in Notion (root page') && h.includes(', but '))
+    expect(await about(undefined, [ROOT_A])).toEqual([])
+    const old = await about(undefined, [ROOT_B])
+    expect(old, 'mutation: any root taken for the current one').toHaveLength(1)
+    expect(old[0]).toContain("universe.notion_roots in this project's .rsct.json does not name that page")
+    expect(old[0]).not.toContain('section 0 of')
+    const both = await about(SECTION, undefined)
+    expect(both, 'mutation: one hint for each reason').toHaveLength(1)
+    expect(both[0]).toContain('which is no longer read; also, universe.notion_roots')
+    expect((await about(undefined, 'x'))[0]).toContain('the developer has to fix it by hand')
+  })
+
+  it('with no copy of the universe, the root pages .rsct.json names are told, and never "no universe"', async () => {
+    const bare = (universeBlock: unknown): string => {
+      const dir = tmp()
+      put(dir, '.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'api', org: 'zz-none' }, universe: universeBlock }))
+      return dir
+    }
+    for (const block of [{ remote: 'https://github.com/zz/zz-universe', notion_roots: [ROOT_B, ROOT_A] }, { local: join(tmp(), 'gone'), notion_roots: [ROOT_B, ROOT_A] }]) {
+      const dir = bare(block)
+      for (const hints of [(await getUniverseHandler({ project_root: dir })).hints, (await loadContextHandler({ project_root: dir })).next_action_hints]) {
+        const text = hints.join('\n')
+        expect(text).toContain(`under the root page with id ${ROOT_A}, the last one in universe.notion_roots in .rsct.json (the others: ${ROOT_B};`)
+        expect(text).toContain('with the claude.ai Notion connector')
+        expect(text).toContain(`rsct-mcp notion-key ${ROOT_A}`)
+        expect(text, 'mutation: a missing copy told as no universe').not.toContain('No universe is linked')
+      }
+    }
+    const cut = tmp()
+    put(cut, '.universe.json', '{ "org": ')
+    for (const [block, note] of [[{ local: cut, notion_roots: [ROOT_A] }, /unreadable|corrupt/], [{ local: tmp(), notion_roots: [ROOT_A] }, /not found/], [{ local: '', notion_roots: [ROOT_A] }, /lives in Notion/]] as const) {
+      const dir = bare(block)
+      for (const hints of [(await getUniverseHandler({ project_root: dir })).hints, (await loadContextHandler({ project_root: dir })).next_action_hints]) {
+        const text = hints.join('\n')
+        expect(text, 'mutation: the reason dropped beside the root page').toMatch(note)
+        expect(text, 'mutation: the root page told by one tool and not by the other').toContain(`under the root page with id ${ROOT_A}. RSCT has no universe it can read on this machine`)
+        expect(text).not.toContain('No universe is linked')
+      }
+    }
+    const marked = bare({ remote: 'x', notion_roots: [ROOT_A] })
+    writeFileSync(join(marked, '.rsct.json'), `\uFEFF${readFileSync(join(marked, '.rsct.json'), 'utf8')}`)
+    for (const hints of [(await getUniverseHandler({ project_root: marked })).hints, (await loadContextHandler({ project_root: marked })).next_action_hints]) {
+      expect(hints.join('\n'), 'mutation: a byte order mark, which the guard accepts, hides the root page').toContain(`under the root page with id ${ROOT_A}`)
+    }
+    const broken = bare({ remote: 'x', notion_roots: [URL_A] })
+    expect((await getUniverseHandler({ project_root: broken })).hints.join('\n')).toContain('is not a list of Notion page ids')
+    const plain = bare({ remote: 'x' })
+    expect((await getUniverseHandler({ project_root: plain })).hints, 'mutation: the answer without Notion changed').toEqual(['No universe is linked to this project. Run /rsct-universe to link the org universe (it creates one if none exists), then this tool can read its governance docs.'])
+    expect((await loadContextHandler({ project_root: plain })).next_action_hints.join('\n')).not.toContain('Notion')
   })
 
   it('not when the source is the universe, nor when docs/governance/ is only outside section 0', async () => {
@@ -1064,8 +1147,14 @@ describe('rsct_status and rsct_load_context with the governance source', () => {
     expect(one.next_action_hints.join('\n')).not.toContain('section 0')
     const { universe } = repo(universeJson(NOTION_A))
     const outside = SECTION.replace('`/u/docs/governance/naming-standards.md`', '`/u/naming.md`') + 'See docs/governance/ elsewhere.\n'
-    const two = await loadContextHandler({ project_root: project(universe, outside) })
+    const two = await loadContextHandler({ project_root: project(universe, outside, [ROOT_A]) })
     expect(two.next_action_hints.join('\n')).not.toContain('section 0')
+  })
+
+  it('not when the universe is here and went back to git, with the old root still in .rsct.json', async () => {
+    const { universe } = repo(universeJson())
+    const out = await loadContextHandler({ project_root: project(universe, undefined, [ROOT_A]) })
+    expect(out.next_action_hints.join('\n'), 'mutation: an old root told as where the governance lives').not.toContain('lives in Notion')
   })
 
   it('not when only an uncommitted edit says notion', async () => {

@@ -36,7 +36,8 @@ import {
 import { RSCT_MCP_VERSION } from '../lib/version.js'
 import { getInstallDriftNotice } from '../lib/version-drift.js'
 import { appendAuditEntry } from '../lib/audit-log.js'
-import { getGovernedUniverse, sectionZeroCitesGovernanceDir } from '../lib/governance-source.js'
+import { getGovernedUniverse, projectUniverseLink, sectionZeroCitesGovernanceDir, type GovernedUniverse } from '../lib/governance-source.js'
+import { unlinkedGovernanceHint } from '../lib/notion-read.js'
 import type { UniverseBlock } from '../lib/universe.js'
 import { syncReminder } from '../lib/universe-sync.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
@@ -208,6 +209,20 @@ function buildActivePhase(projectRoot: string): ActivePhaseInfo | null {
   }
 }
 
+function notionLinkHint(universe: GovernedUniverse, projectRoot: string): string | null {
+  const governance = universe.governance
+  if (governance?.source !== 'notion' || governance.rootId === null) {
+    return universe.block.available ? null : unlinkedGovernanceHint(projectUniverseLink(projectRoot))
+  }
+  const anchors = projectUniverseLink(projectRoot)
+  const stale: string[] = []
+  if (sectionZeroCitesGovernanceDir(projectRoot)) stale.push("section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe, which is no longer read")
+  if (anchors.broken) stale.push('universe.notion_roots in this project\'s .rsct.json is not a list of Notion page ids, and the developer has to fix it by hand')
+  else if (!anchors.roots.includes(governance.rootId)) stale.push('universe.notion_roots in this project\'s .rsct.json does not name that page, so RSCT does not protect it on a machine with no copy of the universe')
+  if (stale.length === 0) return null
+  return `The universe's governance lives in Notion (root page ${governance.rootId}), but ${stale.join('; also, ')}. Tell the developer to run /rsct-universe in this project: it rewrites section 0 and records the root page. Read governance through rsct_get_universe, not through files in docs/governance/.`
+}
+
 export async function loadContextHandler(rawInput: unknown): Promise<LoadContextOutput> {
   const input = loadContextInputSchema.parse(rawInput ?? {})
   const resolution = resolveProjectRoot(input.project_root)
@@ -240,11 +255,8 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap))
   if (universe.hint) next_action_hints.push(universe.hint)
   if (universe.governanceHint) next_action_hints.push(universe.governanceHint)
-  if (universe.governance?.source === 'notion' && sectionZeroCitesGovernanceDir(resolution.root)) {
-    next_action_hints.push(
-      `The universe's governance lives in Notion (root page ${universe.governance.rootId}), but section 0 of this project's CLAUDE.md still points at docs/governance/ in the universe, which is no longer read. Read governance through rsct_get_universe, not through those files.`,
-    )
-  }
+  const notionLink = notionLinkHint(universe, resolution.root)
+  if (notionLink !== null) next_action_hints.push(notionLink)
   if (resolution.rsct_installed && universe.block.available && universe.block.local_path !== null) {
     const reminder = syncReminder(resolution.root, resolution.config, universe.block.local_path)
     if (reminder !== null) next_action_hints.push(reminder)

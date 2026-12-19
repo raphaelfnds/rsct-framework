@@ -120,13 +120,14 @@ adjust the **org-level universe** repository (the skeleton that holds
 organization-wide governance — naming standards, the canonical-sources map, the
 `applications/` registry, and the `contracts.json` graph) **and/or** link **this**
 project to it (declaring the universe as the *canonical architectural source* the
-agent treats as authoritative over local guesses). It **replaces** the former
+agent treats as authoritative over local guesses). It also asks **where the org keeps
+its governance**: in the universe, in git (the default), or in Notion. It **replaces** the former
 `/rsct-init-universe` and `/rsct-canonical-source`, which are removed on upgrade
 (their engine prompts live on internally — this command reuses them).
 
 **When to use it.** In an app repo to link it to (or create) the org universe;
-inside a universe repo to refresh the skeleton. `/rsct-setup` offers to invoke it
-when it detects you need a universe.
+inside a universe repo to refresh the skeleton, or to change where the governance
+lives. `/rsct-setup` offers to invoke it when it detects you need a universe.
 
 **Preconditions.** RSCT installed + IDE restarted.
 
@@ -139,7 +140,9 @@ detection), then routes by the detected state:
   name, empty `registered_apps[]`), `docs/governance/`, `docs/diagrams/`
   placeholders, an empty `applications/` registry, `hosts/`, and an empty
   `contracts.json`, followed by the canonical-source link below. TODO placeholders
-  you fill as the org grows. If creation is declined or fails, the run stops there
+  you fill as the org grows. With the governance in Notion, `docs/governance/` and
+  `hosts/` are not created, and `.universe.json` records the link of the root page.
+  If creation is declined or fails, the run stops there
   and nothing is linked — you are never left pointing at a universe that is not
   on disk.
 - **Universe exists, project not linked** → fills the `## 0. Canonical architectural
@@ -147,18 +150,25 @@ detection), then routes by the detected state:
   `/rsct-setup` reserves that section as a marked, empty slot; linking replaces the
   slot in place rather than adding a second heading.
 - **Inside the universe repo** → adjusts/refreshes the skeleton (adds only what's
-  missing; never overwrites hand-edited governance).
+  missing; never overwrites hand-edited governance), and asks again where the governance
+  lives, offering the current answer.
+- **Linked, but no universe on this machine** → asks for its path, a clone or remote-only
+  access, and refreshes the link; it never creates a second universe.
 - **Already linked** → refreshes the link in place (marker-guarded, no duplication).
 
 **Outputs.** In an app repo: the `CLAUDE.md` canonical-source section + the
-`.rsct.json` universe link (it never writes to the universe repo when linking).
+`.rsct.json` universe link (it never writes to the universe repo when linking). With the
+governance in Notion, section 0 points at the root page and `.rsct.json` gains
+`universe.notion_roots`, which lets RSCT protect those pages on every machine.
 When creating: a new universe repository (folders + template files, a skeleton you
 own and commit).
 
 **Consent gates.** Creating a universe repo is confirmed first. It never runs git
 in the universe. Linking edits only this repo's `CLAUDE.md` + `.rsct.json`.
 
-**Re-run behavior.** Idempotent — every state is safe to re-run.
+**Re-run behavior.** Idempotent — every state is safe to re-run. After the org changes where
+its governance lives, run it again in every project: see
+[Governance in Notion](multi-repo.md#governance-in-notion).
 
 **Recovery.** [`/rsct-uninstall`](#rsct-uninstall) removes the canonical-source
 section — filled or still an empty slot — and the link from a project; a universe

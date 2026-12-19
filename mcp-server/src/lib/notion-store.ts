@@ -169,7 +169,7 @@ export function ensureNotionKeyDir(home: string = notionHome()): string {
   return dir
 }
 
-function renameWithRetry(from: string, to: string): void {
+export function renameWithRetry(from: string, to: string): void {
   for (let attempt = 1; ; attempt++) {
     try {
       renameSync(from, to)

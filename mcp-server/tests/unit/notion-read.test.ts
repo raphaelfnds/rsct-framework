@@ -68,13 +68,15 @@ function auditEvents(projectRoot: string): Array<Record<string, unknown>> {
 }
 
 describe('rsct_get_universe in Notion without a saved key', () => {
-  it('says where it looked, teaches the command, falls back to the session tools, and calls nothing', async () => {
+  it('says where it looked, teaches the command, falls back to the claude.ai connector, and calls nothing', async () => {
     const s = setup(governanceTree(), { key: false })
     const out = await getUniverseHandler({ project_root: s.root, doc: 'x', query: 'y' }, s.deps)
     expect(out.notion).toMatchObject({ key: 'absent', read: 'skipped', key_path: notionKeyPath(ROOT, s.home) })
     expect(out.hints[0]).toContain('`rsct-mcp notion-key` in their own terminal; never ask for the key in this chat')
     expect(out.hints[0]).toContain(`RSCT looked for ${notionKeyPath(ROOT, s.home)}`)
-    expect(out.hints[0]).toContain("read it with this session's Notion tools")
+    expect(out.hints[0]).toContain('Until then, read it with the claude.ai Notion connector')
+    expect(out.hints[0], 'mutation: any Notion server told as good enough').toContain('RSCT refuses the tools of any other Notion server on these pages.')
+    expect(out.hints[0]).toContain('never take what was not read as "no governance"')
     expect(out.hints).toContain('doc and query are not applied while RSCT has no key to read Notion with.')
     expect(s.calls).toHaveLength(0)
     expect(auditEvents(s.root)).toEqual([])
@@ -162,7 +164,7 @@ describe('rsct_get_universe in Notion with the saved key', () => {
     expect(none.hints.join('\n')).toContain("Query 'zzz' matched no section")
   })
 
-  it('a root Notion refuses is a failed read that points at the session tools, never "no governance"', async () => {
+  it('a root Notion refuses is a failed read that points at the claude.ai connector, never "no governance"', async () => {
     for (const [reply, words] of [
       [notionError(401, 'unauthorized'), 'Notion refused the key (401)'],
       [notionError(404, 'object_not_found'), 'Notion answered 404'],
@@ -172,9 +174,25 @@ describe('rsct_get_universe in Notion with the saved key', () => {
       const out = await getUniverseHandler({ project_root: s.root }, s.deps)
       expect(out.notion!.read).toBe('failed')
       expect(out.hints[0], words).toContain(words)
-      expect(out.hints[0]).toContain("this session's Notion tools")
+      if (words === 'in the Notion trash') {
+        expect(out.hints[0], 'mutation: a page in the trash told as one to read another way').not.toContain('Until then, read it')
+        expect(out.hints[0]).toContain('The developer restores it in Notion, or gives /rsct-universe')
+      } else expect(out.hints[0]).toContain('Until then, read it with the claude.ai Notion connector')
+      expect(out.hints[0]).toContain('never take what was not read as "no governance"')
       expect(JSON.stringify(out)).not.toContain(KEY)
     }
+  })
+
+  it('a page asked for that is in the trash is not told as the root page', async () => {
+    const routes = governanceTree()
+    const s = setup(routes)
+    await getUniverseHandler({ project_root: s.root }, s.deps)
+    routes[`GET /pages/${CHILD}`] = page(CHILD, 'Child', { trash: true, parent: { type: 'page_id', page_id: hyphenated(ROOT) } })
+    const out = await getUniverseHandler({ project_root: s.root, doc: CHILD }, s.deps)
+    const text = out.hints.join('\n')
+    expect(text).toContain('in the Notion trash')
+    expect(text, 'mutation: a new root page asked for because of one child').not.toContain('link of the new root page')
+    expect(text).toContain('If it still counts, the developer restores it in Notion')
   })
 
   it('a proxy RSCT cannot use is said, and nothing is sent', async () => {
@@ -240,7 +258,7 @@ describe('rsct_get_universe in Notion with doc', () => {
     expect(out.notion!.read).toBe('failed')
     expect(out.hints[0], 'mutation: every failure on the way up told as a sharing problem').toContain('Notion refused the key (401)')
     expect(out.hints[0]).not.toContain('is not shared')
-    expect(out.hints[0], 'mutation: no way to read it with the session tools').toContain("read it with this session's Notion tools")
+    expect(out.hints[0], 'mutation: no way to read it with the connector').toContain('read it with the claude.ai Notion connector')
     expect(auditEvents(s.root).at(-1)!.stopped_by, 'mutation: the failure left out of the audit').toBe('key')
     const missing = await getUniverseHandler({ project_root: s.root, doc: nid(81) }, s.deps)
     expect(missing.hints[0]).toContain("the page is not shared with the key's connection")
@@ -340,7 +358,7 @@ describe('the answer fits in what Claude Code shows', () => {
     expect(auditEvents(s.root).at(-1), 'mutation: the audit written before the answer was cut').toMatchObject({ read: 'partial', text_complete: false })
   })
 
-  it('a single section longer than the answer is cut, not dropped, and points at the session tools', async () => {
+  it('a single section longer than the answer is cut, not dropped, and points at the claude.ai connector', async () => {
     const routes = governanceTree()
     routes[`GET /pages/${GRAND}/markdown`] = markdown(`## Naming rules\n${'kebab-case names. '.repeat(3_000)}\n## Small\nshort`)
     routes[`GET /blocks/${GRAND}`] = { status: 200, json: { parent: { type: 'page_id', page_id: hyphenated(ROOT) } } }
@@ -352,7 +370,7 @@ describe('the answer fits in what Claude Code shows', () => {
     expect(doc.sections[0]!.body.length).toBeGreaterThan(30_000)
     expect(doc.sections[0]!.body.length + doc.sections[0]!.body_left_out!).toBe('kebab-case names. '.repeat(3_000).trim().length)
     expect(doc.sections_left_out).toEqual(['Small'])
-    expect(out.hints.join('\n')).toContain(`read the whole page with this session's Notion tools (page id ${GRAND})`)
+    expect(out.hints.join('\n')).toContain(`read the whole page (id ${GRAND}) with the claude.ai Notion connector`)
     expect(out.hints.join('\n'), 'mutation: no heading hint once the body was cut').toContain('sections_left_out lists the headings not shown.')
     expect(out.notion!.read).toBe('partial')
   })

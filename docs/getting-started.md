@@ -178,4 +178,6 @@ and why. You see that line in the approval dialog.
 - More than one repo in your org? The universe, topology modes, contracts, and
   [which session edits which repo](multi-repo.md#which-session-edits-which-repo)
   → [Multi-repo & contracts](multi-repo.md).
+- Directors and managers write the org's rules in Notion? →
+  [Governance in Notion](multi-repo.md#governance-in-notion).
 - Something not working → [Troubleshooting](troubleshooting.md).

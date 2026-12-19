@@ -8,108 +8,63 @@ import {
   normalizeOrg,
   type UniverseOptions,
 } from './universe.js'
+import { projectUniverseLink } from './governance-source.js'
 
-// DX-1 — onboarding detector. Given a project, deterministically classify the
-// onboarding SITUATION and the recommended ROUTE so /rsct-setup can act as the
-// single guided orchestrator (detect → route → consent-gated guided flow). This
-// is the "brain" half of the hybrid design: the prompt consumes the verdict and
-// narrates/consents in plain language. Two NET-NEW signals over the universe
-// layer: `is_universe_repo` (the universe≠app guard — G3) and same-org SIBLING
-// apps (G1, the "suggest CREATE a universe" trigger). Everything here is Node-only
-// (no shell — cross-OS by construction), READ-ONLY, and FAIL-GRACEFUL: any error
-// degrades to a sane verdict and NEVER throws into the bootstrap path.
-
-// Caps — never let a pathological parent dir or huge .git/config DoS the scan.
 const MAX_ENTRIES = 400
 const MAX_SIBLINGS = 50
 const MAX_GIT_CONFIG_BYTES = 1_000_000
 
-// Case-insensitive filesystems (Windows, default macOS): path equality must be
-// case-folded, else a case-variant of the repo's own path lists ITSELF as a
-// sibling, or a junction-escape check misfires (V audit R5/R7).
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
 function caseFold(p: string): string {
   return CASE_INSENSITIVE_FS ? p.toLowerCase() : p
 }
 
 export type Situation =
-  | 'is-universe' // this repo IS a universe (governance) repo, not an app
-  | 'has-universe-linked' // universe resolves, app linked + registered — fully set up
-  | 'has-universe-unlinked' // a universe is reachable but this app isn't linked yet
-  | 'universe-configured-missing' // .rsct.json points at a universe that doesn't resolve
-  | 'offer-register' // linked, but this app isn't registered in the universe yet
-  | 'siblings-no-universe' // ≥1 same-org sibling app, no universe — suggest CREATE
-  | 'solo' // no universe, no confirmed siblings — near-zero-config
+  | 'is-universe'
+  | 'has-universe-linked'
+  | 'has-universe-unlinked'
+  | 'universe-configured-missing'
+  | 'offer-register'
+  | 'siblings-no-universe'
+  | 'solo'
 
 export type Route =
-  | 'guard-universe-repo' // STOP: don't run setup as an app here
-  | 'offer-link-existing' // offer /rsct-universe to link the found universe
-  | 'offer-create-universe' // offer the guided create→link→register flow
-  | 'fix-universe-link' // tell the dev to fix universe.local (never register into a void)
-  | 'none' // nothing extra to offer (Phase 4.8 self-guards registration)
+  | 'guard-universe-repo'
+  | 'offer-link-existing'
+  | 'offer-create-universe'
+  | 'fix-universe-link'
+  | 'none'
 
 export interface SiblingApp {
-  /** Basename of the sibling directory (display). */
   dir: string
-  /** app.name from the sibling's .rsct.json, else null (git_remote-only match). */
   name: string | null
-  /** Normalized org (display); the MATCH is case-folded internally. */
   org: string | null
-  /**
-   * 'rsct_json' = a same-org RSCT-managed sibling (drives the create offer).
-   * 'git_remote' = ADVISORY only (a same-org repo without RSCT) — never enough,
-   * on its own, to trigger the create offer (V audit R5).
-   */
   matched_by: 'rsct_json' | 'git_remote'
 }
 
 export interface OnboardingDetection {
-  /** Deterministic universe≠app signal: this repo has a `.universe.json` (G3). */
   is_universe_repo: boolean
   app: { name: string | null; org: string | null }
   universe: {
     available: boolean
     this_app_registered: boolean
     local_path: string | null
-    /** universe resolves AND .rsct.json `universe.local` is set (V audit P0-2). */
     linked: boolean
-    /** .rsct.json `universe.local` is set but the target doesn't resolve. */
     configured_missing: boolean
   }
-  /**
-   * A universe directory found at a canonical candidate path but NOT resolved through
-   * `getUniverse` — typically, though not only, before `.rsct.json` exists. The branch is
-   * reached whenever the resolver returned nothing, which also covers a config carrying
-   * no `app.org`. Reported on its own field, never folded into `universe.available` or
-   * `universe.local_path`: those keep meaning exactly what `getUniverse` returned, or the
-   * two would mean different things depending on which branch produced them.
-   *
-   * Non-null implies `situation === 'has-universe-unlinked'` with `universe.available`
-   * still false — a combination that could not occur before, and is deliberate.
-   */
   discovered_universe_path: string | null
-  /** Same-org siblings (populated in the no-universe and discovery branches). */
   siblings: SiblingApp[]
   situation: Situation
   recommended_route: Route
-  /** Plain guidance for the agent to narrate (the user-facing copy is in the prompt). */
   hints: string[]
 }
 
-/** Lower-cased + trimmed org key for case-insensitive same-org matching. */
 function matchKey(raw: string | null | undefined): string | null {
   if (!raw) return null
   const n = normalizeOrg(raw.trim())
   return n ? n.toLowerCase() : null
 }
 
-/**
- * Extract the org segment from a git remote URL (DOCUMENTED scope, no exec).
- * Supported: scp-like `git@host:org/repo(.git)`; `ssh://[user@]host[:port]/org/
- * repo(.git)`; `https?://[user[:tok]@]host/org/repo(.git)`; `git://host/org/repo`.
- * org = the FIRST path segment (GitLab subgroups → the top group is the org).
- * Unknown shapes (file://, relative/local paths, insteadOf rewrites) → null.
- */
 export function parseGitRemoteOrg(url: string): string | null {
   const s = url.trim()
   if (s.length === 0) return null
@@ -118,10 +73,8 @@ export function parseGitRemoteOrg(url: string): string | null {
   const schemeMatch = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.+)$/)
   if (schemeMatch) {
     const scheme = (schemeMatch[1] ?? '').toLowerCase()
-    // local-file and unknown non-network schemes are out of scope.
     if (scheme === 'file') return null
     let rest = schemeMatch[2] ?? ''
-    // strip userinfo@ that precedes the host (before the first '/').
     const at = rest.indexOf('@')
     const firstSlash = rest.indexOf('/')
     if (at >= 0 && (firstSlash === -1 || at < firstSlash)) rest = rest.slice(at + 1)
@@ -129,8 +82,6 @@ export function parseGitRemoteOrg(url: string): string | null {
     if (slash === -1) return null
     path = rest.slice(slash + 1)
   } else {
-    // scp-like: [user@]host:path — require a host that looks like a host (has a
-    // '@' or a '.'), so a Windows drive path ("C:\...") is NOT misread as scp.
     const colon = s.indexOf(':')
     if (colon === -1) return null
     const before = s.slice(0, colon)
@@ -140,18 +91,16 @@ export function parseGitRemoteOrg(url: string): string | null {
 
   path = path.replace(/^\/+/, '')
   const segs = path.split('/').filter((seg) => seg.length > 0)
-  if (segs.length < 2) return null // need at least org/repo
+  if (segs.length < 2) return null
   const org = segs[0]
   return org && org.length > 0 ? org : null
 }
 
-/** Read the org from a sibling's `.git/config` origin remote (CRLF-safe, no exec). */
 function readGitRemoteOrg(dir: string): string | null {
   const cfgPath = join(dir, '.git', 'config')
   let text: string
   try {
     if (statSync(cfgPath).size > MAX_GIT_CONFIG_BYTES) return null
-    // R6: strip CRLF before any line-split / regex (the org regex is $-anchored).
     text = readFileSync(cfgPath, 'utf8').replace(/\r/g, '')
   } catch {
     return null
@@ -160,21 +109,16 @@ function readGitRemoteOrg(dir: string): string | null {
   return url ? parseGitRemoteOrg(url) : null
 }
 
-/** Parse `.git/config` INI text; prefer `[remote "origin"]`, else the first remote (V audit R3). */
 function extractOriginUrl(text: string): string | null {
   let currentRemote: string | null = null
   let originUrl: string | null = null
   let firstUrl: string | null = null
   for (const line of text.split('\n')) {
-    // git config keywords/variable names are CASE-INSENSITIVE (`[REMOTE "origin"]`,
-    // `URL =` are valid) → `i` flag. The subsection NAME ("origin") stays
-    // case-sensitive (git treats it so) via the exact `=== 'origin'` compare below.
     const remoteHeader = line.match(/^\s*\[\s*remote\s+"([^"]+)"\s*\]/i)
     if (remoteHeader) {
       currentRemote = remoteHeader[1] ?? null
       continue
     }
-    // any other section header ends the current remote section.
     if (/^\s*\[/.test(line)) {
       currentRemote = null
       continue
@@ -197,7 +141,6 @@ interface SiblingMatch {
   matched_by: 'rsct_json' | 'git_remote'
 }
 
-/** Read app.name / app.org from a sibling `.rsct.json` (fail-graceful, byte-capped). */
 function readRsctAppIdentity(rsctPath: string): { name: string | null; org: string | null } | null {
   try {
     if (statSync(rsctPath).size > MAX_GIT_CONFIG_BYTES) return null
@@ -210,19 +153,15 @@ function readRsctAppIdentity(rsctPath: string): { name: string | null; org: stri
   }
 }
 
-/** Classify one candidate sibling against our org key; null = not a same-org sibling. */
 function matchSibling(full: string, selfKey: string): SiblingMatch | null {
   const rsctPath = join(full, '.rsct.json')
   if (existsSync(rsctPath)) {
     const id = readRsctAppIdentity(rsctPath)
     if (id && id.org) {
-      // An RSCT-managed sibling with a DIFFERENT org is definitively not ours —
-      // do not fall through to the git_remote guess.
       return matchKey(id.org) === selfKey
         ? { name: id.name, org: normalizeOrg(id.org.trim()), matched_by: 'rsct_json' }
         : null
     }
-    // .rsct.json present but unreadable / no org → fall through to advisory.
   }
   const gitOrg = readGitRemoteOrg(full)
   if (gitOrg && matchKey(gitOrg) === selfKey) {
@@ -231,16 +170,10 @@ function matchSibling(full: string, selfKey: string): SiblingMatch | null {
   return null
 }
 
-/**
- * Scan the PARENT dir (one level, direct children only) for same-org sibling
- * apps. Read-only, traversal-safe: skips dotdirs, symlinks, junction-escapes
- * (realpath must stay a direct child of the parent — V audit R7), the universe
- * dir, and self (case-folded — R5). Capped. Never throws.
- */
 function scanSiblings(root: string, selfKey: string | null): SiblingApp[] {
   if (!selfKey) return []
   const parent = dirname(root)
-  if (caseFold(resolve(parent)) === caseFold(resolve(root))) return [] // filesystem root
+  if (caseFold(resolve(parent)) === caseFold(resolve(root))) return []
 
   let entries
   try {
@@ -249,12 +182,6 @@ function scanSiblings(root: string, selfKey: string | null): SiblingApp[] {
     return []
   }
 
-  // The junction-escape guard below compares `dirname(realpathSync(full))` against
-  // the parent. `realpathSync` resolves symlinks; `resolve()` does NOT — so on a
-  // filesystem where the parent itself sits under a symlink (macOS `tmpdir()` is
-  // `/var`→`/private/var`; Windows 8.3 short-names / drive casing) the two would
-  // never match and EVERY sibling would be wrongly skipped. realpath the parent
-  // ONCE so both sides of the compare are symlink-resolved like-for-like.
   let realParent: string
   try {
     realParent = realpathSync(parent)
@@ -263,15 +190,13 @@ function scanSiblings(root: string, selfKey: string | null): SiblingApp[] {
   }
 
   const out: SiblingApp[] = []
-  // MAX_ENTRIES bounds the entries EXAMINED (a DoS bound on a pathological parent),
-  // not siblings found — skipped entries (dotdirs, self, non-dirs) count toward it.
   let scanned = 0
   for (const e of entries) {
     if (scanned >= MAX_ENTRIES) break
     scanned++
     if (e.name.startsWith('.')) continue
     const full = join(parent, e.name)
-    if (caseFold(resolve(full)) === caseFold(resolve(root))) continue // self
+    if (caseFold(resolve(full)) === caseFold(resolve(root))) continue
 
     let st
     try {
@@ -280,14 +205,12 @@ function scanSiblings(root: string, selfKey: string | null): SiblingApp[] {
       continue
     }
     if (st.isSymbolicLink() || !st.isDirectory()) continue
-    // R7: Windows junctions are NOT reported as symlinks by lstat — verify the
-    // real path is still a direct child of the parent (rejects junction escapes).
     try {
       if (caseFold(dirname(realpathSync(full))) !== caseFold(realParent)) continue
     } catch {
       continue
     }
-    if (isUniverseDir(full)) continue // a universe is not an app sibling
+    if (isUniverseDir(full)) continue
 
     const m = matchSibling(full, selfKey)
     if (m) {
@@ -313,10 +236,6 @@ function buildHints(d: Omit<OnboardingDetection, 'hints'>): string[] {
       )
       break
     case 'offer-link-existing': {
-      // BOTH operands are required. This route is reached from two branches that populate
-      // opposite fields: post-install (`uni.available && !linked`) sets `local_path` and
-      // leaves discovery null; pre-install discovery does the reverse. Reading either one
-      // alone prints "A universe was found at null" on the other branch.
       const where = d.discovered_universe_path ?? d.universe.local_path
       hints.push(
         `A universe was found at ${where} but this app is not linked to it — offer to link it (/rsct-universe), then register it.`,
@@ -335,12 +254,13 @@ function buildHints(d: Omit<OnboardingDetection, 'hints'>): string[] {
         hints.push(
           'This app is linked to the universe but not registered there — Phase 4.8 of /rsct-setup will offer to register it.',
         )
+      } else if (d.situation === 'universe-configured-missing') {
+        hints.push(
+          'This project is linked to a universe that is not on this machine. Do NOT offer to create another one: to use it here, the dev clones it next to this project and runs /rsct-universe.',
+        )
       }
       break
   }
-  // Advisory: same-org repos found without RSCT. They never, alone, trigger the CREATE
-  // offer — and on the discovery branch no create suggestion is being made at all, so the
-  // wording stays neutral about which offer it is not counted toward.
   const advisory = d.siblings.filter((s) => s.matched_by === 'git_remote').map((s) => s.dir)
   if (advisory.length > 0) {
     hints.push(
@@ -350,11 +270,11 @@ function buildHints(d: Omit<OnboardingDetection, 'hints'>): string[] {
   return hints
 }
 
-/**
- * The deterministic onboarding verdict. Reuses the single-source `getUniverse`
- * for universe facts; adds `is_universe_repo` + the same-org sibling scan; then
- * synthesizes the situation/route (first-match precedence). Never throws.
- */
+function linkedElsewhere(root: string): boolean {
+  const link = projectUniverseLink(root)
+  return link.remote.length > 0 || link.roots.length > 0 || link.broken
+}
+
 export function detectOnboarding(
   config: RsctConfig | null,
   projectRoot: string,
@@ -363,22 +283,14 @@ export function detectOnboarding(
   const root = resolve(projectRoot)
   const appName = config?.app?.name ?? null
 
-  // Self org: from .rsct.json app.org, else inferred from ./.git/config origin
-  // (so sibling detection works on a FRESH install before .rsct.json exists).
   const rawSelfOrg = config?.app?.org ?? readGitRemoteOrg(root)
-  // `|| null`: a digits/dash-only org (e.g. "-9") normalizes to '' — surface null,
-  // not an odd empty-string display value (selfKey already goes null → scan skipped).
   const selfOrg = normalizeOrg(rawSelfOrg ? rawSelfOrg.trim() : null) || null
   const selfKey = matchKey(rawSelfOrg)
 
-  // P0-2: is_universe_repo := the repo root carries a `.universe.json`, full stop
-  // (so the bash guard in 01-setup.md and this signal are bit-identical).
   const isUniverseRepo = existsSync(join(root, '.universe.json'))
 
   const { block: uni } = getUniverse(config, root, opts)
   const hasLocal = !!(config?.universe?.local && config.universe.local.trim().length > 0)
-  // configured-missing: universe.local set but it doesn't resolve (resolveUniverseRoot
-  // does NOT fall through to the probe when local is set, so !available ⇒ missing).
   const configuredMissing = hasLocal && !uni.available
   const linked = uni.available && hasLocal
 
@@ -395,7 +307,6 @@ export function detectOnboarding(
       situation = 'has-universe-unlinked'
       route = 'offer-link-existing'
     } else if (!uni.this_app_registered) {
-      // P1-6: Phase 4.8 already self-guards registration — no extra route.
       situation = 'offer-register'
       route = 'none'
     } else {
@@ -406,20 +317,15 @@ export function detectOnboarding(
     situation = 'universe-configured-missing'
     route = 'fix-universe-link'
   } else {
-    // The scan runs FIRST and unconditionally, so `siblings` stays populated even when the
-    // discovery below promotes the route — the caller loses no information either way.
     siblings = scanSiblings(root, selfKey)
-    // Discovery is deliberately NOT a byproduct of that scan. `scanSiblings` stops at
-    // MAX_SIBLINGS/MAX_ENTRIES before it would reach a universe that sorts late, sees only
-    // direct children of the parent (never the $HOME candidates), skips symlinks that
-    // `isUniverseDir` follows, and matches by marker where the resolver matches by name.
     discoveredUniversePath = discoverUniverseCandidate(root, rawSelfOrg, opts)
     const confirmed = siblings.filter((s) => s.matched_by === 'rsct_json')
     if (discoveredUniversePath) {
-      // A universe exists and this project is not linked to it. Without this branch the
-      // detector recommends CREATING one — a second universe over apps already governed.
       situation = 'has-universe-unlinked'
       route = 'offer-link-existing'
+    } else if (linkedElsewhere(root)) {
+      situation = 'universe-configured-missing'
+      route = 'none'
     } else if (confirmed.length >= 1) {
       situation = 'siblings-no-universe'
       route = 'offer-create-universe'

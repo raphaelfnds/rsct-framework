@@ -4647,8 +4647,8 @@ as `Set-Location $x` already did.
 and `script-install.test.ts`. Measured on Linux; Windows and macOS run the same tests in CI.
 
 ### ADR-057 — The agent cannot change the org's governance in Notion (#164)
-**Status**: active. Adds a fourth hook and a rule to the settings write guard (ADR-028). The question in
-`/rsct-universe` and the reading docs land in a later change of #164, which extends this ADR.
+**Status**: active. Adds a fourth hook and a rule to the settings write guard (ADR-028). Where the
+governance lives, and how it is read, is ADR-058.
 **Tags**: gates, hooks, notion, settings, cross-os
 
 **Context**: #164 lets an organization keep its governance in Notion; `rsct-mcp notion-key` saves a
@@ -4802,6 +4802,112 @@ every call passes.
 `version-drift.ts`, `tsup.config.ts`; `prompts/01-setup.md` 4.V.e2 and `prompts/03-uninstall.md` 4.V.a1.
 Tests: `governance-guard.test.ts`, `governance-guard-hook.test.ts`, `compiled-hooks.test.ts`,
 `hook-registration.test.ts` and the fixed lists of the drift and commit tests.
+
+### ADR-058 — The org chooses where its governance lives: the universe or Notion (#164)
+**Status**: active. ADR-056 keeps the agent out of the key folder; ADR-057 refuses its writes.
+**Tags**: universe, notion, setup, templates, cross-os
+
+**Context**: the rules of an organization lived only in the universe, in git. Directors and managers do
+not use git, so those rules went stale or never existed. Contracts, the app registry and diagrams do
+need version control and stay in the universe. MEASURED (2026-12-18):
+
+- `"local": ""` or `"remote": ""` in the `universe` block of `.rsct.json` makes the server answer
+  `rsct_installed: false`; without the key, `true`. `prompts/02-canonical-source.md` told the agent to
+  write the empty string.
+- A server before this change, started as `rsct-mcp governance read .` with stdin closed, exits 0 and
+  prints nothing.
+- `rsct_detect_onboarding` looked only at `universe.local`: a project linked by `remote` alone, with a
+  sibling app, was offered a second universe.
+
+**Decision**:
+
+1. One value for the whole org, in `.universe.json`: `"governance": { "source": "universe" }` or
+   `{ "source": "notion", "notion_url": "<link of the root page>" }`. No key means `universe`. There is
+   no per-developer or per-project setting.
+2. The version in effect is the one in the universe's default branch as of the last
+   `rsct_universe_sync` (`refs/rsct/default`), else HEAD, else the working tree. A different version is
+   reported, never followed: an edit nobody merged does not move the org, nor one project.
+3. `/rsct-universe` asks inside the universe, always, offering the current answer, and gives no default when
+   the folder and the version in effect disagree. In a project it does not ask: it writes section 0 of
+   `CLAUDE.md` for the source in effect and adds the root page to `universe.notion_roots` in
+   `.rsct.json`, the anchor of ADR-057. It stops on a source it cannot read and on a choice that is not
+   in effect yet; when the default branch says `universe` and Notion is only in this copy (an edit or a
+   commit), it links to git with a note, which is what the org follows. When the copy differs
+   and a commit fetched from the remote, not in that version, says otherwise, the choice may be merged
+   already, so it stops and asks for the sync. The question is what those commits say, not whether HEAD
+   was pushed: MEASURED, with the merge pulled, no sync and one local commit on top, the project of an
+   org already in Notion was linked back to git. Only `rsct-mcp governance read` asks it, with two git
+   calls, and answers no when `.universe.json` is a link, whose target the history of the link does not
+   show: asked per branch in the reader the guard shares, 3 200 branches took 11 s and the guard refused.
+4. The reading and the writing of those two files are a subcommand, `rsct-mcp governance`
+   (`read`, `set`, `anchor`), and not shell: the versions come from git, the keys are found by a JSON
+   reader at the right depth, the splice keeps every other byte, and a file that is not plain UTF-8
+   JSON, repeats a key they edit or is over 1 MB is refused untouched (anti-pattern 5 of `CLAUDE.md`). The new text goes
+   to a file beside it and takes its place at the end: written in place, a full disk cut the file at
+   4096 bytes (MEASURED on a 16 KB tmpfs). Its mode is changed only when it differs from the old one,
+   because a Windows disk seen from WSL may refuse `chmod` (not measured). Success is its last line
+   (`GOVERNANCE_OK=yes`) and not the exit code, because of the older server above. The prompts run the
+   server only through the link the installer makes in the global npm folder, as `/rsct-setup` does.
+5. With no server, or an older one, a universe in which no version names `"governance"` goes on as
+   `universe`, with a note. If one does, or the answer is Notion, the prompt stops and says to update.
+6. With Notion, `docs/governance/` and `hosts/` are not created. `CLAUDE.md`, `README.md` and
+   `docs/INDEX.md` of the universe templates carry both texts between `RSCT-GOVERNANCE-IF` marks, and a
+   test holds the bytes of the git text to what they were before.
+7. RSCT reads the pages with a read-only key of the developer (`rsct-mcp notion-key`), by the tree under
+   the root, at most 60 requests and 40 000 characters per call, and lists what it did not read. Without
+   a key it names the root page and the claude.ai connector. What was not read is never reported as
+   "no governance".
+8. Nothing is migrated, moved or deleted by RSCT. `/rsct-universe` prints the order for each direction.
+
+**Direction**: stricter. No refusal becomes a pass. An org that never chose Notion gets the same files;
+`/rsct-universe` newly stops for it on a `.universe.json` RSCT cannot read, on a folder that has only
+`contracts.json` and never had that file, on remote-only access that GitHub does not answer, and on an
+empty `name`, `local` or `remote`, which already turned RSCT off in that project.
+
+**Alternatives considered**:
+- A choice per project or per developer: two people would follow different rules.
+- Following the working tree, or HEAD of any branch: an edit by the agent in the universe would change the
+  source.
+- A copy of the pages in the universe: it goes stale, and puts content that people restricted in
+  Notion in git.
+- Two template folders, one per source: every later edit has to be made twice.
+- A form dialog in `rsct-mcp governance set`: the change has no effect before a commit and a merge into the
+  default branch, which the developer makes.
+
+**What is given up, by name**:
+- The effective version is as old as the last sync: a merge that was fetched, with the copy not updated,
+  is not told. Nor is it when the universe keeps `.universe.json` as a link and an edit here turned the
+  link into a plain file. Before the first sync it is HEAD, so a local commit in the universe changes the source on
+  that machine, and the agent can write there.
+- With no universe on the machine RSCT does not read Notion, even with a saved key: it names the root
+  page of `.rsct.json` and the connector. The guard works from that anchor.
+- The old root stays protected until the developer takes it out of `.rsct.json` in every project, and
+  deletes its key files; until then a machine without its key refuses writes to other pages, and, after
+  a return to git, a project with no copy of the universe is told that the governance lives there.
+- A server before 2.31.0 ignores the key and suggests creating `docs/governance/`; its
+  `/rsct-universe` writes a `universe` block of three keys and can drop the anchor. Every machine
+  updates first.
+- The `README.md` that `/rsct-setup` writes for each app in the universe still mentions `hosts/` and
+  `docs/governance/` in its hints.
+- Remote-only access reads the source with `gh` from the default branch on GitHub; without `gh`, the
+  developer clones.
+- Reading: a page the connection cannot see comes as `not_read`, and a row hidden from it in a database
+  may be left out with no sign; a "link to page" that leaves the root is not followed and shows only a
+  mark in the text; a synced block shows the text of an original outside the root; the connector may
+  show a newer text than the last read; Claude Code keeps what was read in its transcript. With git
+  before 2.44 in a partial clone, reading a version may contact the remote, for at most 10 s.
+- What an agent reads goes to the model of the session. RSCT does not filter credentials or personal data
+  in the pages: the rule is not to keep them there.
+- Not measured: the key prompt in Git Bash (mintty) on Windows, where it refuses without a terminal and
+  names PowerShell; the whole flow in VS Code; a workspace on every Notion plan.
+
+**Consequences**: `src/cli/governance.ts`, `src/lib/json-splice.ts`, `governance-source.ts`,
+`notion-read.ts`, `onboarding-detect.ts`, `tools/get-universe.ts`, `tools/load-context.ts`;
+`prompts/01-setup.md`, `02-canonical-source.md`, `03-uninstall.md`, `04-init-universe.md`,
+`06-universe.md`; `rules/0-session-bootstrap.md`; three universe templates. Tests:
+`governance-cli.test.ts`, `governance-source.test.ts`, `notion-read.test.ts`,
+`onboarding-detect.test.ts` and `bash/universe-governance.test.ts`, which runs the prompts' blocks with
+the built server, up to a Notion write refused in a project that has no copy of the universe.
 
 ## Anti-decisions (tried, rejected, do not retry)
 
@@ -6420,6 +6526,39 @@ those files. Keyed by module and symbol; restatements of what the code says were
   the tool modules it pulls in only define schemas and export handlers. `tests/unit/tool-count.test.ts`
   imports `TOOLS` from here to compare the counts written in the documents with the live catalog.
 - `ToolHandler` stays unexported: it has no importer.
+
+### `lib/onboarding-detect.ts` and its test (migrated in the #164 REVIEW)
+
+- The detector only reads, uses Node and no shell, and never throws into the bootstrap: any failure
+  degrades to a verdict. The first matching situation wins.
+- `is_universe_repo` is one fact: `.universe.json` at the root of the repository, the same test the bash
+  guard of `01-setup.md` makes.
+- A sibling counts toward the offer to create a universe only when its `.rsct.json` names the same org. A
+  repository that only shares the org in its git remote (`git_remote`) is listed and never enough. A
+  `.rsct.json` with another org settles it, and the remote is not tried.
+- The org of a remote is the first segment of the path, also with GitLab subgroups. `file://`, local paths
+  and `insteadOf` rewrites give none, and an scp-like remote needs `@` or a dot in the host, so
+  `C:\...` is not read as one. In `.git/config` the keywords match in any letter case, the name of the
+  remote only as written, `origin` goes before the others, and the CR is stripped first, since the
+  expression ends in `$`.
+- Paths are compared without letter case on Windows and macOS, or a case variant of the project's own path
+  lists the project as its sibling. The parent folder goes through `realpath` once: macOS keeps its temp
+  folder behind a link (`/var` to `/private/var`) and Windows has short names, and comparing a resolved
+  path with one that is not skipped every sibling. `lstat` does not report a Windows junction as a link,
+  so the real path of each entry has to be a direct child of the parent.
+- The scan stops at 400 entries looked at, skipped ones included, or 50 siblings. Finding the universe is
+  a separate step for that reason: inside the scan, a universe that sorts late is missed, and so are the
+  ones under the home folder, and the scan skips links that `isUniverseDir` follows.
+- Before `.rsct.json` exists `getUniverse` returns early, so a fresh project beside an existing universe was
+  told to create a second one (#65). What discovery finds goes to `discovered_universe_path` and never
+  into `universe.available` or `universe.local_path`, which keep what the resolver returned. The route
+  `offer-link-existing` is reached from both, each with one of the two fields filled, so its hint reads
+  both: reading one prints "A universe was found at null".
+- An org made of digits and dashes normalizes to an empty text, which is reported as `null`.
+- In the tests, every case passes an empty home, or the developer's own universe leaks in. The case of the
+  universe that sorts late names its siblings `acme-NN`: with `app-NN` the universe is read first and the
+  test passes under its own mutation. In the case of the guard against discovery, the root is not itself
+  a candidate name, for the same reason.
 
 ## How to contribute new decisions
 
