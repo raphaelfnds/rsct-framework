@@ -74,8 +74,20 @@ export function anchorFor(projectRoot: string, deps: AnchorDeps = {}): Repositor
   return computed
 }
 
+const worktreeCache = new Map<string, string>()
+
+export function worktreeTop(projectRoot: string): string {
+  const key = canonicalPath(projectRoot)
+  const hit = worktreeCache.get(key)
+  if (hit !== undefined) return hit
+  const top = canonicalPath(readWorktreeInfo(projectRoot).toplevel ?? projectRoot).replace(/\\/g, '/')
+  worktreeCache.set(key, top)
+  return top
+}
+
 export function clearAnchorCache(): void {
   anchorCache.clear()
+  worktreeCache.clear()
 }
 
 export function repositoryDialogLine(projectRoot: string): string {

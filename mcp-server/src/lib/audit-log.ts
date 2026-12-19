@@ -1,7 +1,7 @@
 import { appendFileSync, copyFileSync, existsSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ensureParentDir } from './io-utils.js'
-import { anchorFor, protectRelocatedState, sameDirectory, type AnchorStatus } from './repo-anchor.js'
+import { anchorFor, canonicalPath, protectRelocatedState, sameDirectory, worktreeTop, type AnchorStatus } from './repo-anchor.js'
 import type { RsctAuditConfig } from './project-root.js'
 
 export interface AuditEntry {
@@ -135,6 +135,16 @@ export function resolveAuditPath(projectRoot: string, config?: RsctAuditConfig):
   return decideAuditPath(projectRoot, config).path
 }
 
+export interface AuditOrigin {
+  worktree: string
+  project: string
+}
+
+export function auditOrigin(projectRoot: string): AuditOrigin {
+  const worktree = worktreeTop(projectRoot)
+  return { worktree, project: relative(worktree, canonicalPath(projectRoot)).replace(/\\/g, '/') || '.' }
+}
+
 export function appendAuditEntry(
   projectRoot: string,
   entry: AuditEntry,
@@ -148,7 +158,7 @@ export function appendAuditEntry(
 
   try {
     ensureParentDir(path)
-    const stamped = { ...entry, ts: new Date().toISOString() }
+    const stamped = { ...entry, ...(config?.stamp_origin === true && { origin: auditOrigin(projectRoot) }), ts: new Date().toISOString() }
     const line = `${JSON.stringify(stamped)}\n`
     appendFileSync(path, line, { encoding: 'utf8' })
     protectRelocatedState(projectRoot)

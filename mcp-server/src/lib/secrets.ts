@@ -157,6 +157,11 @@ export function scanDiffForSecrets(
   return scanner.findings
 }
 
+export function holdsSecret(text: string, extraPatterns: ReadonlyArray<ExtraPattern> = []): boolean {
+  const lines = text.split(/\r\n|\r|\n/)
+  return scanDiffForSecrets(['diff --git a/text b/text', '+++ b/text', `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n'), extraPatterns).length > 0
+}
+
 export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = []): DiffScanner {
   const findings: SecretFinding[] = []
   let currentFile: string | null = null
