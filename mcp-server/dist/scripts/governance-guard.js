@@ -162,6 +162,15 @@ function anchorFor(projectRoot, deps = {}) {
   anchorCache.set(key, computed);
   return computed;
 }
+var worktreeCache = /* @__PURE__ */ new Map();
+function worktreeTop(projectRoot) {
+  const key = canonicalPath(projectRoot);
+  const hit = worktreeCache.get(key);
+  if (hit !== void 0) return hit;
+  const top = canonicalPath(readWorktreeInfo(projectRoot).toplevel ?? projectRoot).replace(/\\/g, "/");
+  worktreeCache.set(key, top);
+  return top;
+}
 function resolveRepositoryAnchor(projectRoot, deps = {}) {
   const gitRead = deps.gitRead ?? safeGitRead;
   const worktreeInfo = deps.worktreeInfo ?? readWorktreeInfo;
@@ -295,6 +304,10 @@ function isInside(base, candidate) {
 function resolveAuditPath(projectRoot, config) {
   return decideAuditPath(projectRoot, config).path;
 }
+function auditOrigin(projectRoot) {
+  const worktree = worktreeTop(projectRoot);
+  return { worktree, project: relative(worktree, canonicalPath(projectRoot)).replace(/\\/g, "/") || "." };
+}
 function appendAuditEntry(projectRoot, entry, config) {
   if (config?.enabled === false) {
     return { ok: false, reason: "disabled" };
@@ -302,7 +315,7 @@ function appendAuditEntry(projectRoot, entry, config) {
   const path = resolveAuditPath(projectRoot, config);
   try {
     ensureParentDir(path);
-    const stamped = { ...entry, ts: (/* @__PURE__ */ new Date()).toISOString() };
+    const stamped = { ...entry, ...config?.stamp_origin === true && { origin: auditOrigin(projectRoot) }, ts: (/* @__PURE__ */ new Date()).toISOString() };
     const line = `${JSON.stringify(stamped)}
 `;
     appendFileSync(path, line, { encoding: "utf8" });
@@ -5700,6 +5713,7 @@ var RsctAuditConfigSchema = external_exports.object({
   enabled: external_exports.literal(true).optional(),
   path: external_exports.string().min(1).optional()
 }).strict();
+var RsctMemoryConfigSchema = external_exports.object({ enabled: external_exports.boolean() }).strip().optional().catch(() => ({ enabled: false, unreadable: true }));
 var RsctConfigSchema = external_exports.object({
   rsct_version: external_exports.string().min(1),
   app: external_exports.object({
@@ -5736,6 +5750,7 @@ var RsctConfigSchema = external_exports.object({
   }).optional(),
   approval_modes: RsctApprovalModesSchema.optional(),
   audit: RsctAuditConfigSchema.optional(),
+  memory: RsctMemoryConfigSchema,
   protected_patterns_extra: external_exports.array(external_exports.string().min(1)).optional(),
   secrets_extra_patterns: external_exports.array(external_exports.string().min(1)).optional()
 }).strip();
@@ -5811,10 +5826,13 @@ function readRsctConfig(projectRoot) {
     return null;
   }
   const parsed = parseRsctConfigText(raw);
-  if (parsed.ok) return parsed.config;
+  if (parsed.ok) return memoryEnabled(parsed.config) ? { ...parsed.config, audit: { ...parsed.config.audit, stamp_origin: true } } : parsed.config;
   if (parsed.reason === "malformed") emitConfigViolation(projectRoot, "malformed", { error: parsed.error });
   else emitConfigViolation(projectRoot, "bounds_violation", { validation_errors: parsed.issues });
   return null;
+}
+function memoryEnabled(config) {
+  return config?.memory?.enabled === true;
 }
 function parseRsctConfigText(raw) {
   let parsed;
