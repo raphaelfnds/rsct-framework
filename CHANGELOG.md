@@ -33,6 +33,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   folders the session works in.
 - With the memory on, the commit dialog lists the memory files the commit carries, and a plan token never
   covers them (`memory_changed`) (#165).
+- **`rsct_memory_search` finds what the project already learned** (#165, ADR-061). With the memory on, the
+  agent searches `documentation/knowledge/` and the session records by words, by the files of the task and by
+  the current change. Each result says what found it and whether the page is committed, and what did not fit
+  is listed with its size. It is read-only, builds no index on disk and sends nothing out. The business
+  rules, the anti-decisions and the decisions are not searched: the answer names them, to be read whole.
+- `/rsct-setup` asks once whether the project wants the memory, and records the answer in `.rsct.json`. An
+  update that gets no clear answer changes nothing and asks again next time (#165).
 
 ### Changed
 

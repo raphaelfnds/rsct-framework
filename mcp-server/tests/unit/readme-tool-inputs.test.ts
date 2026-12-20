@@ -32,6 +32,7 @@ const WITH_ENTRY = [
   'rsct_plan_authorize',
   'rsct_plan_revoke',
   'rsct_session_record',
+  'rsct_memory_search',
 ]
 
 const withoutNested = (text: string): string => {

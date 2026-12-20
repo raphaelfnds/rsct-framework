@@ -224,7 +224,7 @@ never deferred.
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**42 tools · 5 resources · tsc strict · ESM (server and four hook scripts) ·
+**43 tools · 5 resources · tsc strict · ESM (server and four hook scripts) ·
 tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
@@ -291,7 +291,7 @@ Expect on stderr (single JSON line, then clean exit 0):
           "rsct_phase_test_complete","rsct_phase_abandon",
           "rsct_capture_issue","rsct_persona_review",
           "rsct_auto_persona","rsct_tutor_step","rsct_audit",
-          "rsct_session_record"],
+          "rsct_session_record","rsct_memory_search"],
  "resources":["rsct://decisions","rsct://architecture",
               "rsct://plan","rsct://progress"],
  "resource_templates":["rsct://knowledge/{category}"],
@@ -1332,6 +1332,23 @@ the agent; the reasons it gave for an abandoned phase or an exception go there t
 - `path` is absolute. The file goes to `.rsct/memory/sessions/` of the repository (the main worktree), which RSCT keeps out of git with its own `.rsct/memory/.gitignore`. If git does not confirm that it ignores the folder, nothing is written (`not_ignored`). RSCT never deletes a record.
 - RSCT does not see the conversation: a test that failed is in the record only if the agent tells it.
 
+#### `rsct_memory_search` (read-only, project memory, #165)
+
+Finds what the project already learned, before the agent proposes an approach. Off until `.rsct.json` has
+`"memory": { "enabled": true }`: until then it answers `status: 'disabled'` and reads nothing.
+
+It searches every `.md` of `documentation/knowledge/`, in any folder, and the session records of the
+repository, from any worktree. It leaves out `README.md`, the example sections of the files setup creates,
+and `business-rules.md` and `anti-decisions.md`: those two, the decisions, the roadmap, the requirements, the
+architecture and the conventions are read whole, and `always_whole` names the ones the project has.
+
+- Input: `project_root?`, `query`, `paths?`, `include_change?`, `max_chars?`. `paths` are the files of the task; `include_change` also searches with the files and lines changed since the default branch, the work not committed included; `max_chars` is the size of the results plus the list of what did not fit (default 12,000, from 4,000 to 30,000).
+- Output: `status: 'disabled' | 'found' | 'nothing_found'`, `results`, `left_out`, `left_out_total`, `searched`, `not_read`, `change`, `always_whole`, `notice`, `hints`.
+- Each result has its `source` (`knowledge`, `session_facts`, `session_agent` for what the agent told), `path`, `heading`, `under` (the titles above it), `text`, the `signals` that found it (`query`, `files`, `change`), its whole size in `chars`, `cut` when the text is only its beginning (1,000 characters; the rest is in the file), and `uncommitted` (`null` when git did not answer).
+- What matched and did not fit is in `left_out` with its size, the best matches first, and `left_out_total` counts all of it, listed or not. What could not be read is in `not_read`: a file over 1 MiB or not in UTF-8, a folder without permission, a link to another folder.
+- It matches words, not meaning, and ignores accents and case: a question in one language does not find a page written in another. Finding nothing does not mean that nothing is known.
+- Nothing is indexed on disk, sent out, asked or logged. What it finds is history, not a rule.
+
 The active token + git-worktree context are also surfaced by `rsct_phase_status`
 (`plan_authorization`, `worktree`) and `rsct_status` (`worktree`). The phase state
 lives in each working tree, so each `git worktree` gets its own token; the audit
@@ -2006,7 +2023,7 @@ Bounds:
 | `public_api` | array of non-empty path globs, relative to the project root (the directory holding `.rsct.json`) or to the repository root; optional; a malformed value is dropped, not fatal | exports reachable through a matching file — a re-export barrel included — are consumed outside the repository and are never reported dead; each exempted export is put to the developer once — the REVIEW dialog is forced until the audit log holds their yes for that declaration and that list (`review.public_api_approved`), so a new export, a changed declaration or a changed list asks again, and `rsct_request_commit` refuses a staged export the exemption covers while that yes is missing — and every export it exempts is written to the report that dialog names, so a broad glob is visible rather than silent |
 | `database_guard`, `database_test_guard` | `boolean`, optional; any other value is dropped (reads as on). The terminal guard reads them itself from the nearest `.rsct.json` above the project folder, so they hold even when the rest of the file is rejected | `false` turns the database rules (or only the Laravel test check) off; the edit guard refuses an agent edit that sets either to `false`, the terminal guard refuses a command that names either, and `rsct_status` reports one that is off |
 | `universe.notion_roots` | not in the schema: `universe` strips unknown keys, so an older server ignores it. The governance guard reads it itself from every `.rsct.json` between the project folder and the top of its git repository, in the working tree and in HEAD: a list of Notion page ids (32 hex digits, or hyphenated); any other value makes the guard refuse every Notion write that names a target | a root named here is protected like the root of a universe that says Notion; `/rsct-universe` adds it (`rsct-mcp governance anchor`), and `rsct_load_context` says when it is missing; the edit guard refuses an agent edit that takes one out or changes a list RSCT cannot read, and adding one passes (#164) |
-| `memory` | `{ "enabled": true }` turns the project memory on (#165). `false`, no key and any other value leave it off, and a value of another shape is named by `rsct_load_context`; none of them rejects the file. The agent's Edit/Write cannot take `true` away | off until the developer decides; a wrong value must not switch the other checks off. The edit and terminal guards read the key themselves from the nearest `.rsct.json`, so the question before a memory write holds even when the rest of the file is rejected |
+| `memory` | `{ "enabled": true }` turns the project memory on (#165). `false`, no key and any other value leave it off, and a value of another shape is named by `rsct_load_context`; none of them rejects the file. `/rsct-setup` asks once and records the answer, a `no` included. The agent's Edit/Write cannot take `true` away | off until the developer decides; a wrong value must not switch the other checks off. The edit and terminal guards read the key themselves from the nearest `.rsct.json`, so the question before a memory write holds even when the rest of the file is rejected |
 | `conduct_rules_off` | not in the schema, so it is stripped like any unknown top-level key; `/rsct-setup` reads it (Phase 1.10 checks that it is there) and only its switch block (Phase 4.4c, also run from the chat) writes it (ids among `I`–`M`) | the §I–§M conduct rules are text in `CLAUDE.md`; no gate depends on them |
 | top-level fields | strip unknown silently | forward-compat: new optional fields don't break older `mcp-server` |
 
@@ -2186,7 +2203,7 @@ companion install (`bash scripts/install.sh`) and after
 
 - [ ] M1 validation gate signed off (per progress_rsct-mcp-v1.md).
 - [ ] `rsct-mcp` on PATH and `node dist/index.js < /dev/null` prints the
-      ready log including all 13 M1+M2 tool names (the full catalog is 42 now).
+      ready log including all 13 M1+M2 tool names (the full catalog is 43 now).
 - [ ] `/rsct-setup` re-run in the test project; Phase 4.V reports either
       "Installed RSCT SessionStart sanitizer hook" (fresh) or "already
       present — no change" (idempotent).

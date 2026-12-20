@@ -11,6 +11,7 @@ import {
   hasIn,
   type RunBlockResult,
 } from './lib/block-harness.js'
+import { memoryEnabled, parseRsctConfigText } from '../../src/lib/project-root.js'
 import { STAMP_RE, readScriptRegistration } from '../../src/lib/version-drift.js'
 
 const ROOT = repoRoot(__dirname)
@@ -1612,6 +1613,56 @@ describe.skipIf(!BASH || !NODE)('block: sql_dialect backfill (01-setup 4.4, #62)
     const bom = run({ promptBasename: '01-setup.md', anchor: SQL_BACKFILL_ANCHOR, preamble: 'SQL_DIALECT=none', seedFiles: { '.rsct.json': `﻿${MINIMAL_RSCT_JSON}` } })
     expect(dialectOf(readIn(bom, '.rsct.json'))).toBe('none')
   })
+})
+
+const MEMORY_ANCHOR = 'CHECKPOINT: Phase 4.6b recording the project memory answer'
+
+describe.skipIf(!BASH || !NODE)('block: project memory answer (01-setup 4.6b, #165)', () => {
+  const answered = (answer: string, seed: string | null, runs = 1): RunBlockResult =>
+    run({ promptBasename: '01-setup.md', anchor: MEMORY_ANCHOR, preamble: answer, ...(seed === null ? {} : { seedFiles: { '.rsct.json': seed } }), runs })
+  const managed = (memory?: unknown): string =>
+    JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, ...(memory === undefined ? {} : { memory }) }, null, 2) + '\n'
+
+  it('records a yes and a no in a form the server reads, and changes nothing else', () => {
+    for (const [answer, enabled] of [['on', true], ['off', false]] as const) {
+      const raw = readIn(answered(`PROJECT_MEMORY=${answer}`, managed(), 2), '.rsct.json')
+      const read = parseRsctConfigText(raw)
+      expect(read.ok && read.config.memory).toEqual({ enabled })
+      expect(read.ok && memoryEnabled(read.config)).toBe(enabled)
+      expect(raw.match(/"memory"/g)).toHaveLength(1)
+      expect(raw.replace(`"memory": { "enabled": ${enabled} },\n  `, '')).toBe(managed())
+    }
+  }, 60_000)
+
+  it('writes nothing without a clear answer', () => {
+    for (const answer of ['', 'PROJECT_MEMORY=', 'PROJECT_MEMORY=maybe', 'PROJECT_MEMORY=true']) {
+      expect(readIn(answered(answer, managed()), '.rsct.json')).toBe(managed())
+    }
+  }, 60_000)
+
+  it('never changes a memory key that is already there, whatever it holds', () => {
+    for (const held of [{ enabled: true }, { enabled: false }, 'on', null]) {
+      for (const answer of ['on', 'off']) expect(readIn(answered(`PROJECT_MEMORY=${answer}`, managed(held)), '.rsct.json')).toBe(managed(held))
+    }
+  }, 60_000)
+
+  it('handles CRLF, a BOM and an empty object', () => {
+    const crlf = readIn(answered('PROJECT_MEMORY=on', managed().replace(/\n/g, '\r\n')), '.rsct.json')
+    expect(crlf).toContain('"memory": { "enabled": true },\r\n  "rsct_version"')
+    expect(crlf.replace(/\r\n/g, '')).not.toContain('\n')
+    expect(JSON.parse(readIn(answered('PROJECT_MEMORY=on', `${String.fromCharCode(0xfeff)}${managed()}`), '.rsct.json'))).toMatchObject({ memory: { enabled: true } })
+    expect(JSON.parse(readIn(answered('PROJECT_MEMORY=off', '{}\n'), '.rsct.json'))).toEqual({ memory: { enabled: false } })
+  }, 60_000)
+
+  it('leaves a file that is not JSON untouched and says how to record it by hand', () => {
+    const broken = '{ "rsct_version": "1.0.0", \n'
+    const r = answered('exec 2>&1\nPROJECT_MEMORY=on', broken)
+    expect(readIn(r, '.rsct.json')).toBe(broken)
+    expect(r.out).toContain('add "memory": { "enabled": true } to .rsct.json by hand')
+    const none = answered('exec 2>&1\nPROJECT_MEMORY=on', null)
+    expect(none.out).toContain('.rsct.json not found')
+    expect(existsSync(resolve(none.dir, '.rsct.json'))).toBe(false)
+  }, 60_000)
 })
 
 describe.skipIf(!BASH || !NODE)('block: .rsct.json CREATE render carries sql_dialect (01-setup 4.4, #62)', () => {

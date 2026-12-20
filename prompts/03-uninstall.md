@@ -558,6 +558,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `feedback_*.md` memory entries | `01-setup.md: Phase 4.6 executing canonical content-SHA classifier loop over feedback memory entries` | `remove; developer decides for edited files` | `agent step 4.5` | `none` | `Memory entries` |
 | `MEMORY.md` index lines | `01-setup.md: Phase 4.6 merging the RSCT index lines into MEMORY.md` | `remove; developer decides for an edited file` | `agent step 4.5` | `none` | `MEMORY.md` |
 | `read-only` | `01-setup.md: Phase 4.6 scanning $MEMORY_DIR for OUT_OF_SCOPE (dev-custom) memory entries` | `read-only` | `none` | `none` | `-` |
+| `.rsct.json` `memory` | `01-setup.md: Phase 4.6b recording the project memory answer (ask-once, text-splice)` | `remove with .rsct.json` | `agent step 4.6` | `none` | `.rsct.json` |
 | `CONVENTIONS.md` | `01-setup.md: Phase 4.7 evaluating optional CONVENTIONS.md scaffold` | `keep` | `none` | `none` | `CONVENTIONS.md` |
 | universe `applications/<app>/README.md` and `registered_apps[]` | `01-setup.md: Phase 4.8 registering this app in the universe (consented)` | `keep` | `none` | `none` | `applications/<app>/README.md` |
 | `read-only` | `01-setup.md: Phase 4.9 executing canonical update-check notice (informational)` | `read-only` | `none` | `none` | `-` |

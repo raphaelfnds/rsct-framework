@@ -675,11 +675,13 @@ RSCT_JSON_INSTALL_SHA_BEFORE=$(extract_json_string "setup_commit_sha_before")
 # robust to nesting + CRLF (literal-key match). Set => suppress the 🌱 create offer.
 RSCT_CREATE_DECLINED=$(grep -q '"create_universe_declined_at"' .rsct.json 2>/dev/null && echo 1 || echo "")
 RSCT_JSON_CONDUCT_RULES_OFF_SET=$(grep -qE '"conduct_rules_off"[[:space:]]*:' .rsct.json 2>/dev/null && echo 1 || echo "")
+RSCT_JSON_MEMORY_SET=$(grep -qE '"memory"[[:space:]]*:' .rsct.json 2>/dev/null && echo 1 || echo "")
 ```
 
 `RSCT_JSON_CONDUCT_RULES_OFF_SET` records only whether `conduct_rules_off` is present
 (ask-once). Its value is read and checked by Phase 4.4c: `extract_json_array` gives the
 same empty result for a missing key, for `[]` and for a list spread over several lines.
+`RSCT_JSON_MEMORY_SET` records the same about `memory`, whatever its value.
 
 `install.canonical_source_added` is a boolean (`true`/`false`, no quotes), so
 `extract_json_string` cannot read it. Take it from the `.rsct.json` printed by the
@@ -994,6 +996,23 @@ fi
   - When the question is not asked, leave `CONDUCT_RULES_OFF` unset: Phase 4.4c then
     keeps the stored list.
 
+🧠 PROJECT MEMORY (#165) — present ONLY when `RSCT_JSON_MEMORY_SET` is empty (ask-once:
+  a "no" is recorded too, so this question does not come back). Omit when the MCP isn't
+  installed — `rsct-mcp` runs the memory.
+  [Present as ONE plain-language question, Recommended (§B item 1):]
+  "Turn on the project memory? It is off today. The answer is in `.rsct.json`, so it is
+   the same for everyone who works in this repository. With it on:
+     - the AI can offer a short record of the session, saved on your machine only after
+       your Yes, for the next session to read
+     - the AI searches `documentation/knowledge/` and those records before it proposes
+     - the AI asks you before it writes a decision, a knowledge file or an entry of Claude
+       Code's own memory; in the `auto` permission mode some of those writes are refused
+   ✅ Recommended: yes when you will come back to this project; no leaves everything as it
+      is today.
+   You can change it later in `.rsct.json`, under `memory`."
+  - Store the answer as `PROJECT_MEMORY`: `on` or `off`. With no clear answer leave it
+    unset: Phase 4.6b then writes nothing and the next run asks again.
+
 ```bash
 echo "  CHECKPOINT: Phase 3 recording create-universe decline (ask-once, text-splice)"
 RSCT_JSON=".rsct.json"
@@ -1059,6 +1078,7 @@ Plan:
   .rsct.json     → [create | already exists — update install.applied_at]
   documentation/ → create: [list — each with RSCT-GENERATED header] | up to date
   memory/        → create: [list — each with RSCT-GENERATED header] | up to date
+  Project memory → on | off | not asked (already in .rsct.json)
   Branch         → chore/sync-rsct-rules (from [current branch])
   Uninstall      → /rsct-uninstall can later reverse all of the above
 ═══════════════════════════════════════════════════════
@@ -3672,6 +3692,51 @@ The Phase 4.6 classifier loop iterates ONLY over
 awareness of files outside that set. The OUT_OF_SCOPE scan above
 is purely informational — it does not feed back into any mutation
 path.
+
+### 4.6b — Project memory (asked once)
+
+Records the Phase 3 answer in `.rsct.json`. It runs after 4.6 in both modes: with the
+memory on, the guards ask the dev before each block that names the memory folder, and the
+install that turns it on has already passed them. Same shape as the `sql_dialect`
+backfill: TEXT-SPLICE, validated before writing, and a `memory` key that is already there
+is never changed, whatever its value.
+
+```bash
+echo "  CHECKPOINT: Phase 4.6b recording the project memory answer (ask-once, text-splice)"
+RSCT_JSON="$(pwd)/.rsct.json"
+case "${PROJECT_MEMORY:-}" in
+  on) MEMORY_ENABLED="true" ;;
+  off) MEMORY_ENABLED="false" ;;
+  *) MEMORY_ENABLED="" ;;
+esac
+if [ -z "$MEMORY_ENABLED" ]; then
+  echo "  project memory: no answer to record"
+elif [ ! -f "$RSCT_JSON" ]; then
+  echo "  ⚠ project memory not recorded — .rsct.json not found" >&2
+else
+  node -e '
+    var fs = require("fs");
+    var f = process.argv[1], enabled = process.argv[2];
+    var s, held;
+    try { s = fs.readFileSync(f, "utf8"); } catch (e) { console.error("  WARN: .rsct.json unreadable — project memory not recorded."); process.exit(0); }
+    if (s.charCodeAt(0) === 65279) s = s.slice(1);
+    try { held = JSON.parse(s); } catch (e) { console.error("  WARN: .rsct.json is not valid JSON — project memory not recorded, file untouched."); process.exit(0); }
+    if (Object.prototype.hasOwnProperty.call(held, "memory")) { console.log("  project memory: already in .rsct.json, kept"); process.exit(0); }
+    var m = s.match(/^([ \t\r\n]*\{[ \t\r\n]*)/);
+    if (!m) { console.error("  WARN: .rsct.json root object not found — project memory not recorded."); process.exit(0); }
+    var eol = /\r\n/.test(s) ? "\r\n" : "\n";
+    var at = m[0].length;
+    var sep = (s.charAt(at) === "}") ? "" : "," + eol + "  ";
+    var out = s.slice(0, at) + "\"memory\": { \"enabled\": " + enabled + " }" + sep + s.slice(at);
+    try { JSON.parse(out); } catch (e) { console.error("  WARN: project memory splice would produce invalid JSON — aborted, .rsct.json untouched."); process.exit(0); }
+    fs.writeFileSync(f, out, "utf8");
+    console.log("  project memory recorded: enabled " + enabled);
+  ' "$RSCT_JSON" "$MEMORY_ENABLED"
+  if ! grep -qE '"memory"[[:space:]]*:' "$RSCT_JSON" 2>/dev/null; then
+    echo "  ⚠ project memory not recorded — add \"memory\": { \"enabled\": $MEMORY_ENABLED } to .rsct.json by hand" >&2
+  fi
+fi
+```
 
 ### 4.7 — Project conventions scaffold (optional, consent-based)
 

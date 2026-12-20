@@ -5068,6 +5068,91 @@ same as before.
 `tools/request-commit.ts`, the two hook launchers; `prompts/01-setup.md`, `prompts/03-uninstall.md`. Tests:
 `memory-ask.test.ts`, `run-alone.test.ts` and `bash/memory-hooks.test.ts`.
 
+### ADR-061 — The project memory is searched by words, and the search says what it left out (#165)
+**Status**: active. Third part of ADR-059.
+**Tags**: memory, search, setup, auxiliary-ai
+
+**Context**: the auxiliary AI (#166) gets the mandatory corpus whole, and the rest of what the project knows
+(the other knowledge files, the session records) often does not fit beside it. The agent of the session has
+the same problem: nothing points it at the page that matters. MEASURED (2026-12-19, Linux), first over the
+58 ADRs this file had in 2.31.0 (about 540,000 characters), then over the knowledge files of two real projects
+(99 and 36 entries). The questions are commits and issues that name their ADR or entry, with the name taken
+out:
+
+- By words (BM25), with the commit message as the question, the right ADR is in the first 5 for 27 of 34
+  commits and in the first 10 for 32. With the title of the issue, 24 and 27 of 30.
+- The files of the change find it in the first 5 for 16 of 34, and the files with the changed lines for 24.
+  Added to a short question they help (17 commits with a known issue title: from 12 to 14 in the first 5);
+  added to a precise one they push the right page from the first place (from 21 to 9 of 34) and keep it in the
+  first 5 (27 and 27).
+- In the real projects, the default answer held the right entry for 69 of 75 and 9 of 9 commits with the whole
+  message, for 62 of 75 and 8 of 9 with its first line only, and for 46 of 57 and 8 of 8 with the first line and
+  the change.
+- The size of the excerpt decides what reaches the reader. Over the ADRs, with question and change, the right
+  page came in 18 of 34 with excerpts of 4,000 characters, in 23 with 2,500, in 27 with 1,500 and in 29 with
+  1,000. In the larger real project, with the first line only, in 56 of 75 with 1,500 and in 62 with 1,000. The
+  entries there have a median of about 2,700 characters, so most are cut at any of these sizes.
+- Cutting only `s`, `es`, `ed` and `ing` from the end of a word leaves 228 of the 613 singular and plural pairs
+  of this file apart (`file` and `files`, `cliente` and `clientes`). The rule in use leaves 1, and the numbers
+  above stay within two commits.
+- One search over those ADRs takes less than 0.1 s. Comparing 10,000 changed files with 1,000 sections takes
+  0.8 s.
+
+**Decision**:
+
+1. `rsct_memory_search` is read-only, opens no dialog, logs nothing and keeps no index on disk: it reads the
+   files at each call, so there is no index to go stale.
+2. It searches every `.md` of `documentation/knowledge/`, in any folder, and the session records of the
+   repository. `README.md`, `business-rules.md` and `anti-decisions.md` are not searched: the last two, with
+   the decisions, the roadmap, the requirements, the architecture and the conventions, are read whole, and the
+   answer names the ones that exist (`always_whole`).
+3. The example sections of the files setup creates are skipped by the start of their title, and so are the
+   comments and the `<TODO` lines. An invented incident returned as a fact would be worse than no result.
+   A section also answers for the title of its page and for the title above it (`under`), and a title with
+   nothing below it is an entry ("Never run pnpm here" says all it has to say), except an empty section of a
+   file setup created.
+4. Three signals, joined by position (reciprocal rank fusion): the words of the question, the files named in
+   the page, and the words of the change, the new files git does not know yet included. The answer says which
+   ones found each page.
+5. An entry comes cut at 1,000 characters, with its whole size and path. What matched and did not fit is
+   listed, in up to 1,500 characters, with a total that counts all of it; what could not be read, a linked folder
+   included, is named; and a page not committed is marked, because nobody else has read it yet.
+6. What the agent told in a session record is a source of its own (`session_agent`). The library function for
+   #166 can ask for the facts only, and then a record whose marks were removed gives nothing.
+7. `/rsct-setup` asks once whether the project wants the memory. "No" writes `"enabled": false`, so the
+   question does not come back; no clear answer writes nothing. The block runs after the memory entries of
+   step 4.6: with the memory on, the guards ask at each block that names that folder.
+
+**Direction**: neutral for the gates: nothing is refused, asked or allowed because of the search. With the
+memory off the tool answers `disabled` without reading a file.
+
+**Alternatives considered**:
+- Search by meaning, with a local model: a download and a dependency of hundreds of megabytes on four systems,
+  and an index that goes stale when the model changes. The maintainer chose words only.
+- SQLite FTS5: an index on disk for a corpus that is read in milliseconds.
+- More weight for the question than for the change: measured with 1.5, 2 and 3, the first 5 did not move.
+- Longer excerpts: each entry says more, and fewer of them reach the reader.
+
+**What is given up, by name**:
+- Words only: a synonym, or a question in one language over a page in another, finds nothing. The stop words
+  and the plural rule cover English and Portuguese. Cutting the end of a word joins a few that are not related
+  (`stripe` and `strip`, `state` and `stats`).
+- It misses: in the larger real project, 13 of 75 short questions did not bring the right entry in the default
+  answer. The commits that name an entry may share more words with it than an ordinary question does.
+- The introduction of a file setup created is not searched, only its entries. A heading inside a code block
+  opens a section. A code block that opens on the line of a list item (`- ` and the fence) is not seen as one, so
+  in a page with two `#` titles the sections after it may keep the first title in `under`.
+- A file over 1 MiB, or not in UTF-8, is named, not searched. A link to another folder is named, not followed.
+- The changed lines are read up to 60,000 characters, and so are the new files, 4,000 for each file.
+- With the folder itself in a submodule, one edited page marks all of them as not committed; with the folder as
+  a link to another place, git sees only the link and its pages read as committed.
+- The base of the change is the default branch of `origin`, else the protected branches. A branch cut from
+  another branch carries the changes of both.
+
+**Consequences**: `src/lib/memory-search.ts`, `src/tools/memory-search.ts`, `catalog.ts`;
+`prompts/01-setup.md` (Phase 3 and 4.6b), `prompts/03-uninstall.md`. Tests: `memory-search.test.ts` and
+`bash/block-smoke.test.ts`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
