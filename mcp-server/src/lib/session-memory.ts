@@ -6,8 +6,8 @@ import { safeGitRead } from './git.js'
 import { writeListReport } from './gate-exceptions.js'
 import type { RsctConfig } from './project-root.js'
 import { anchorFor, sameDirectory } from './repo-anchor.js'
-import { compileExtraPatterns } from './secrets.js'
-import { looksSecret, readSessionFacts, type SessionFacts } from './session-facts.js'
+import { compileExtraPatterns, looksSecret } from './secrets.js'
+import { readSessionFacts, type SessionFacts } from './session-facts.js'
 
 export const SESSION_WINDOW_WIDTH = 100
 export const SESSION_MEMORY_DIR = '.rsct/memory'

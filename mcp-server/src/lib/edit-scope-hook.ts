@@ -3,10 +3,12 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { decideAuditPath } from './audit-log.js'
 import { evaluateEditGuard } from './edit-guard.js'
 import { resolveProjectRootFromArgs } from './hook-project-root.js'
+import { askBeforeMemoryEdit } from './memory-ask.js'
+import type { HookDecision } from './memory-command.js'
 import { resolveProjectRoot } from './project-root.js'
 import { judgeProtectedPath, pathComponents } from './protected-paths.js'
 import { canonicalPath } from './repo-anchor.js'
-import { judgeClaudeAssetWrite, judgeClaudeConfigFile, judgeRsctConfigWrite, judgeSettingsWrite } from './settings-write-guard.js'
+import { addedText, judgeClaudeAssetWrite, judgeClaudeConfigFile, judgeRsctConfigWrite, judgeSettingsWrite } from './settings-write-guard.js'
 
 function samePath(a: string, b: string): boolean {
   return pathComponents(canonicalPath(a)).join('/') === pathComponents(canonicalPath(b)).join('/')
@@ -20,17 +22,12 @@ function configFolders(env: NodeJS.ProcessEnv, cwd: string): string[] {
   return [...new Set(forms.flatMap((form) => (isAbsolute(form) ? [resolve(form)] : bases.map((b) => resolve(b, form)))))]
 }
 
-export interface GuardDecision {
-  exitCode: 0 | 2
-  message: string | null
-}
-
 export function decide(
   rawStdin: string,
   env: NodeJS.ProcessEnv,
   cwd: string,
   evaluate: typeof evaluateEditGuard = evaluateEditGuard,
-): GuardDecision {
+): HookDecision {
   try {
     const trimmed = rawStdin.trim()
     if (!trimmed) return { exitCode: 0, message: null }
@@ -88,7 +85,8 @@ export function decide(
         return { exitCode: 2, message: `[rsct] Edit blocked (${guard.status}): ${guard.reason}` }
       }
     }
-    return { exitCode: 0, message: null }
+    const call = { mode: payload.permission_mode, transcript: payload.transcript_path }
+    return askBeforeMemoryEdit(absolutes, projectRoot, cwdForResolve, call, (file) => addedText(toolName, toolInput, file)) ?? { exitCode: 0, message: null }
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err)
     return {

@@ -655,6 +655,22 @@ universe folders, the gate mode, the app name, each universe's history and its c
 change, or a first read in a multi-repo project, needs one commit with a per-action
 `dev_approval`, whose dialog shows what changed.
 
+## A plan-token commit is refused with `memory_changed`
+
+The project memory is on and the commit carries a decision or a knowledge file, which a batch
+authorization never covers. Commit it with a per-action `dev_approval`; its dialog lists the files, and the
+token keeps its actions for the other commits. If you turned the memory off by hand, it counts as on until
+the commit that carries that change to `.rsct.json`.
+
+## `/rsct-setup` or `/rsct-uninstall` is refused for naming Claude Code's memory folder
+
+With the project memory on, the terminal guard asks you before a command that names that folder, and refuses
+it in the `auto` and `dontAsk` permission modes. Change the permission mode for that step, then run the
+command again.
+
+The same answer comes for any command that names Claude Code's project folders and something else called
+`memory`. Run the two parts as separate commands.
+
 ## A push or a merge is refused with `universe_not_synced`
 
 Since 2.30.0, in a project whose `topology.mode` is `multi-repo`, a push and a merge first fetch the

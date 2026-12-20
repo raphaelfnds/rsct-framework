@@ -237,6 +237,17 @@ function resultingText(toolName: string, input: Record<string, unknown>, current
   return null
 }
 
+export function addedText(toolName: string, input: Record<string, unknown>, filePath: string): string {
+  const current = lf(readOrNull(filePath) ?? '')
+  const applied = resultingText(toolName, input, current)
+  if (applied === null || applied.missed) {
+    const edits = Array.isArray(input.edits) ? (input.edits as Array<Record<string, unknown> | null>) : []
+    return [input.content, input.new_string, input.new_source, ...edits.map((edit) => edit?.new_string)].filter((text) => typeof text === 'string').join('\n')
+  }
+  const before = new Set(current.split('\n'))
+  return lf(applied.text).split('\n').filter((line) => !before.has(line)).join('\n')
+}
+
 const INEXACT_EDIT =
   'this edit does not quote the file exactly, so the guard cannot tell what it would write; an edit of this file must match its text exactly'
 

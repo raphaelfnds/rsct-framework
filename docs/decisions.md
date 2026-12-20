@@ -4911,7 +4911,7 @@ the built server, up to a Notion write refused in a project that has no copy of 
 
 ### ADR-059 — The project memory: nothing enters it without the developer, and the facts are not the agent's (#165)
 **Status**: active. First part: the key, the session record and what the bootstrap says. The question
-before a durable note is written, and the search, come next under the same issue.
+before a durable note is written is ADR-060; the search comes next under the same issue.
 **Tags**: memory, audit-log, dialog, setup, cross-os
 
 **Context**: what happens in a session (what was tried, what failed, what was decided) was kept only in
@@ -4985,6 +4985,88 @@ cannot read.
 `audit-log.ts`, `repo-anchor.ts`, `project-root.ts`, `secrets.ts`, `settings-write-guard.ts`,
 `audit-retention.ts`, `dev-approval.ts`, `tools/load-context.ts`; `prompts/03-uninstall.md`. Tests:
 `session-record.test.ts` and `bash/uninstall-claude-md.test.ts`.
+
+### ADR-060 — With the project memory on, the developer answers before something durable is written (#165)
+**Status**: active. Second part of ADR-059.
+**Tags**: memory, hooks, terminal-guard, commit, dialog, cross-os
+
+**Context**: the agent could write decisions, knowledge files and Claude Code's own memory with no question,
+and every later session reads them as true. The hooks of RSCT knew two answers, let through and refuse. Claude
+Code has a third, `permissionDecision: "ask"`. MEASURED (2026-12-19, Claude Code 2.1.353, Linux, a local fake
+API and a throwaway home):
+
+- With no hook, the memory folder is written with no question in every permission mode, `plan` included.
+- `ask` reaches the person in `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` and `bypassPermissions`, for
+  Write and for Bash, even with a saved allow rule (`Write`, `Edit(**)`, `Bash`). With nobody to answer,
+  nothing is written.
+- In `dontAsk`, with no `ask`, a Write to `documentation/decisions.md` is denied; with `ask` it becomes a
+  question.
+
+**Decision**:
+
+1. Nothing here runs with the memory off, and the question comes after every refusal, so no refusal becomes a
+   question.
+2. Edit, Write, MultiEdit and NotebookEdit ask for `documentation/knowledge/**`, `documentation/decisions.md`
+   and `docs/decisions.md` under the folder of the nearest `.rsct.json` of the session or of the file (a
+   package, a worktree beside the project), and for `projects/*/memory/` of Claude Code, found from the
+   transcript path the hook receives.
+3. In `dontAsk` the edit is refused: asking there would loosen what Claude Code denies today. In `auto` a
+   document outside the folders the session works in is refused too: Claude Code judges such a file by itself
+   there, and a question could replace its refusal.
+4. A credential in the added lines is refused, in the result of the edit and not only in the piece it sends.
+   A line the file already had does not count. Each line is read alone: a sentence that ends in `token:` is
+   not a credential because a list follows it.
+5. A terminal command that names Claude Code's memory folder asks, unless every program in it only reads and
+   nothing is redirected to a file. In `dontAsk` and `auto` it is refused: in `auto` Claude Code's own check
+   may deny the command today. "Names" is a wide rule on the text and on the folder the command runs in:
+   Claude Code's folder (`.claude` in the home, or the folder the transcript path shows) or its `projects`, the
+   word `projects` from there on, and `memory` anywhere. The `.claude` folder of a project does not count. Two
+   narrower versions, one that matched written paths and one that followed `cd`, variables, `for` and `find`
+   to each path, missed common commands in three reviews (a path with a space, a folder found with
+   `$(ls -d …)`, a `find` broken in two lines), and a miss writes with no question.
+6. The commit dialog lists the memory files, removed ones and a submodule or link in their place included,
+   and a plan token never covers them, with no action spent. For a commit the memory is on when any
+   `.rsct.json` says so, in the working copy or in HEAD, from the project folder or from the folder of the file
+   up to the top of the repository, so neither a commit that turns it off nor a package of a monorepo carries
+   notes unseen.
+7. The guards read the key from the raw file, like `database_guard`: a `.rsct.json` rejected for another
+   reason still asks.
+
+**Direction**: stricter. With the memory off the answer of the hooks, the dialogs and the refusals are the
+same as before.
+
+**Alternatives considered**:
+- Asking in an RSCT dialog: the hook has no dialog channel, and Claude Code's question shows the diff.
+- Asking in the terminal for `documentation/` too: a shell command that writes there is seen at the commit, and
+  matching those paths in any command would ask on ordinary work.
+- Keeping the entry in RSCT's own format: a second copy of what is in git and in Claude Code.
+
+**What is given up, by name**:
+- The terminal question also comes for a read with a program outside the read-only list (`sed`, `cut`, `tr`,
+  `python`) and, in PowerShell, for a read inside an assignment, a condition or a member access
+  (`$x = gc …`, `if (Test-Path …)`, `(gc …).Count`). It also comes for a command that names Claude Code's
+  folder and something else called `memory` (`ls ~/.claude/projects; pytest memory/`); in `auto`
+  the refusal says to run that part alone. The same for a list with `.claude` and `projects` side by side
+  (`--exclude={.claude,projects}`), which reads like a path built in Python or Node. It does not come when the
+  command leaves one of the three words out (a glob in place of `memory`, a search from `.claude` that never
+  says `projects`, a script file, `rm -r` of the folder above), nor when the path comes in pieces and its first
+  piece is apart from the home (`cd ~ && cd .claude`) or spelled in a way the transcript does not show
+  (`/home/u` where the transcript says `/var/home/u`, `${XDG_CONFIG_HOME:-$HOME/.config}/claude`).
+- A line such as `password: string` looks like a credential to the same scan the commit uses, and here it has
+  no exception: the developer makes that edit.
+- A terminal command that writes `documentation/` is not asked about; the commit dialog lists the file.
+- The `autoMemoryDirectory` setting of Claude Code, which moves the folder, is not recognized.
+- While running alone, a write to the decisions waits for the developer; the dialog that starts it says so.
+- With the memory on, `/rsct-setup` and `/rsct-uninstall` ask at each block that names the memory folder, and
+  are refused there in `auto`.
+- `ask` was measured only on Claude Code 2.1.353 on Linux, and what `auto` does with a file outside the
+  session's folders was not measured.
+
+**Consequences**: `src/lib/memory-command.ts` (kept free of `zod`: the terminal hook starts on every command),
+`src/lib/memory-ask.ts`, `edit-scope-hook.ts`, `terminal-guard-hook.ts`, `terminal-guard.ts`
+(`commandOnlyReads`), `settings-write-guard.ts`, `secrets.ts` (`looksSecret`), `run-alone.ts`,
+`tools/request-commit.ts`, the two hook launchers; `prompts/01-setup.md`, `prompts/03-uninstall.md`. Tests:
+`memory-ask.test.ts`, `run-alone.test.ts` and `bash/memory-hooks.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

@@ -1556,6 +1556,11 @@ function holdsSecret(text3, extraPatterns = []) {
   const lines3 = text3.split(/\r\n|\r|\n/);
   return scanDiffForSecrets(["diff --git a/text b/text", "+++ b/text", `@@ -0,0 +1,${lines3.length} @@`, ...lines3.map((line2) => `+${line2}`)].join("\n"), extraPatterns).length > 0;
 }
+function looksSecret(value, extra, shown3 = specLabel(value, DIALOG_UNCUT)) {
+  const both = `${value}
+${shown3}`;
+  return ADDRESS_WITH_LOGIN.test(both) || holdsSecret(both, extra);
+}
 function createDiffScanner(extraPatterns = []) {
   const findings = [];
   let currentFile = null;
@@ -1664,10 +1669,11 @@ function createDiffScanner(extraPatterns = []) {
   };
   return { line: line2, findings };
 }
-var MASK_PLACEHOLDER, LINE_KEYS, SECRET_KEY_PATTERN, SECRET_VALUE_PATTERNS, LINE_VALUE_PATTERNS, FILE_HEADER_REGEX, HUNK_HEADER_REGEX, COMBINED_HUNK_HEADER_REGEX, COMMIT_ID_LINE, KEY_VALUE_REGEX, EXCERPT_MAX_LENGTH, C_ESCAPES;
+var MASK_PLACEHOLDER, LINE_KEYS, SECRET_KEY_PATTERN, SECRET_VALUE_PATTERNS, LINE_VALUE_PATTERNS, FILE_HEADER_REGEX, HUNK_HEADER_REGEX, COMBINED_HUNK_HEADER_REGEX, COMMIT_ID_LINE, KEY_VALUE_REGEX, EXCERPT_MAX_LENGTH, C_ESCAPES, ADDRESS_WITH_LOGIN;
 var init_secrets = __esm({
   "src/lib/secrets.ts"() {
     init_esm_shims();
+    init_dialog_text();
     MASK_PLACEHOLDER = "***MASKED***";
     LINE_KEYS = /* @__PURE__ */ new WeakMap();
     SECRET_KEY_PATTERN = /\b(jwt[._-]?secret|api[._-]?key|secret|token|password|bearer|credential)\b/i;
@@ -1692,6 +1698,7 @@ var init_secrets = __esm({
     KEY_VALUE_REGEX = /["']?(?=[a-zA-Z])(?<![a-zA-Z][a-zA-Z0-9_.-]*?)([a-zA-Z](?=([a-zA-Z0-9_.-]+))\2)["']?\s*[:=]\s*["']?([^\s"',;}]+)["']?/g;
     EXCERPT_MAX_LENGTH = 160;
     C_ESCAPES = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", '"': '"', "\\": "\\" };
+    ADDRESS_WITH_LOGIN = /:\/\/[^/?#\s@:]*:[^/?#\s@]+@|https?:\/\/[^/?#\s@]+@/i;
   }
 });
 function writeListReport(projectRoot, tool, kind, title, entries) {
@@ -3220,7 +3227,7 @@ function tagged(code) {
 }
 function httpsTransport(plan) {
   let agent;
-  return (req) => new Promise((resolve18, reject2) => {
+  return (req) => new Promise((resolve19, reject2) => {
     agent ??= new https.Agent({
       keepAlive: true,
       rejectUnauthorized: true,
@@ -3253,7 +3260,7 @@ function httpsTransport(plan) {
           }
           chunks.push(c);
         });
-        res.on("end", () => settle2(() => resolve18({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
+        res.on("end", () => settle2(() => resolve19({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
         res.on("error", (err2) => settle2(() => reject2(err2)));
       }
     );
@@ -3399,7 +3406,7 @@ var init_notion_api = __esm({
           this.active++;
           return;
         }
-        await new Promise((resolve18) => this.waiting.push(resolve18));
+        await new Promise((resolve19) => this.waiting.push(resolve19));
       }
       release() {
         const next = this.waiting.shift();
@@ -8363,9 +8370,9 @@ function readHidden(input, prompt, text3) {
 async function askLine(io, text3) {
   const rl = createInterface({ input: io.stdin, output: io.stderr, terminal: false });
   try {
-    return await new Promise((resolve18) => {
-      rl.once("close", () => resolve18(null));
-      rl.question(text3).then(resolve18, () => resolve18(null));
+    return await new Promise((resolve19) => {
+      rl.once("close", () => resolve19(null));
+      rl.question(text3).then(resolve19, () => resolve19(null));
     });
   } finally {
     rl.close();
@@ -12261,7 +12268,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve18) {
+function isRecursive(inst, stack, resolve19) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -18120,7 +18127,7 @@ var init_protocol = __esm({
               return;
             }
             const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-            await new Promise((resolve18) => setTimeout(resolve18, pollInterval));
+            await new Promise((resolve19) => setTimeout(resolve19, pollInterval));
             options?.signal?.throwIfAborted();
           }
         } catch (error2) {
@@ -18137,7 +18144,7 @@ var init_protocol = __esm({
        */
       request(request, resultSchema, options) {
         const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-        return new Promise((resolve18, reject2) => {
+        return new Promise((resolve19, reject2) => {
           const earlyReject = (error2) => {
             reject2(error2);
           };
@@ -18215,7 +18222,7 @@ var init_protocol = __esm({
               if (!parseResult.success) {
                 reject2(parseResult.error);
               } else {
-                resolve18(parseResult.data);
+                resolve19(parseResult.data);
               }
             } catch (error2) {
               reject2(error2);
@@ -18477,12 +18484,12 @@ var init_protocol = __esm({
           }
         } catch {
         }
-        return new Promise((resolve18, reject2) => {
+        return new Promise((resolve19, reject2) => {
           if (signal.aborted) {
             reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
             return;
           }
-          const timeoutId = setTimeout(resolve18, interval);
+          const timeoutId = setTimeout(resolve19, interval);
           signal.addEventListener("abort", () => {
             clearTimeout(timeoutId);
             reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -21508,7 +21515,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve18.call(this, root, ref);
+      let _sch = resolve19.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a4 = root.localRefs) === null || _a4 === void 0 ? void 0 : _a4[ref];
         const { schemaId } = this.opts;
@@ -21535,7 +21542,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve18(root, ref) {
+    function resolve19(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -22399,7 +22406,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve18(baseURI, relativeURI, options) {
+    function resolve19(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -22435,50 +22442,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize2(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative12, options, skipNormalization) {
+    function resolveComponent(base, relative13, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse5(serialize2(base, options), options);
-        relative12 = parse5(serialize2(relative12, options), options);
+        relative13 = parse5(serialize2(relative13, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative12.scheme) {
-        target.scheme = relative12.scheme;
-        target.userinfo = relative12.userinfo;
-        target.host = relative12.host;
-        target.port = relative12.port;
-        target.path = removeDotSegments(relative12.path || "");
-        target.query = relative12.query;
+      if (!options.tolerant && relative13.scheme) {
+        target.scheme = relative13.scheme;
+        target.userinfo = relative13.userinfo;
+        target.host = relative13.host;
+        target.port = relative13.port;
+        target.path = removeDotSegments(relative13.path || "");
+        target.query = relative13.query;
       } else {
-        if (relative12.userinfo !== void 0 || relative12.host !== void 0 || relative12.port !== void 0) {
-          target.userinfo = relative12.userinfo;
-          target.host = relative12.host;
-          target.port = relative12.port;
-          target.path = removeDotSegments(relative12.path || "");
-          target.query = relative12.query;
+        if (relative13.userinfo !== void 0 || relative13.host !== void 0 || relative13.port !== void 0) {
+          target.userinfo = relative13.userinfo;
+          target.host = relative13.host;
+          target.port = relative13.port;
+          target.path = removeDotSegments(relative13.path || "");
+          target.query = relative13.query;
         } else {
-          if (!relative12.path) {
+          if (!relative13.path) {
             target.path = base.path;
-            if (relative12.query !== void 0) {
-              target.query = relative12.query;
+            if (relative13.query !== void 0) {
+              target.query = relative13.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative12.path[0] === "/") {
-              target.path = removeDotSegments(relative12.path);
+            if (relative13.path[0] === "/") {
+              target.path = removeDotSegments(relative13.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative12.path;
+                target.path = "/" + relative13.path;
               } else if (!base.path) {
-                target.path = relative12.path;
+                target.path = relative13.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative12.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative13.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative12.query;
+            target.query = relative13.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -22486,7 +22493,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative12.fragment;
+      target.fragment = relative13.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -22790,7 +22797,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize: normalize2,
-      resolve: resolve18,
+      resolve: resolve19,
       resolveComponent,
       equal,
       serialize: serialize2,
@@ -26586,12 +26593,12 @@ var init_stdio2 = __esm({
         this.onclose?.();
       }
       send(message) {
-        return new Promise((resolve18) => {
+        return new Promise((resolve19) => {
           const json = serializeMessage(message);
           if (this._stdout.write(json)) {
-            resolve18();
+            resolve19();
           } else {
-            this._stdout.once("drain", resolve18);
+            this._stdout.once("drain", resolve19);
           }
         });
       }
@@ -28591,7 +28598,7 @@ var require_thread_stream = __commonJS({
     var { version: version3 } = require_package();
     var { EventEmitter } = __require("events");
     var { Worker } = __require("worker_threads");
-    var { join: join49 } = __require("path");
+    var { join: join50 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait();
     var {
@@ -28634,7 +28641,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join49(__dirname$1, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join50(__dirname$1, "lib", "worker.js");
       const worker = new Worker(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -29037,7 +29044,7 @@ var require_transport = __commonJS({
     init_esm_shims();
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join49, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
+    var { join: join50, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -29100,7 +29107,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join49(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join50(__dirname$1, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -29118,7 +29125,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline) {
-        target = bundlerOverrides["pino-worker"] || join49(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join50(__dirname$1, "worker.js");
         options.pipelines = [pipeline.map((dest) => {
           return {
             ...dest,
@@ -29140,7 +29147,7 @@ var require_transport = __commonJS({
           return origin;
         }
         if (origin === "pino/file") {
-          return join49(__dirname$1, "..", "file.js");
+          return join50(__dirname$1, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -30130,7 +30137,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join49 = ",";
+            let join50 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -30144,7 +30151,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join49 = `,
+                join50 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -30152,13 +30159,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join49;
+                res += join50;
               }
               const tmp = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join49}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join50}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -30179,7 +30186,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join49 = `,
+              join50 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -30193,13 +30200,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join49;
+                separator = join50;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join49;
+              separator = join50;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -30240,7 +30247,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join49 = ",";
+            let join50 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -30253,7 +30260,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join49 = `,
+                join50 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -30261,13 +30268,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join49;
+                res += join50;
               }
               const tmp = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join49}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join50}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -30280,7 +30287,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join49 = `,
+              join50 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -30289,7 +30296,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join49;
+                separator = join50;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -30347,20 +30354,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join50 = `,
+              const join51 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i2 = 0;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join50;
+                res2 += join51;
               }
               const tmp = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join50}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join51}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -30376,16 +30383,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join49 = `,
+            const join50 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join49, maximumBreadth);
+              res += stringifyTypedArray(value, join50, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join49;
+              separator = join50;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -30396,13 +30403,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join49;
+                separator = join50;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join49;
+              separator = join50;
             }
             if (separator !== "") {
               res = `
@@ -33328,11 +33335,6 @@ function several(names) {
   const more = names.length - NAMES_SHOWN;
   return `${names.slice(0, NAMES_SHOWN).join(", ")}${more > 0 ? ` \u2026 and ${more} more` : ""}`;
 }
-function looksSecret(value, extra) {
-  const both = `${value}
-${specLabel(value, DIALOG_UNCUT)}`;
-  return ADDRESS_WITH_LOGIN.test(both) || holdsSecret(both, extra);
-}
 function resetKind(projectRoot, move, moves) {
   const before = moves[moves.indexOf(move) + 1];
   if (move.action === STAYS_AT_HEAD || before?.sha === move.sha) return "stays";
@@ -33491,7 +33493,7 @@ function describeLine(line2, stoppedName) {
   const branch = text(line2.fields["branch"]) || text(line2.fields["target_branch"]) || text(line2.fields["current_branch"]);
   return `${line2.event}${branch === "" ? "" : ` on ${specLabel(branch)}`}${sha === "" ? "" : ` ${sha}`}`;
 }
-var SESSION_RECORD_SAVED, DAY_MS2, FIELD2, HIDDEN_TEXT, SUBJECT_SHOWN, NAMES_SHOWN, PHASE_EVENT, STOPPED_EVENT, ROUTINE_HEAD_MOVES, STAYS_AT_HEAD, ADDRESS_WITH_LOGIN, REBASE_DONE, PLAIN_FACTS;
+var SESSION_RECORD_SAVED, DAY_MS2, FIELD2, HIDDEN_TEXT, SUBJECT_SHOWN, NAMES_SHOWN, PHASE_EVENT, STOPPED_EVENT, ROUTINE_HEAD_MOVES, STAYS_AT_HEAD, REBASE_DONE, PLAIN_FACTS;
 var init_session_facts = __esm({
   "src/lib/session-facts.ts"() {
     init_esm_shims();
@@ -33511,7 +33513,6 @@ var init_session_facts = __esm({
     STOPPED_EVENT = /^(.+)\.(rejected|declined|mutation_failed)$/;
     ROUTINE_HEAD_MOVES = /^(?:checkout|clone|Branch|rebase|pull --rebase)\b/;
     STAYS_AT_HEAD = "reset: moving to HEAD";
-    ADDRESS_WITH_LOGIN = /:\/\/[^/?#\s@:]*:[^/?#\s@]+@|https?:\/\/[^/?#\s@]+@/i;
     REBASE_DONE = /^rebase\b.*\bfinish/;
     PLAIN_FACTS = /* @__PURE__ */ new Set(["phase_abandon.complete", "request_commit.committed", "request_push.pushed", "request_merge.merged", "request_rebase.done"]);
   }
@@ -34635,6 +34636,13 @@ var init_git_url = __esm({
     NATIVE_SCHEMES = /* @__PURE__ */ new Set(["ssh", "git", "http", "https", "ftp", "ftps", "file", "git+ssh", "ssh+git"]);
   }
 });
+function bareName(name2) {
+  const stream = name2.indexOf(":");
+  return (stream === -1 ? name2 : name2.slice(0, stream)).replace(/[. ]+$/, "").toLowerCase();
+}
+function pathComponents(path2) {
+  return path2.split(/[\\/]+/).filter((c) => c.length > 0).map((c, i2) => i2 === 0 && /^[A-Za-z]:$/.test(c) ? c.toLowerCase() : bareName(c));
+}
 function exists(path2, kind) {
   try {
     const st = statSync(path2);
@@ -51095,8 +51103,8 @@ ${JSON.stringify(symbolNames, null, 2)}`);
         var moduleRtn;
         var Module = moduleArg;
         var readyPromiseResolve, readyPromiseReject;
-        var readyPromise = new Promise((resolve18, reject2) => {
-          readyPromiseResolve = resolve18;
+        var readyPromise = new Promise((resolve19, reject2) => {
+          readyPromiseResolve = resolve19;
           readyPromiseReject = reject2;
         });
         var ENVIRONMENT_IS_WEB = typeof window == "object";
@@ -51178,13 +51186,13 @@ ${JSON.stringify(symbolNames, null, 2)}`);
             }
             readAsync = /* @__PURE__ */ __name(async (url) => {
               if (isFileURI(url)) {
-                return new Promise((resolve18, reject2) => {
+                return new Promise((resolve19, reject2) => {
                   var xhr = new XMLHttpRequest();
                   xhr.open("GET", url, true);
                   xhr.responseType = "arraybuffer";
                   xhr.onload = () => {
                     if (xhr.status == 200 || xhr.status == 0 && xhr.response) {
-                      resolve18(xhr.response);
+                      resolve19(xhr.response);
                       return;
                     }
                     reject2(xhr.status);
@@ -51407,10 +51415,10 @@ ${JSON.stringify(symbolNames, null, 2)}`);
           __name(receiveInstantiationResult, "receiveInstantiationResult");
           var info2 = getWasmImports();
           if (Module["instantiateWasm"]) {
-            return new Promise((resolve18, reject2) => {
+            return new Promise((resolve19, reject2) => {
               Module["instantiateWasm"](info2, (mod, inst) => {
                 receiveInstance(mod, inst);
-                resolve18(mod.exports);
+                resolve19(mod.exports);
               });
             });
           }
@@ -54627,7 +54635,7 @@ function createModuleResolver(args2) {
     }
     return [...files];
   };
-  const resolve18 = (fromRel, specifier) => {
+  const resolve19 = (fromRel, specifier) => {
     const { path: path2, query } = splitQuery(specifier);
     if (path2.startsWith(".")) {
       const files = filesAt(fromRel, path2);
@@ -54713,7 +54721,7 @@ function createModuleResolver(args2) {
     const source = settingsFor(fromRel)?.jsxImportSource;
     return source ? [`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`] : [];
   };
-  return { resolve: resolve18, prefixFiles, jsxFactories, jsxRuntimes };
+  return { resolve: resolve19, prefixFiles, jsxFactories, jsxRuntimes };
 }
 var DEPENDENCY_FIELDS, ASSET_EXTENSIONS, RUNTIME_SUFFIX, PACKAGE_ENTRY_FIELDS, CONFIG_NAMES, MAX_EXTENDS_DEPTH, BUILTINS;
 var init_module_resolution = __esm({
@@ -56444,11 +56452,11 @@ function startWouldBeRefused(state, specRef, specSlug) {
   if (state.phase && state.phase !== "code" && !isStaleVerificationLabel(state)) return true;
   return leftoverTaskSlug(state, "code", specRef, specSlug) !== null;
 }
-function runAloneChoiceDialog(projectRoot, specSlug, warningLine) {
+function runAloneChoiceDialog(projectRoot, specSlug, warningLine, remembers2) {
   return {
     title: "RSCT \u2014 run alone?",
     message: "Let the agent run code \u2192 tests \u2192 review on its own and stop before the commit?" + (warningLine ? `
-${warningLine}` : "") + "\n\nCode and tests close with no dialog. When you are back, you approve each phase in its own dialog \u2014 code, tests, review \u2014 before any commit." + gateDialogFooter(projectRoot) + `
+${warningLine}` : "") + "\n\nCode and tests close with no dialog. When you are back, you approve each phase in its own dialog \u2014 code, tests, review \u2014 before any commit." + (remembers2 ? " The project memory is on: a write to the decisions or the knowledge files still stops and waits for you." : "") + gateDialogFooter(projectRoot) + `
 Spec: '${specLabel(specSlug)}'`
   };
 }
@@ -56475,7 +56483,7 @@ async function gateRunAloneChoice(args2) {
     approval: args2.devApproval,
     forceDialog: true,
     forceDialogReason: "running code, tests and review with no dialog is the developer's choice alone",
-    dialog: runAloneChoiceDialog(args2.projectRoot, args2.specSlug, advisory.dialogLine),
+    dialog: runAloneChoiceDialog(args2.projectRoot, args2.specSlug, advisory.dialogLine, memoryEnabled(args2.config)),
     projectRoot: args2.projectRoot,
     ...args2.config?.approval_modes !== void 0 && { approvalModes: args2.config.approval_modes },
     auditConfig: args2.config?.audit,
@@ -56711,6 +56719,7 @@ var init_run_alone = __esm({
     init_os_dialog();
     init_phase_machine();
     init_phase_scope();
+    init_project_root();
     init_repo_anchor();
     init_request_gate();
     init_dialog_text();
@@ -56834,6 +56843,79 @@ var init_plan_authorization = __esm({
     PLAN_TOKEN_MAX_ACTIONS_MIN = 1;
     PLAN_TOKEN_MAX_ACTIONS_MAX = 100;
     PLAN_TOKEN_CLOCK_AHEAD_MS = 5 * 6e4;
+  }
+});
+function remembers(text3) {
+  const parsed = parsePackage(".rsct.json", { kind: "text", text: text3 });
+  return parsed.ok && parsed.json.memory?.enabled === true ? parsed.json : null;
+}
+var init_memory_command = __esm({
+  "src/lib/memory-command.ts"() {
+    init_esm_shims();
+    init_package_scripts();
+    init_secrets();
+  }
+});
+function isMemoryDocument(path2) {
+  const parts2 = pathComponents(path2);
+  if (/^(?:documentation|docs)\/decisions\.md$/.test(parts2.slice(-2).join("/"))) return true;
+  return parts2.some((part, i2) => part === "documentation" && parts2[i2 + 1] === "knowledge");
+}
+function holdsMemoryDocuments(path2) {
+  return isMemoryDocument(path2) || /(?:^|\/)(?:documentation|docs)$/i.test(path2);
+}
+function textOrNull(path2) {
+  try {
+    return readFileSync(path2, "utf8");
+  } catch {
+    return null;
+  }
+}
+function memorySwitches(projectRoot) {
+  const top = worktreeTop(projectRoot);
+  const known = /* @__PURE__ */ new Map();
+  const on = (text3) => text3 !== null && remembers(text3) !== null;
+  const read2 = (dir) => {
+    const hit = known.get(dir);
+    if (hit !== void 0) return hit;
+    const file = join(dir, ".rsct.json");
+    const here = { copy: on(textOrNull(file)), head: on(getFileAtHead(top, relative(top, file).replace(/\\/g, "/"))) };
+    const last = relative(top, dir) === "" || dirname(dir) === dir;
+    const above = last ? { copy: false, head: false } : read2(dirname(dir));
+    const both = { copy: here.copy || above.copy, head: here.head || above.head };
+    known.set(dir, both);
+    return both;
+  };
+  return (dir) => read2(canonicalPath(dir));
+}
+function committedMemory(projectRoot, paths) {
+  const listed2 = paths();
+  const documents = (listed2 ?? []).filter(holdsMemoryDocuments);
+  if (listed2 !== null && documents.length === 0) return { files: [], offByHand: false };
+  const switches = memorySwitches(projectRoot);
+  const session = switches(projectRoot);
+  if (listed2 === null) return session.copy || session.head ? null : { files: [], offByHand: false };
+  const top = worktreeTop(projectRoot);
+  const judged = documents.map((path2) => ({ path: path2, own: switches(dirname(join(top, path2))) }));
+  const on = judged.filter(({ own: own2 }) => session.copy || session.head || own2.copy || own2.head);
+  return { files: on.map(({ path: path2 }) => path2), offByHand: !session.copy && on.every(({ own: own2 }) => !own2.copy) };
+}
+function committedMemoryLines({ files, offByHand }) {
+  if (files.length === 0) return [];
+  const off = offByHand ? " (the memory is not on in your copy of .rsct.json, and still on in the last commit)" : "";
+  return [`Project memory in this commit, read as true by later sessions: ${files.length} file(s)${off}`, dialogList(files, DIALOG_FILES_SHOWN)];
+}
+var DIALOG_FILES_SHOWN;
+var init_memory_ask = __esm({
+  "src/lib/memory-ask.ts"() {
+    init_esm_shims();
+    init_dialog_text();
+    init_edit_guard();
+    init_git();
+    init_memory_command();
+    init_protected_paths();
+    init_repo_anchor();
+    DIALOG_FILES_SHOWN = 5;
   }
 });
 function commitExceptionLines(projectRoot, facts) {
@@ -57164,14 +57246,16 @@ async function requestCommitHandler(rawInput, internal = {}) {
   const findings = scan.findings;
   const sync = syncForGate({ projectRoot, config: config2 ?? null, executor: gitExecutor, auditWriter: appendAudit, now, fetcher: internal.universeFetcher }, "a commit");
   advisories.push(...sync.lines);
+  const readPaths = () => internal.stagedPathsOverride ?? (approvedState.tree === null || baseTree === null ? [] : getTreeDiffPaths(projectRoot, baseTree, approvedState.tree));
   const universe = gatherContractFacts({
     projectRoot,
     config: config2 ?? null,
-    readPaths: () => internal.stagedPathsOverride ?? (approvedState.tree === null || baseTree === null ? [] : getTreeDiffPaths(projectRoot, baseTree, approvedState.tree)),
+    readPaths,
     executor: gitExecutor,
     ...config2?.audit !== void 0 && { auditConfig: config2.audit }
   });
-  if (universe === null) return earlyReject("staged_paths_unreadable", STAGED_PATHS_UNREADABLE);
+  const memory = committedMemory(projectRoot, readPaths);
+  if (universe === null || memory === null) return earlyReject("staged_paths_unreadable", STAGED_PATHS_UNREADABLE);
   const contractFacts = {
     mode: universe.multiRepo ? "multi-repo" : confirmedTopologyMode(config2 ?? null),
     ids: universe.ids,
@@ -57231,6 +57315,17 @@ async function requestCommitHandler(rawInput, internal = {}) {
         }
       );
     }
+    if (tokenPath && memory.files.length > 0) {
+      return refuse(
+        "memory_changed",
+        `this commit changes project memory [${memory.files.join(", ")}]. A plan authorization never covers that; commit with a per-action dev_approval so the developer sees it in the dialog.${memory.offByHand ? " The memory is not on in this copy of .rsct.json and still on in the last commit, so it counts as on until that change is committed." : ""}`,
+        { memory_files: memory.files.length },
+        {
+          branch_check: { protected: branchProtected, override_used: branchProtected },
+          secrets_check: { findings_count: findings.length, findings, override_used: findings.length > 0 }
+        }
+      );
+    }
     if (tokenPath && freshPrograms.length > 0) {
       return refuse(
         "programs_changed",
@@ -57276,6 +57371,7 @@ async function requestCommitHandler(rawInput, internal = {}) {
           ...installAdvisory.dialogLine ? [installAdvisory.dialogLine] : [],
           ...retentionLine ? [retentionLine] : [],
           ...exceptions.facts,
+          ...committedMemoryLines(memory),
           ...programsDialogLines(projectRoot, "commit", "commit", programs.read, freshPrograms),
           ...sync.lines,
           ...universe.lines
@@ -57868,6 +57964,7 @@ var init_request_commit = __esm({
     init_topology();
     init_contract_facts();
     init_gate_dialog();
+    init_memory_ask();
     init_dialog_text();
     init_gate_exceptions();
     init_universe_sync();
@@ -57884,7 +57981,7 @@ var init_request_commit = __esm({
     }).strict();
     requestCommitTool = {
       name: "rsct_request_commit",
-      description: "\xA7C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index \u2014 never the working tree \u2014 for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog \u2014 trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused \u2014 OR \u2014 when dev_approval is omitted \u2014 an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD, fetched upstream and the fetched default branch; in a multi-repo project the universe is fetched first, with no dialog, and when that fails the commit goes on and the dialog and hints say so (rsct_universe_sync); the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed \u2014 dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down \u2014 a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.",
+      description: `\xA7C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index \u2014 never the working tree \u2014 for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog \u2014 trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused \u2014 OR \u2014 when dev_approval is omitted \u2014 an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD, fetched upstream and the fetched default branch; in a multi-repo project the universe is fetched first, with no dialog, and when that fails the commit goes on and the dialog and hints say so (rsct_universe_sync); the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). With the project memory on ("memory" in any .rsct.json from the project folder or the file up to the repository top, in the working copy or in HEAD), the dialog lists the memory files the commit carries (documentation/knowledge/, documentation/decisions.md, docs/decisions.md), and a plan token never covers them (memory_changed). The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed \u2014 dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down \u2014 a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.`,
       inputSchema: {
         type: "object",
         properties: {

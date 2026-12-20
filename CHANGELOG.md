@@ -25,6 +25,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With the memory on, `rsct_load_context` names the last record and the work that is in none, and the
   audit-log lines the tools write say which worktree and project folder they came from (#165).
 - With the memory on, the agent's Edit/Write cannot switch it off in `.rsct.json` (#165).
+- **With the memory on, the agent asks before it writes something durable** (#165, ADR-060). A write to
+  `documentation/knowledge/`, to `documentation/decisions.md` or `docs/decisions.md`, or to Claude Code's
+  own memory folder, and a terminal command that names that folder and does more than read, stop at a Claude
+  Code question, saved allow rules included. They are refused when the text looks like it holds a
+  credential, in the `dontAsk` mode, and, in `auto`, for a terminal command and for a document outside the
+  folders the session works in.
+- With the memory on, the commit dialog lists the memory files the commit carries, and a plan token never
+  covers them (`memory_changed`) (#165).
 
 ### Changed
 

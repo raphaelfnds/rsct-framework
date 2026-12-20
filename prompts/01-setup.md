@@ -3403,6 +3403,12 @@ Placeholder substitution per file:
 
 Use the `PROJECT_ENCODED` value printed in step 1.7.
 
+> With the project memory on (`"memory": { "enabled": true }` in `.rsct.json`), the
+> terminal guard asks the dev before each block that names the memory folder, here and
+> in step 1.7, and refuses it in the `auto` and `dontAsk` permission modes. If it
+> refuses, STOP and ask the dev to change the permission mode for this step. Do not
+> write the entries another way.
+
 ```bash
 echo "  CHECKPOINT: Phase 4.6 creating the project memory directory"
 MEMORY_DIR="$HOME/.claude/projects/[PROJECT_ENCODED]/memory"

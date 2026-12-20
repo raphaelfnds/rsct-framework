@@ -815,10 +815,9 @@ quiet for good.
 
 ### Future
 
-- **Memory write protocol** — currently the AI may write to `MEMORY.md` and
-  add memory entries without explicit dev OK. A future release will require dev
-  authorization, with proposal at end of planning, and surface space/eviction
-  list when storage gets crowded
+- **Memory housekeeping** — with the project memory on, the AI already asks before
+  it writes a memory entry, a decision or a knowledge file. A future release will
+  surface a space/eviction list when storage gets crowded
 - **Two-pass audit before proposing plans** — strengthen §B item 2 to enforce
   re-read of relevant context before submitting options
 - **Cursor support** — auto-generate `.cursorrules` pointing to `CLAUDE.md`
@@ -918,7 +917,8 @@ walk the surface end-to-end:
   `rsct_plan_authorize`/`_revoke`, `rsct_phase_review_start`/`_complete`,
   `rsct_plan_dispose` (keep|delete disposition for a plan's artifacts),
   `rsct_session_record` (a short record of the work, saved on this machine only after your
-  Yes; off until the project turns its memory on), and `rsct_audit` (a report that never gates: install drift, mechanical-layer health,
+  Yes; off until the project turns its memory on, which also makes the AI ask before it writes a
+  decision, a knowledge file or a Claude Code memory entry), and `rsct_audit` (a report that never gates: install drift, mechanical-layer health,
   open-phase age, and every plan at the project root; it writes only what the shared
   loaders do — the log line of a rejected `.rsct.json`, and the one-time copy
   of an old audit log to the repository).

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { readFileSync, existsSync, statSync, realpathSync, copyFileSync, appendFileSync, mkdirSync, writeFileSync, openSync, fstatSync, readSync, closeSync } from 'fs';
+import { writeSync, readFileSync, existsSync, statSync, realpathSync, copyFileSync, appendFileSync, mkdirSync, writeFileSync, openSync, fstatSync, readSync, closeSync } from 'fs';
 import { homedir } from 'os';
 import { isAbsolute, resolve, dirname, sep, relative, join, basename } from 'path';
 import { AsyncLocalStorage } from 'async_hooks';
 import { execFileSync } from 'child_process';
 import 'string_decoder';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import { cwd } from 'process';
 
 createRequire(import.meta.url);
@@ -65,6 +65,21 @@ function safeGitRaw(cwd2, args) {
   } catch {
     return null;
   }
+}
+
+// src/lib/dialog-text.ts
+var SPEC_LABEL_LIMIT = 200;
+var DIALOG_PATH_LIMIT = 1e3;
+var DIALOG_UNCUT = Number.POSITIVE_INFINITY;
+var LINE_BREAK_CODES = [10, 11, 12, 13, 133, 8232, 8233];
+var BREAK_RUNS = new RegExp(`[${String.fromCharCode(9, ...LINE_BREAK_CODES)}]+`, "g");
+var FORMAT = new RegExp("\\p{Cf}", "gu");
+var CONTROL = new RegExp("\\p{Cc}", "gu");
+var MARK_PILE = new RegExp("(\\p{M}{4})\\p{M}+", "gu");
+function specLabel(text, limit = SPEC_LABEL_LIMIT) {
+  const flat = text.replace(FORMAT, "").replace(BREAK_RUNS, " ").replace(CONTROL, "").replace(MARK_PILE, "$1");
+  const points = Array.from(flat);
+  return points.length > limit ? `${points.slice(0, limit - 1).join("")}\u2026` : flat;
 }
 
 // src/lib/repo-anchor.ts
@@ -593,6 +608,372 @@ function resolveProjectRootFromArgs(options) {
     return fromEnv;
   }
   return cwd2;
+}
+var MAX_PACKAGE_BYTES = 1024 * 1024;
+var MANAGERS = /* @__PURE__ */ new Map([
+  ["npm", "npm"],
+  ["pnpm", "pnpm"],
+  ["yarn", "yarn"],
+  ["yarnpkg", "yarn"],
+  ["bun", "bun"],
+  ["composer", "composer"],
+  ["composer.phar", "composer"]
+]);
+var EXEC_RUNNERS = /* @__PURE__ */ new Set(["npx", "pnpx", "bunx"]);
+var defaultPackageReader = (path) => {
+  let st;
+  try {
+    st = statSync(path);
+  } catch {
+    return { kind: "missing" };
+  }
+  if (!st.isFile()) return { kind: "unreadable", reason: `${path} is not a regular file` };
+  if (st.size > MAX_PACKAGE_BYTES) return { kind: "unreadable", reason: `${path} is larger than ${MAX_PACKAGE_BYTES / 1024} KiB` };
+  try {
+    return { kind: "text", text: readFileSync(path, "utf8") };
+  } catch (e) {
+    return { kind: "unreadable", reason: `${path} could not be read (${e.message})` };
+  }
+};
+function findUp(dir, file, reader) {
+  let current = resolve(dir);
+  for (; ; ) {
+    const path = join(current, file);
+    const read = reader(path);
+    if (read.kind !== "missing") return { path, read };
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+function parsePackage(path, read) {
+  const text = read.text.charCodeAt(0) === 65279 ? read.text.slice(1) : read.text;
+  try {
+    const json = JSON.parse(text);
+    if (!json || typeof json !== "object" || Array.isArray(json)) return { ok: false, reason: `${path} is not a JSON object` };
+    return { ok: true, json };
+  } catch {
+    return { ok: false, reason: `${path} is not valid JSON` };
+  }
+}
+var MASK_PLACEHOLDER = "***MASKED***";
+var LINE_KEYS = /* @__PURE__ */ new WeakMap();
+var SECRET_KEY_PATTERN = /\b(jwt[._-]?secret|api[._-]?key|secret|token|password|bearer|credential)\b/i;
+var LINE_VALUE_PATTERNS = [
+  /\bsk-[a-zA-Z0-9]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bntn_[A-Za-z0-9]{40,}\b/,
+  /\bsecret_[A-Za-z0-9]{40,}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+];
+function compileExtraPatterns(patternStrings) {
+  const compiled = [];
+  const invalid = [];
+  patternStrings.forEach((str, index) => {
+    try {
+      compiled.push({ id: `extra-${index}`, pattern: new RegExp(str) });
+    } catch (err) {
+      invalid.push({
+        index,
+        pattern: str,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  });
+  return { compiled, invalid };
+}
+var FILE_HEADER_REGEX = /^\+\+\+\s+(.+?)\s*$/;
+var HUNK_HEADER_REGEX = /^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
+var COMBINED_HUNK_HEADER_REGEX = /^(@{3,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? \1/;
+var COMMIT_ID_LINE = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
+var KEY_VALUE_REGEX = /["']?(?=[a-zA-Z])(?<![a-zA-Z][a-zA-Z0-9_.-]*?)([a-zA-Z](?=([a-zA-Z0-9_.-]+))\2)["']?\s*[:=]\s*["']?([^\s"',;}]+)["']?/g;
+var EXCERPT_MAX_LENGTH = 160;
+var C_ESCAPES = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "	", v: "\v", '"': '"', "\\": "\\" };
+function unquoteGitPath(path) {
+  if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) return path;
+  const chars = Array.from(path.slice(1, -1));
+  const bytes = [];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch !== "\\" || i === chars.length - 1) {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const octal = chars.slice(i + 1, i + 4).join("");
+    if (/^[0-7]{3}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8));
+      i += 3;
+      continue;
+    }
+    const next = chars[i + 1];
+    bytes.push(...Buffer.from(C_ESCAPES[next] ?? `\\${next}`, "utf8"));
+    i += 1;
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+function headerPath(raw) {
+  const m = FILE_HEADER_REGEX.exec(raw);
+  if (!m?.[1] || m[1] === "/dev/null") return null;
+  const path = unquoteGitPath(m[1]);
+  return path.startsWith("b/") ? path.slice(2) : path;
+}
+function normalizeDiffLine(raw) {
+  const withoutNul = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
+  return withoutNul.endsWith("\r") ? withoutNul.slice(0, -1) : withoutNul;
+}
+function maskExcerpt(line, matched) {
+  const masked = matched.length > 0 ? line.split(matched).join(MASK_PLACEHOLDER) : line;
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
+}
+function scanDiffForSecrets(diff, extraPatterns = []) {
+  const scanner = createDiffScanner(extraPatterns);
+  for (const raw of diff.split("\n")) scanner.line(raw);
+  return scanner.findings;
+}
+function holdsSecret(text, extraPatterns = []) {
+  const lines = text.split(/\r\n|\r|\n/);
+  return scanDiffForSecrets(["diff --git a/text b/text", "+++ b/text", `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join("\n"), extraPatterns).length > 0;
+}
+var ADDRESS_WITH_LOGIN = /:\/\/[^/?#\s@:]*:[^/?#\s@]+@|https?:\/\/[^/?#\s@]+@/i;
+function looksSecret(value, extra, shown = specLabel(value, DIALOG_UNCUT)) {
+  const both = `${value}
+${shown}`;
+  return ADDRESS_WITH_LOGIN.test(both) || holdsSecret(both, extra);
+}
+function someLineLooksSecret(text, extra) {
+  return looksSecret(text, extra, text.split(/\r\n|\r|\n/).map((line) => specLabel(line, DIALOG_UNCUT)).join("\n"));
+}
+function createDiffScanner(extraPatterns = []) {
+  const findings = [];
+  let currentFile = null;
+  let currentCommit = null;
+  let inHunk = false;
+  let parents = 1;
+  let oldLeft = [0];
+  let newLeft = 0;
+  let newLineNumber = 0;
+  const found = (finding, content) => {
+    const recorded = currentCommit === null ? finding : { ...finding, commit: currentCommit };
+    LINE_KEYS.set(recorded, createHash("sha256").update(content).digest("hex"));
+    findings.push(recorded);
+  };
+  const scanAddedLine = (file, lineNumber, content) => {
+    let valueShapeHit = false;
+    for (const pattern of LINE_VALUE_PATTERNS) {
+      const m = pattern.exec(content);
+      if (m) {
+        found({ file, line_number: lineNumber, reason: "value-shape", excerpt: maskExcerpt(content, m[0]) }, content);
+        valueShapeHit = true;
+        break;
+      }
+    }
+    if (!valueShapeHit) {
+      KEY_VALUE_REGEX.lastIndex = 0;
+      let kv;
+      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+        const key = kv[1];
+        const value = kv[3];
+        if (key && value && SECRET_KEY_PATTERN.test(key)) {
+          found({ file, line_number: lineNumber, reason: "key-name", excerpt: maskExcerpt(content, value) }, content);
+          break;
+        }
+      }
+    }
+    for (const { id, pattern } of extraPatterns) {
+      pattern.lastIndex = 0;
+      const m = pattern.exec(content);
+      if (m && m[0].length > 0) {
+        found({
+          file,
+          line_number: lineNumber,
+          reason: "extra-pattern",
+          pattern_id: id,
+          excerpt: maskExcerpt(content, m[0])
+        }, content);
+        break;
+      }
+    }
+  };
+  const hunkLine = (input) => {
+    const raw = input === "" ? " ".repeat(parents) : input;
+    const prefix = raw.slice(0, parents);
+    if (prefix.length !== parents || !/^[ +-]+$/.test(prefix)) return false;
+    const removed = prefix.includes("-");
+    if (!removed) {
+      if (currentFile && !prefix.includes(" ")) scanAddedLine(currentFile, newLineNumber, raw.slice(parents));
+      newLineNumber++;
+      newLeft--;
+    }
+    for (let i = 0; i < parents; i++) {
+      if (prefix[i] === (removed ? "-" : " ")) oldLeft[i] = (oldLeft[i] ?? 0) - 1;
+    }
+    return true;
+  };
+  const openHunk = (counts, start, newCount) => {
+    parents = counts.length;
+    oldLeft = counts;
+    newLineNumber = start;
+    newLeft = newCount;
+    inHunk = newLeft > 0 || oldLeft.some((n) => n > 0);
+  };
+  const line = (input) => {
+    const raw = normalizeDiffLine(input);
+    if (inHunk) {
+      if (!hunkLine(raw) && !raw.startsWith("\\")) inHunk = false;
+      if (inHunk) {
+        if (newLeft <= 0 && oldLeft.every((n) => n <= 0)) inHunk = false;
+        return;
+      }
+    }
+    if (COMMIT_ID_LINE.test(raw)) {
+      currentCommit = raw;
+      currentFile = null;
+      return;
+    }
+    if (raw.startsWith("diff ")) {
+      currentFile = null;
+      return;
+    }
+    const hunk = HUNK_HEADER_REGEX.exec(raw);
+    if (hunk?.[2]) {
+      openHunk([hunk[1] === void 0 ? 1 : parseInt(hunk[1], 10)], parseInt(hunk[2], 10), hunk[3] === void 0 ? 1 : parseInt(hunk[3], 10));
+      return;
+    }
+    const combined = COMBINED_HUNK_HEADER_REGEX.exec(raw);
+    if (combined?.[3]) {
+      const ranges = combined[2].trim().split(" ").map((r) => r.includes(",") ? parseInt(r.slice(r.indexOf(",") + 1), 10) : 1);
+      if (ranges.length === combined[1].length - 1) {
+        openHunk(ranges, parseInt(combined[3], 10), combined[4] === void 0 ? 1 : parseInt(combined[4], 10));
+        return;
+      }
+    }
+    if (raw.startsWith("+++")) currentFile = headerPath(raw);
+  };
+  return { line, findings };
+}
+
+// src/lib/memory-command.ts
+function askOutput(reason) {
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
+}
+function remembers(text) {
+  const parsed = parsePackage(".rsct.json", { text });
+  return parsed.ok && parsed.json.memory?.enabled === true ? parsed.json : null;
+}
+function projectWithMemory(start) {
+  const found = findUp(start, ".rsct.json", defaultPackageReader);
+  const config = found?.read.kind === "text" ? remembers(found.read.text) : null;
+  if (found === null || config === null) return null;
+  const listed = config.secrets_extra_patterns;
+  const extra = compileExtraPatterns(Array.isArray(listed) ? listed.filter((item) => typeof item === "string") : []).compiled;
+  return { root: dirname(found.path), holdsSecret: (text) => someLineLooksSecret(text, extra) };
+}
+var PASS = { block: false };
+var GIT_FOLDER = "this write would change a file inside a git folder, where hooks, config and refs live; that is the developer's own edit";
+function bareName(name) {
+  const stream = name.indexOf(":");
+  return (stream === -1 ? name : name.slice(0, stream)).replace(/[. ]+$/, "").toLowerCase();
+}
+function pathComponents(path) {
+  return path.split(/[\\/]+/).filter((c) => c.length > 0).map((c, i) => i === 0 && /^[A-Za-z]:$/.test(c) ? c.toLowerCase() : bareName(c));
+}
+function exists(path, kind) {
+  try {
+    const st = statSync(path);
+    return kind === "file" ? st.isFile() : st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+function holdsGitRepository(dir) {
+  return exists(join(dir, "HEAD"), "file") && exists(join(dir, "objects"), "dir") && exists(join(dir, "refs"), "dir");
+}
+function judgeComponents(parts) {
+  const name = parts[parts.length - 1] ?? "";
+  const parent = parts[parts.length - 2] ?? "";
+  if (parts.includes(".git")) return { block: true, reason: GIT_FOLDER };
+  if (name === ".gitconfig" || name === "gitconfig" && parent === "etc" || (name === "config" || name === "attributes") && parent === "git") {
+    return { block: true, reason: "this write would change a git configuration file, which can make git run programs; that is the developer's own edit" };
+  }
+  if (parts.includes(".rsct")) {
+    return { block: true, reason: "this write would change RSCT's own state, guard scripts or installed server under .rsct/; that is the developer's own edit, /rsct-setup or the installer" };
+  }
+  if (name.split(".")[0] === "rsct-mcp" || parts.some((part, i) => part === "node_modules" && parts[i + 1] === "rsct-mcp")) {
+    return { block: true, reason: "this write would change the rsct-mcp launcher or package that Claude Code starts as the RSCT server; that is the developer's own edit or the installer" };
+  }
+  return PASS;
+}
+function judgeProtectedPath(absolutePath) {
+  const canonical = canonicalPath(absolutePath);
+  for (const spelling of [resolve(absolutePath), canonical]) {
+    const verdict = judgeComponents(pathComponents(spelling));
+    if (verdict.block) return verdict;
+  }
+  let current = dirname(canonical);
+  for (; ; ) {
+    if (holdsGitRepository(current)) return { block: true, reason: GIT_FOLDER };
+    const up = dirname(current);
+    if (up === current) return PASS;
+    current = up;
+  }
+}
+
+// src/lib/memory-ask.ts
+function isMemoryDocument(path) {
+  const parts = pathComponents(path);
+  if (/^(?:documentation|docs)\/decisions\.md$/.test(parts.slice(-2).join("/"))) return true;
+  return parts.some((part, i) => part === "documentation" && parts[i + 1] === "knowledge");
+}
+function below(root, file) {
+  const base = pathComponents(root);
+  const parts = pathComponents(file);
+  return parts.length > base.length && base.every((part, i) => parts[i] === part) ? parts.slice(base.length).join("/") : null;
+}
+function claudeProjects(transcript) {
+  if (typeof transcript !== "string") return null;
+  const parts = pathComponents(transcript);
+  const at = parts.lastIndexOf("projects");
+  return at === -1 ? null : parts.slice(0, at + 1);
+}
+function inClaudeMemory(file, transcript) {
+  const parts = pathComponents(file);
+  const own = claudeProjects(transcript);
+  return parts.some(
+    (part, i) => part === "projects" && parts[i + 2] === "memory" && i + 3 < parts.length && (parts[i - 1] === ".claude" || own !== null && own.length === i + 1 && own.every((piece, k) => parts[k] === piece))
+  );
+}
+function memoryProjectOf(file, session, transcript) {
+  const spellings2 = [resolve(file), canonicalPath(file)];
+  if (spellings2.some((path) => inClaudeMemory(path, transcript))) return projectWithMemory(session);
+  if (!spellings2.some(isMemoryDocument)) return null;
+  for (const project of [projectWithMemory(session), projectWithMemory(dirname(resolve(file)))]) {
+    if (project === null) continue;
+    const inside = [below(resolve(project.root), spellings2[0]), below(canonicalPath(project.root), spellings2[1])];
+    if (inside.some((path) => path !== null && isMemoryDocument(path))) return project;
+  }
+  return null;
+}
+function whyNotAsked(file, folders, call) {
+  if (call.mode === "dontAsk") return "this session's permission mode (dontAsk) asks nothing";
+  if (call.mode !== "auto" || inClaudeMemory(resolve(file), call.transcript) || inClaudeMemory(canonicalPath(file), call.transcript)) return null;
+  const inside = folders.some((folder) => below(canonicalPath(folder), canonicalPath(file)) !== null);
+  return inside ? null : "in this session's permission mode (auto) Claude Code judges by itself a file outside the folder it works in";
+}
+function askBeforeMemoryEdit(files, session, cwd2, call, added) {
+  for (const file of files.map((given) => asTheClientReads(given, nativeScopePaths))) {
+    const project = memoryProjectOf(file, session, call.transcript);
+    if (project === null) continue;
+    const label = specLabel(file, DIALOG_PATH_LIMIT);
+    if (project.holdsSecret(added(file))) {
+      return { exitCode: 2, message: `[rsct] Edit blocked (project_memory): the text this write adds to ${label} looks like it holds a credential, and the project memory never keeps one. Write it without the value; if it is not a credential, the developer makes the edit.` };
+    }
+    const why = whyNotAsked(file, [session, cwd2], call);
+    if (why !== null) {
+      return { exitCode: 2, message: `[rsct] Edit blocked (project_memory): ${label} is project memory, which needs the developer's answer, and ${why}. The developer changes the mode for this step, or makes the edit.` };
+    }
+    return { exitCode: 0, message: null, ask: `[rsct] Project memory: this write changes ${label}, which later sessions read as true. Approve it only if you want it to stay.` };
+  }
+  return null;
 }
 
 // node_modules/zod/v3/external.js
@@ -4867,55 +5248,6 @@ function readTail(path, maxBytes) {
     closeSync(fd);
   }
 }
-var PASS = { block: false };
-var GIT_FOLDER = "this write would change a file inside a git folder, where hooks, config and refs live; that is the developer's own edit";
-function bareName(name) {
-  const stream = name.indexOf(":");
-  return (stream === -1 ? name : name.slice(0, stream)).replace(/[. ]+$/, "").toLowerCase();
-}
-function pathComponents(path) {
-  return path.split(/[\\/]+/).filter((c) => c.length > 0).map((c, i) => i === 0 && /^[A-Za-z]:$/.test(c) ? c.toLowerCase() : bareName(c));
-}
-function exists(path, kind) {
-  try {
-    const st = statSync(path);
-    return kind === "file" ? st.isFile() : st.isDirectory();
-  } catch {
-    return false;
-  }
-}
-function holdsGitRepository(dir) {
-  return exists(join(dir, "HEAD"), "file") && exists(join(dir, "objects"), "dir") && exists(join(dir, "refs"), "dir");
-}
-function judgeComponents(parts) {
-  const name = parts[parts.length - 1] ?? "";
-  const parent = parts[parts.length - 2] ?? "";
-  if (parts.includes(".git")) return { block: true, reason: GIT_FOLDER };
-  if (name === ".gitconfig" || name === "gitconfig" && parent === "etc" || (name === "config" || name === "attributes") && parent === "git") {
-    return { block: true, reason: "this write would change a git configuration file, which can make git run programs; that is the developer's own edit" };
-  }
-  if (parts.includes(".rsct")) {
-    return { block: true, reason: "this write would change RSCT's own state, guard scripts or installed server under .rsct/; that is the developer's own edit, /rsct-setup or the installer" };
-  }
-  if (name.split(".")[0] === "rsct-mcp" || parts.some((part, i) => part === "node_modules" && parts[i + 1] === "rsct-mcp")) {
-    return { block: true, reason: "this write would change the rsct-mcp launcher or package that Claude Code starts as the RSCT server; that is the developer's own edit or the installer" };
-  }
-  return PASS;
-}
-function judgeProtectedPath(absolutePath) {
-  const canonical = canonicalPath(absolutePath);
-  for (const spelling of [resolve(absolutePath), canonical]) {
-    const verdict = judgeComponents(pathComponents(spelling));
-    if (verdict.block) return verdict;
-  }
-  let current = dirname(canonical);
-  for (; ; ) {
-    if (holdsGitRepository(current)) return { block: true, reason: GIT_FOLDER };
-    const up = dirname(current);
-    if (up === current) return PASS;
-    current = up;
-  }
-}
 var KEY_READ_RULE = "Read(~/.rsct/keys/**)";
 var GREP_LONG = /* @__PURE__ */ new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "--group-separator"]);
 var SEARCH_LONG = /* @__PURE__ */ new Set([
@@ -4973,16 +5305,6 @@ function notionAnchors(universe) {
   const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
   return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
 }
-var MANAGERS = /* @__PURE__ */ new Map([
-  ["npm", "npm"],
-  ["pnpm", "pnpm"],
-  ["yarn", "yarn"],
-  ["yarnpkg", "yarn"],
-  ["bun", "bun"],
-  ["composer", "composer"],
-  ["composer.phar", "composer"]
-]);
-var EXEC_RUNNERS = /* @__PURE__ */ new Set(["npx", "pnpx", "bunx"]);
 var DB_CLIENTS = /* @__PURE__ */ new Map([
   ["psql", { mode: "sql", sqlFlags: /^(-[^dhpUFPoTRLvw]*c|--command)$/, attachedSql: /^(?:-c|--command=)([\s\S]+)$/, unreadable: /^(-[A-Za-z]*f|--file|--file=.*)$/ }],
   ["mysql", { mode: "sql", sqlFlags: /^(-[^uphPSD]*e|--execute|--init-command)$/, attachedSql: /^(?:-e|--execute=|--init-command=)([\s\S]+)$/ }],
@@ -5323,6 +5645,16 @@ function resultingText(toolName, input, current) {
   }
   return null;
 }
+function addedText(toolName, input, filePath) {
+  const current = lf(readOrNull(filePath) ?? "");
+  const applied = resultingText(toolName, input, current);
+  if (applied === null || applied.missed) {
+    const edits = Array.isArray(input.edits) ? input.edits : [];
+    return [input.content, input.new_string, input.new_source, ...edits.map((edit) => edit?.new_string)].filter((text) => typeof text === "string").join("\n");
+  }
+  const before = new Set(current.split("\n"));
+  return lf(applied.text).split("\n").filter((line) => !before.has(line)).join("\n");
+}
 var INEXACT_EDIT = "this edit does not quote the file exactly, so the guard cannot tell what it would write; an edit of this file must match its text exactly";
 function parseObject(text) {
   try {
@@ -5403,7 +5735,7 @@ function changedRsctEntry(before, after) {
   return null;
 }
 var DATABASE_SWITCH_KEYS = ["database_guard", "database_test_guard"];
-function remembers(json) {
+function remembers2(json) {
   const memory = json?.memory;
   return typeof memory === "object" && memory !== null && memory.enabled === true;
 }
@@ -5424,7 +5756,7 @@ function judgeRsctConfigWrite(toolName, input, filePath, read = readOrNull) {
   if (afterJson !== null && stable((beforeJson ?? {}).audit) !== stable(afterJson.audit)) {
     return { block: true, reason: `this write would change where or whether RSCT keeps its audit log ("audit" in .rsct.json); that is the developer's own edit` };
   }
-  if (remembers(beforeJson) && !remembers(afterJson)) {
+  if (remembers2(beforeJson) && !remembers2(afterJson)) {
     return { block: true, reason: `this write would switch the project memory off ("memory" in .rsct.json); that is the developer's own edit` };
   }
   if (afterJson !== null && beforeJson !== null) {
@@ -5580,7 +5912,8 @@ function decide(rawStdin, env, cwd2, evaluate = evaluateEditGuard) {
         return { exitCode: 2, message: `[rsct] Edit blocked (${guard.status}): ${guard.reason}` };
       }
     }
-    return { exitCode: 0, message: null };
+    const call = { mode: payload.permission_mode, transcript: payload.transcript_path };
+    return askBeforeMemoryEdit(absolutes, projectRoot, cwdForResolve, call, (file) => addedText(toolName, toolInput, file)) ?? { exitCode: 0, message: null };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     return {
@@ -5599,6 +5932,8 @@ function readStdin() {
   }
 }
 var decision = decide(readStdin(), process.env, process.cwd());
+if (decision.ask !== void 0) writeSync(1, `${askOutput(decision.ask)}
+`);
 if (decision.message) process.stderr.write(`${decision.message}
 `);
 process.exit(decision.exitCode);

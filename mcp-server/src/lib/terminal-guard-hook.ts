@@ -1,11 +1,7 @@
 import { readDatabaseSwitches } from './database-switches.js'
 import { defaultKeyHomes } from './key-folder-guard.js'
-import { judgeCommand, type JudgeOptions, type ShellDialect } from './terminal-guard.js'
-
-export interface TerminalGuardDecision {
-  exitCode: 0 | 2
-  message: string | null
-}
+import { askBeforeMemoryCommand, namesClaudeMemory, type HookDecision } from './memory-command.js'
+import { commandOnlyReads, judgeCommand, type JudgeOptions, type ShellDialect } from './terminal-guard.js'
 
 export const TERMINAL_TOOLS: ReadonlyMap<string, ShellDialect> = new Map([
   ['Bash', 'bash'],
@@ -15,7 +11,7 @@ export const TERMINAL_TOOLS: ReadonlyMap<string, ShellDialect> = new Map([
 
 const PREFIX = '[rsct] Terminal command blocked'
 
-function refuse(reason: string): TerminalGuardDecision {
+function refuse(reason: string): HookDecision {
   return { exitCode: 2, message: `${PREFIX}: ${reason}.` }
 }
 
@@ -24,7 +20,7 @@ export function decideTerminal(
   env: NodeJS.ProcessEnv,
   cwd: string,
   judge: Pick<JudgeOptions, 'resolveAlias' | 'aliasBudgetMs' | 'now'> = {},
-): TerminalGuardDecision {
+): HookDecision {
   try {
     let payload: unknown
     try {
@@ -57,8 +53,9 @@ export function decideTerminal(
       databaseTestGuard: switches.test,
       homes: defaultKeyHomes(env),
     })
-    if (verdict.verdict === 'allow') return { exitCode: 0, message: null }
-    return refuse(verdict.reason)
+    if (verdict.verdict === 'deny') return refuse(verdict.reason)
+    if (!namesClaudeMemory(command, callCwd, p.transcript_path) || commandOnlyReads(command, dialect)) return { exitCode: 0, message: null }
+    return askBeforeMemoryCommand(command, env.CLAUDE_PROJECT_DIR ?? callCwd, { mode: p.permission_mode, transcript: p.transcript_path }) ?? { exitCode: 0, message: null }
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err)
     return {

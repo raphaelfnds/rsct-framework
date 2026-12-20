@@ -1227,6 +1227,11 @@ fi
 MEMORY_DIR="$HOME/.claude/projects/$PROJECT_ENCODED/memory"
 ```
 
+With the project memory on, the terminal guard asks the dev before each command that
+names this folder, here and in steps 1.2 and 1.5, and refuses it in the `auto` and
+`dontAsk` permission modes. If it refuses, STOP and ask the dev to change the permission
+mode for this step.
+
 For each memory file with classification (same rules as 4.4):
 - UNMODIFIED + in scope → delete
 - MODIFIED with choice → delete | keep | strip-marker
