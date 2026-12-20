@@ -128,6 +128,7 @@ import {
 } from './tools/auto-persona.js'
 import { tutorStepTool, tutorStepHandler } from './tools/tutor-step.js'
 import { sessionRecordTool, sessionRecordHandler } from './tools/session-record.js'
+import { memorySearchTool, memorySearchHandler } from './tools/memory-search.js'
 import { auditTool, auditHandler } from './tools/audit.js'
 
 type ToolHandler = (args: unknown) => Promise<unknown>
@@ -175,6 +176,7 @@ export const TOOLS: Tool[] = [
   tutorStepTool,
   auditTool,
   sessionRecordTool,
+  memorySearchTool,
 ]
 
 export const HANDLERS: Record<string, ToolHandler> = {
@@ -220,4 +222,5 @@ export const HANDLERS: Record<string, ToolHandler> = {
   rsct_tutor_step: tutorStepHandler,
   rsct_audit: auditHandler,
   rsct_session_record: sessionRecordHandler,
+  rsct_memory_search: memorySearchHandler,
 }
