@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.32.0] - 2026-12-20
+
 ### Added
 
 - **A project memory, off until the developer turns it on** (#165, ADR-059). With `"memory":
