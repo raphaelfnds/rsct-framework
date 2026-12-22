@@ -262,6 +262,7 @@ independently in Phase 2:
 | `.rsct/audit.log` | first §C-gated tool call or sanitizer hook | **keep by default** | Forensic record: rule overrides and sanitizer strips are kept without limit, routine entries for 10 days (retention, #93). Dev can opt-in to delete. |
 | `.rsct/approvals-seen.json` | first successful `rsct_request_*` mutation (INV-2 anti-reuse store) | **remove** | Internal state with no post-uninstall value. |
 | `.rsct/phase-state.json` | M3 phase machine on every `rsct_phase_*_start/_complete` call | **remove** | Internal phase-machine state with no post-uninstall value (analogous to approvals-seen). |
+| `.rsct/auditor/` | the auditor's signed records and frozen plans, with the auditor on (#166) | **remove** (kept in a main worktree whose linked worktrees use it) | They count only for the RSCT that wrote them; the folder ignores itself in git. |
 | `.rsct/reports/review-comments-*.md` | `rsct_phase_review_complete` when a REVIEW removed comments or allowed unverified files (#62) | **remove** | Per-REVIEW report shown in the approval dialog; the decisions it lists live in the audit log and the decisions files. |
 | `.rsct/reports/session-facts-*.md` | `rsct_session_record`, behind each record dialog (#165) | **remove** | What the dialog summed up. A saved record keeps its own copy of the events and reasons, and the first ten names of a longer list. |
 | `.rsct/reports/audit-prune.lock`, `audit-prune-new.log`, `audit-prune-old.log` | an audit-log retention cut that was interrupted (#93) | **remove always** | Working files of the cut; the `-old` one is the log as it was before it. See 4.V.c for what removing it can lose. |
@@ -274,8 +275,8 @@ Store as `RSCT_INVENTORY` (e.g., `scripts:present, audit:present(127 lines),
 approvals:present(3 entries), phase-state:present, other:none`).
 
 **State shared with the repository.** `rsct-mcp` keeps `audit.log`,
-`approvals-seen.json`, the audit-prune working files under `reports/` and the session
-records under `memory/sessions/` in the `.rsct/` folder of the repository when this
+`approvals-seen.json`, the audit-prune working files under `reports/`, the session
+records under `memory/sessions/` and the auditor's records under `auditor/` in the `.rsct/` folder of the repository when this
 project is not the repository itself: the main worktree for a linked worktree, the
 repository root for a monorepo package or a project inside another repository. That folder is shared by every RSCT project in the
 repository — removing it here would reset the approval store and the audit history of
@@ -319,7 +320,7 @@ if [ "$SHARED_STATE" = same ]; then
   fi
 fi
 if [ "$SHARED_STATE" = relocated ]; then
-  for f in audit.log approvals-seen.json approvals-seen.json.tmp reports memory/sessions .gitignore; do
+  for f in audit.log approvals-seen.json approvals-seen.json.tmp reports memory/sessions auditor .gitignore; do
     if [ -e "$SHARED_AT/.rsct/$f" ]; then echo "  SHARED_FILE $SHARED_AT/.rsct/$f"; fi
   done
   if [ -f "$P/.rsct/audit.log" ]; then echo "  OLD_COPY $P/.rsct/audit.log"; fi
@@ -462,6 +463,7 @@ For each Category B item, the dev will choose:
 | The `rsct` entry in `enabledMcpjsonServers` of `.claude/settings.local.json` (#73) | **remove** | yes (4.V.a3 — by value; the key is dropped when its array empties, and the file only when nothing else remains) | none — a stale approval silently re-grants on the next install |
 | `.rsct/approvals-seen.json` | **remove** | yes (silent — no question raised) | none — internal state with no post-uninstall value |
 | `.rsct/phase-state.json` | **remove** | yes (silent — no question raised) | none — M3 phase-machine state with no post-uninstall value |
+| `.rsct/auditor/` (#166) | **remove** | yes (silent — no question raised; kept in a main worktree whose linked worktrees use it) | none — the auditor's records and frozen plans only count for the RSCT that wrote them |
 | `.rsct/reports/review-comments-*.md` (and `.rsct/reports/` when it ends up empty) | **remove** | yes (silent — no question raised) | none — REVIEW sweep reports with no post-uninstall value |
 | `.rsct/reports/session-facts-*.md` (#165) | **remove** | yes (silent — no question raised) | none — a saved record keeps its own copy of the events and reasons, and the first ten names of a longer list |
 | `.rsct/reports/audit-prune.lock`, `audit-prune-new.log`, `audit-prune-old.log` (#93) | **remove** | yes (silent — no question raised) | none — working files of an interrupted audit-log cut (4.V.c says what goes with them); any other file under `.rsct/reports/` is kept |
@@ -592,6 +594,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | permission entries in `.claude/settings.json` and `.claude/settings.local.json` | `rsct-mcp: sanitize` | `keep — not put back` | `none` | `none` | `permission entries the SessionStart sanitizer removed` |
 | `.rsct/phase-state.json` | `rsct-mcp: writePhaseState` | `remove` | `agent step 4.V.c` | `none` | `.rsct/phase-state.json` |
 | `.rsct/phase-state.lock` | `rsct-mcp: writePhaseState` | `remove` | `agent step 4.V.c` | `none` | `.rsct/phase-state.json` |
+| `.rsct/auditor/` | `rsct-mcp: appendAuditorRecord` | `remove; kept when linked worktrees use it` | `Phase 4.V.c removing the auditor records unless linked worktrees use them` | `bash/uninstall-claude-md.test.ts` | `.rsct/auditor/` |
 | `.rsct/scripts` | `01-setup.md: Phase 4.V.b executing canonical sanitizer script copy` | `remove` | `Phase 4.V.b removing .rsct/scripts/` | `none` | `.rsct/scripts/` |
 | `.rsct/.gitignore` (the server writes it only in the repository's shared folder; this uninstall writes one next to a kept log) | `rsct-mcp: protectRelocatedState` | `write when the log is kept; remove only when it is the last file` | `Phase 4.V.c protecting a kept audit log from git` | `bash/uninstall-claude-md.test.ts` | `.rsct/.gitignore` |
 | the repository `.rsct/` (shared) | `rsct-mcp: protectRelocatedState` | `named, never removed` | `Phase 1.6 locating the RSCT state this project shares with its repository (read-only)` | `bash/uninstall-claude-md.test.ts` | `SHARED_STATE=relocated` |
@@ -676,6 +679,7 @@ Current branch: [CURRENT_BRANCH]
   .rsct/audit.log                                       : [present (N lines) | absent]
   .rsct/approvals-seen.json                             : [present (M entries) | absent]
   .rsct/phase-state.json                                : [present | absent]
+  .rsct/auditor/                                        : [present | absent]
   .rsct/reports/review-comments-*.md                    : [N files | absent]
   .rsct/reports/session-facts-*.md                      : [N files | absent]
   .rsct/memory/sessions/ (kept)                         : [N records | absent]
@@ -706,7 +710,7 @@ Current branch: [CURRENT_BRANCH]
   - .rsct/audit.log forensic record  : keep (recommended) | delete
     [with SHARED_WITH_WORKTREES: the linked worktrees use this log too — delete it
      only when none of them uses RSCT any more]
-  (the three PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, the .rsct/reports/review-comments-*.md sweep reports, the .rsct/reports/session-facts-*.md reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
+  (the three PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, .rsct/auditor/ (kept when linked worktrees use it), the .rsct/reports/review-comments-*.md sweep reports, the .rsct/reports/session-facts-*.md reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
 
 ❓ Final branch for uninstall commits:
   - chore/rsct-uninstall (recommended — new branch from [CURRENT_BRANCH])
@@ -1631,6 +1635,26 @@ else
 fi
 ```
 
+`.rsct/auditor/` holds the auditor's signed records and the frozen copies of plans
+(#166). It is removed the same way as the approval store: never in the main worktree of
+a repository whose linked worktrees use it, and never through a link.
+
+```bash
+echo "  CHECKPOINT: Phase 4.V.c removing the auditor records unless linked worktrees use them"
+N_WT=$(git worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)
+MAIN_WT=$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -n 1)
+if [ -L .rsct/auditor ]; then
+  echo "  .rsct/auditor is a link — left as it is"
+elif [ ! -d .rsct/auditor ]; then
+  echo "  .rsct/auditor/ absent — nothing to remove"
+elif [ "${N_WT:-0}" -gt 1 ] && [ -n "$MAIN_WT" ] && [ "$MAIN_WT" -ef "$(pwd)" ]; then
+  echo "  kept .rsct/auditor/ — the linked worktrees of this repository use it"
+else
+  rm -rf .rsct/auditor
+  if [ -e .rsct/auditor ]; then echo "ERROR: .rsct/auditor/ is still there" >&2; else echo "  removed .rsct/auditor/"; fi
+fi
+```
+
 `.rsct/phase-state.json` is always removed when Category E is in scope —
 no dev question (M3 phase-machine internal state, no post-uninstall value).
 Mirror of approvals-seen.json removal above (CAP-26). The advisory lock
@@ -1778,6 +1802,7 @@ Removed:
   - .rsct/scripts/ (M2 sanitizer hook script)
   - .rsct/approvals-seen.json (M2 anti-reuse store)
   - .rsct/phase-state.json (M3 phase-machine state)
+  - .rsct/auditor/ (the auditor's records and frozen plans)
   - [.rsct/audit.log — only if dev chose "delete"]
   - .rsct/ (only if directory ended empty)
   - [N] SessionStart sanitizer hook entries from .claude/settings.json

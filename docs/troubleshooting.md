@@ -662,6 +662,17 @@ authorization never covers. Commit it with a per-action `dev_approval`; its dial
 token keeps its actions for the other commits. If you turned the memory off by hand, it counts as on until
 the commit that carries that change to `.rsct.json`.
 
+## A plan-token commit is refused with `auditor_changed`
+
+The commit switches the auditor off or loosens it in a `.rsct.json` (takes a tier out, or changes
+`local_only` or `require_eval`), which a batch authorization never covers. Commit it with a per-action
+`dev_approval`; its dialog names the change.
+
+## `rsct_phase_code_start` is refused with `auditor_plan_changed`
+
+The auditor is on, and the V of this `spec_ref` named another master plan than the `plan_slug` you passed.
+Pass the `plan_slug` the message names, or run the V again with the other plan.
+
 ## `/rsct-setup` or `/rsct-uninstall` is refused for naming Claude Code's memory folder
 
 With the project memory on, the terminal guard asks you before a command that names that folder, and refuses

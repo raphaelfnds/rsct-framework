@@ -42,6 +42,8 @@ import { unlinkedGovernanceHint } from '../lib/notion-read.js'
 import type { UniverseBlock } from '../lib/universe.js'
 import { syncReminder } from '../lib/universe-sync.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
+import { effectiveAuditor, type AuditorTier } from '../lib/auditor-project.js'
+import { auditorMachineState, type AuditorMachineState } from '../lib/auditor-approval.js'
 
 export const loadContextInputSchema = z
   .object({
@@ -111,7 +113,38 @@ export interface LoadContextOutput {
   universe: UniverseBlock
   topology: TopologyBlock
   session_memory?: SessionMemorySummary
+  auditor?: AuditorContext
   next_action_hints: string[]
+}
+
+export interface AuditorContext {
+  enabled: true
+  tiers: AuditorTier[]
+  local_only: boolean
+  require_eval: boolean
+  warnings: string[]
+  machine: AuditorMachineState
+  removed_at: string | null
+}
+
+const MACHINE_HINTS: Record<Exclude<AuditorMachineState, 'approved'>, string> = {
+  not_approved: 'the configuration on this machine is not approved yet: the first audit outside run alone opens the approval window, and inside run alone the auditor is skipped until the developer approves it',
+  unconfigured: 'no auditor is configured on this machine (the developer runs `rsct-mcp auditor set`), so the roles fall back to subagents',
+  invalid_config: 'the auditor configuration on this machine is invalid (`rsct-mcp auditor show` says why), so the roles fall back to subagents',
+  key_unreadable: 'the saved auditor key cannot be read (`rsct-mcp auditor show` says why), so the roles fall back to subagents',
+}
+
+export function auditorContext(projectRoot: string, home?: string): { block: AuditorContext | null; hints: string[] } {
+  const project = effectiveAuditor(projectRoot)
+  const hints = project.warnings.map((w) => `⚠ auditor: ${w}`)
+  if (!project.enabled) return { block: null, hints }
+  const machine = auditorMachineState(home)
+  if (machine.state !== 'approved') hints.push(`Auditor on for this project (tiers ${project.tiers.join(', ')}); ${MACHINE_HINTS[machine.state]}.`)
+  if (machine.removed_at !== null && machine.state === 'unconfigured') hints.push(`The auditor configuration of this machine was removed (at ${machine.removed_at}).`)
+  return {
+    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at },
+    hints,
+  }
 }
 
 export const loadContextTool: Tool = {
@@ -314,6 +347,9 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
     next_action_hints.push('⚠ "memory" in .rsct.json is not {"enabled": true} or {"enabled": false}, so the project memory is off. The developer has to fix it by hand.')
   }
 
+  const auditor = resolution.rsct_installed ? auditorContext(resolution.root) : { block: null, hints: [] }
+  next_action_hints.push(...auditor.hints)
+
   return {
     mcp_server: { name: 'rsct-mcp', version: MCP_VERSION },
     rsct_installed: resolution.rsct_installed,
@@ -342,6 +378,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
     universe: universe.block,
     topology: topology.block,
     ...(sessionMemory !== null && { session_memory: sessionMemory }),
+    ...(auditor.block !== null && { auditor: auditor.block }),
     next_action_hints,
   }
 }

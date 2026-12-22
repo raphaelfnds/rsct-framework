@@ -28,6 +28,8 @@ import { isStaleVerificationLabel, leftoverTaskHint, leftoverTaskSlug } from '..
 import { defaultGitExecutor, getHeadShaFull } from '../lib/git.js'
 import { EMPTY_CONTRACT_GRAPH, type ContractGraph } from '../lib/contracts.js'
 import { gatherContractFacts } from '../lib/contract-facts.js'
+import { effectiveAuditor } from '../lib/auditor-project.js'
+import { TASK_SLUG_SHAPE } from '../lib/auditor-hash.js'
 
 const TIER_VALUES = ['trivial', 'small', 'standard', 'complex'] as const
 type Tier = (typeof TIER_VALUES)[number]
@@ -49,6 +51,11 @@ export const phaseVerificationStartInputSchema = z
       .min(1)
       .optional()
       .describe('Task name to record in phase-state.json. Pass it when a start returns previous_task_pending: the recorded task name (continue it) or spec_ref (new task), as the developer decided.'),
+    plan_slug: z
+      .string()
+      .regex(TASK_SLUG_SHAPE, 'plan_slug: letters, digits, ".", "_" and "-" only')
+      .optional()
+      .describe('The master-plan slug (plan_<slug>.md), when it differs from the spec. Recorded with the V only while the auditor is on in .rsct.json; rsct_phase_code_start then refuses another one.'),
     declared_paths: z
       .array(z.string())
       .default([])
@@ -130,6 +137,10 @@ export const phaseVerificationStartTool: Tool = {
       spec_slug: {
         type: 'string',
         description: 'Task name to record. Pass it after previous_task_pending, as the developer decided: the recorded task name (continue) or spec_ref (new task).',
+      },
+      plan_slug: {
+        type: 'string',
+        description: 'The master-plan slug (plan_<slug>.md), when it differs from the spec. Recorded with the V only while the auditor is on in .rsct.json; rsct_phase_code_start then refuses another one.',
       },
       declared_paths: {
         type: 'array',
@@ -382,6 +393,7 @@ export async function phaseVerificationStartHandler(
   }
   if (headSha !== null) verificationBlock.head_sha = headSha
   if (requestedPersona !== null) verificationBlock.persona = requestedPersona
+  if (input.plan_slug !== undefined && effectiveAuditor(projectRoot).enabled) verificationBlock.plan_slug = input.plan_slug
 
   const newState: PhaseState = {
     ...baseState,

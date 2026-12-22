@@ -430,6 +430,7 @@ export async function phaseVerificationCompleteHandler(
   if (prevV?.spec_tier !== undefined) completedV.spec_tier = prevV.spec_tier
   if (prevV?.started_at !== undefined) completedV.started_at = prevV.started_at
   if (prevV?.persona !== undefined) completedV.persona = prevV.persona
+  if (prevV?.plan_slug !== undefined) completedV.plan_slug = prevV.plan_slug
   if (prevV?.head_sha !== undefined) completedV.head_sha = prevV.head_sha
   if (prevV?.observed_at !== undefined) completedV.observed_at = prevV.observed_at
   newState.verification = completedV

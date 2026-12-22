@@ -25,6 +25,10 @@ import type { GateRejectKind } from '../lib/request-gate.js'
 import type { DialogOptions, DialogResult } from '../lib/os-dialog.js'
 import { DevApprovalSchema, recordConsumedApproval } from '../lib/dev-approval.js'
 import { gateRunAloneChoice, readRunAlone, runAloneHome, startWouldBeRefused } from '../lib/run-alone.js'
+import { effectiveAuditor } from '../lib/auditor-project.js'
+import { effectiveTier, freezePlan } from '../lib/auditor-plan.js'
+import { TASK_SLUG_SHAPE } from '../lib/auditor-hash.js'
+import type { AuditorDeps } from '../lib/auditor-records.js'
 
 const TIER_VALUES = ['trivial', 'small', 'standard', 'complex'] as const
 type Tier = (typeof TIER_VALUES)[number]
@@ -108,6 +112,7 @@ export interface PhaseCodeStartGateRejectedOutput {
     | 'plan_tracking_gate_rejected'
     | 'bypass_gate_rejected'
     | 'run_alone_gate_rejected'
+    | 'auditor_gate_rejected'
   reject_kind:
     | 'verification_required'
     | 'verification_incomplete'
@@ -116,6 +121,7 @@ export interface PhaseCodeStartGateRejectedOutput {
     | 'plan_tracking'
     | 'run_alone_exists'
     | 'run_alone_not_at_root'
+    | 'auditor_plan_changed'
     | GateRejectKind
   reason: string
   spec_ref: string
@@ -180,7 +186,7 @@ export type PhaseCodeStartOutput =
 export const phaseCodeStartTool: Tool = {
   name: 'rsct_phase_code_start',
   description:
-    'Start the C (Code) phase. Writes phase="code" into .rsct/phase-state.json and emits code.start audit. `scope_globs[]` are honored by rsct_check_edit_scope to gate which files may be edited during this phase. **CAP-28: verification gate** — for spec_tier ∈ {standard, complex} this tool reads phase-state.json and rejects unless a verification block matching spec_ref has completed_at set. Pass `override_verification_skip=true` to bypass. **CAP-30: classify gate** — also rejects when `spec_tier` is lower than `last_classify.tier_max` (the highest tier ever returned by rsct_classify_task for this project). Pass `override_classify_downgrade=true` to bypass. **EVERY `override_*` flag requires `dev_approval` and FORCES the OS dialog** (`trust_allowed_for` is ignored), because a bypass of V, the classification or plan tracking is a per-call decision. **Run alone** — `run_alone=true` asks the developer, in a forced OS dialog shown after every other gate passed, whether the agent may run code → tests → review on its own and stop before the commit; on Yes, code and test close with no dialog and the developer approves each of them, then the REVIEW, when back. **Evidence gate** — `spec_tier ∈ {trivial, small}` skips V and plan tracking (never REVIEW, which is mandatory at every tier), so it is refused (`classify_evidence_absent`) unless an rsct_classify_task verdict is on record for this project: classify first, then pass the tier it returned. **CAP-31: bootstrap visibility** — warns (hint + audit) if `bootstrap_at` is missing or older than 4 hours. For spec_tier ∈ {trivial, small} the V gate is automatically bypassed.',
+    'Start the C (Code) phase. Writes phase="code" into .rsct/phase-state.json and emits code.start audit. `scope_globs[]` are honored by rsct_check_edit_scope to gate which files may be edited during this phase. **CAP-28: verification gate** — for spec_tier ∈ {standard, complex} this tool reads phase-state.json and rejects unless a verification block matching spec_ref has completed_at set. Pass `override_verification_skip=true` to bypass. **CAP-30: classify gate** — also rejects when `spec_tier` is lower than `last_classify.tier_max` (the highest tier ever returned by rsct_classify_task for this project). Pass `override_classify_downgrade=true` to bypass. **EVERY `override_*` flag requires `dev_approval` and FORCES the OS dialog** (`trust_allowed_for` is ignored), because a bypass of V, the classification or plan tracking is a per-call decision. **Run alone** — `run_alone=true` asks the developer, in a forced OS dialog shown after every other gate passed, whether the agent may run code → tests → review on its own and stop before the commit; on Yes, code and test close with no dialog and the developer approves each of them, then the REVIEW, when back. **Evidence gate** — `spec_tier ∈ {trivial, small}` skips V and plan tracking (never REVIEW, which is mandatory at every tier), so it is refused (`classify_evidence_absent`) unless an rsct_classify_task verdict is on record for this project: classify first, then pass the tier it returned. **CAP-31: bootstrap visibility** — warns (hint + audit) if `bootstrap_at` is missing or older than 4 hours. For spec_tier ∈ {trivial, small} the V gate is automatically bypassed. **Auditor** — with the auditor on in .rsct.json, refuses a plan_slug other than the one the V of this spec_ref recorded (`auditor_plan_changed`), and a start that goes through freezes the plan for the auditor.',
   inputSchema: {
     type: 'object',
     required: ['spec_ref'],
@@ -403,7 +409,7 @@ function bypassStates(projectRoot: string, input: PhaseCodeStartInput): Partial<
   return states
 }
 
-const SLUG_RE = /^[A-Za-z0-9._-]+$/
+const SLUG_RE = TASK_SLUG_SHAPE
 
 const PLAN_TRACKING_REJECTS: ReadonlySet<PlanTrackingGateStatus> = new Set([
   'rejected_slug_indeterminate',
@@ -552,6 +558,7 @@ export interface PhaseCodeStartInternal {
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
   now?: Date
   approvalRecorder?: typeof recordConsumedApproval
+  auditorDeps?: AuditorDeps
 }
 
 export async function phaseCodeStartHandler(
@@ -618,6 +625,47 @@ export async function phaseCodeStartHandler(
       audit_path: fields.audit_path,
       audit_error: fields.audit_error,
       hints: [evidenceGate.hint],
+    }
+  }
+
+  const auditor = effectiveAuditor(resolution.root)
+  const verified = auditor.enabled ? readPhaseState(resolution.root).state?.verification : undefined
+  const ownVerification = verified !== undefined && verified.spec_ref === input.spec_ref ? verified : undefined
+  const checkedPlan = ownVerification?.plan_slug ?? null
+  if (auditor.enabled && checkedPlan !== null && checkedPlan !== (input.plan_slug ?? null)) {
+    const reason = `The V of '${input.spec_ref}' checked plan_${checkedPlan}.md, and this code start names ${input.plan_slug === undefined ? 'no master plan' : `plan_${input.plan_slug}.md`}. With the auditor on, the code start names the master plan its V named: pass plan_slug '${checkedPlan}', or run the V again with the other plan.`
+    const audit = appendAuditEntry(
+      resolution.root,
+      { event: 'code.start.auditor_plan_changed', tool: 'rsct_phase_code_start', spec_ref: input.spec_ref },
+      resolution.config?.audit,
+    )
+    const fields = auditFields(audit)
+    return {
+      status: 'auditor_gate_rejected',
+      reject_kind: 'auditor_plan_changed',
+      reason,
+      spec_ref: input.spec_ref,
+      verification_gate: {
+        status: 'bypassed_tier',
+        spec_tier: input.spec_tier,
+        v_block_found: false,
+        v_spec_ref: null,
+        v_completed_at: null,
+        hint: 'verification gate not evaluated (the auditor gate rejected first)',
+      },
+      classify_gate: {
+        status: 'not_evaluated',
+        spec_tier: input.spec_tier,
+        tier_max_recorded: null,
+        classified_at: null,
+        hint: 'classify gate not evaluated (the auditor gate rejected first).',
+      },
+      plan_tracking_gate: notEvaluatedPlanTracking,
+      phase_state_path: '',
+      phase_state_written: false,
+      audit_path: fields.audit_path,
+      audit_error: fields.audit_error,
+      hints: [reason],
     }
   }
 
@@ -982,6 +1030,18 @@ export async function phaseCodeStartHandler(
   }
   if (bootstrap.status !== 'fresh' && bootstrap.hint) {
     baseHints.push(bootstrap.hint)
+  }
+  if (auditor.enabled && result.status === 'started') {
+    const tier = effectiveTier(ownVerification?.spec_tier, input.spec_tier)
+    const frozen = freezePlan(resolution.root, { planSlug: input.plan_slug ?? null, specSlug: result.spec_slug ?? input.spec_ref, tier }, internal.auditorDeps ?? {})
+    const planned = tier === 'standard' || tier === 'complex'
+    baseHints.push(
+      !frozen.ok
+        ? `⚠ Auditor: the plan could not be frozen (${frozen.reason}); the auditor's locks ask for a new rsct_phase_code_start before they open.`
+        : frozen.hash === null
+          ? `${planned ? '⚠ ' : ''}Auditor: no plan or spec file was found for this task (tier ${tier}), so the auditor has no plan to check the work against.`
+          : `Auditor: this task's plan is frozen (sha256 ${frozen.hash.slice(0, 12)}, tier ${tier}); the auditor's roles read this copy, never the live plan.`,
+    )
   }
   const dialogApproved = bypassGate.status === 'approved' || runAlonePatch !== null
   if (result.status !== 'started' || !dialogApproved || !rawApproval.success) {

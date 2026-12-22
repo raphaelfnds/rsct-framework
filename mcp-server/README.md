@@ -195,6 +195,22 @@ phases are pending and names them first. `rsct_phase_status` reports the record
 only when there is one. Research, spec, verification and REVIEW completions are
 never deferred.
 
+**The auditor in a project (#166, ADR-063)** — `"auditor": { "enabled": true }` in `.rsct.json` turns on the
+second model for the project; `tiers` (default `small`, `standard`, `complex`), `local_only` and
+`require_eval` complete it. The block counts as on when any `.rsct.json` from the project folder to the top
+of the worktree says so, in the working copy or at HEAD, and the tiers and flags of those blocks add up; a
+field that is not valid takes its default and `rsct_load_context` warns about it. The agent's Edit/Write
+cannot switch it off or loosen it, and a plan token never covers a commit that does (`auditor_changed`).
+With it on, `rsct_phase_verification_start` records `plan_slug`, and `rsct_phase_code_start` refuses
+another master plan than the one the V of the same `spec_ref` named (`auditor_gate_rejected`,
+`auditor_plan_changed`), before any dialog and with nothing written to the phase state. A code start that
+goes through freezes the plan: a copy of
+`plan_<slug>.md` and `spec_<slug>.md` under `.rsct/auditor/plans/`, named by the hash of their text without
+the `Status` and `Last update` rows and the `## Approval` section, and a signed `plan_frozen` record with the
+higher of the V's and the code start's tier; when no plan or spec file is there, the hint says so. The records live in `.rsct/auditor/records.jsonl` of the
+repository (the main worktree for a linked one), signed with the machine secret of
+`rsct-mcp auditor set`, behind a `.gitignore` that holds `*`. With the auditor off, nothing of this runs.
+
 ## Status
 
 | Milestone | State |
@@ -535,6 +551,12 @@ The `roadmap` block reads `documentation/roadmap.md`: `state` (`ok`, `absent`, `
 `unreadable`, `skeleton`, `no_items`, `ids_unparsed`), `path`, `vision`, `out_of_scope`,
 `current_items` (in progress, or due now and still open), `items_total`, and how many entries
 were left out of each list (`out_of_scope_omitted`, `current_items_omitted`; twenty are shown).
+
+With the auditor on in the project, and only then, the output has an `auditor` block: `enabled`, `tiers`,
+`local_only`, `require_eval`, `warnings`, `machine` (`approved`, `not_approved`, `unconfigured`,
+`invalid_config`, `key_unreadable`; read with no dialog) and `removed_at` (when `rsct-mcp auditor off`
+removed the configuration). A broken block is reported in `next_action_hints[]` even when it leaves the
+auditor off.
 
 With the project memory on, and only then, the output has one more block, `session_memory`:
 `last_record` (`path`, absolute, `null` when the file is gone; `saved_at`, `branch`, `same_folder`, `commits_since`), `unrecorded`
@@ -1105,6 +1127,9 @@ Since 2.23.0 (ADR-039, ADR-040):
   dialog lists the memory files the commit carries (`documentation/knowledge/`,
   `documentation/decisions.md`, `docs/decisions.md`), removed ones and a submodule or link in their place
   included, and a plan token never covers them (`memory_changed`); no action of the token is spent.
+- **The auditor is the developer's call (ADR-063).** A commit that changes the `auditor` block of a
+  `.rsct.json`, on before or after, gets a line in the dialog, a warning one when it switches the auditor off
+  or loosens it, and a plan token never covers that (`auditor_changed`).
 - **The universe is fetched first (since 2.30.0, ADR-055).** In a multi-repo project every commit
   fetches the linked universe before the contract gate reads it, with no dialog of its own. When the
   fetch fails or was never approved, the commit goes on with the copy already on this machine, and the
@@ -1131,7 +1156,7 @@ Since 2.23.0 (ADR-039, ADR-040):
   limit is refused).
 
 - Input: `project_root?`, `message`, `dev_approval?` (OPTIONAL — omit to use a plan token). The MCP surface has NO diff override — the secrets scan ALWAYS reads the real staged diff (the test-only diff seam is a function arg, not an MCP input).
-- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`, `'memory_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
+- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`, `'memory_changed'`, `'auditor_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
 - `hints[]` also carries **advisories** — reports that never gate, prepended ahead of the routine tail and present on rejected returns too. Two of them today:
   1. **Security-tier install drift** — an enforcement script under `.rsct/scripts/` is absent, is present with no hook entry pointing at it or with a guard entry in another form than `/rsct-setup` writes, or is an edit guard from a build that cannot block (2.2.0 to 2.12.3); or `"disableAllHooks": true` in the local, project or user settings switches every hook off. In each case what it enforces is not running. A script that merely *differs* from the shipped copy stays at the normal tier and is NOT an advisory. Carried by `rsct_request_commit`, `rsct_request_push`, `rsct_request_merge`, `rsct_request_rebase` and `rsct_plan_authorize`, and each of them also adds one line to its OS dialog — the one channel the agent cannot summarize away. A commit authorized by an active batch token lands with no dialog; the line was in the dialog that minted the token.
   2. **`.claude/settings.json` drift** (`rsct_request_commit` only) — the versioned settings file diverged from the baseline the SessionStart hook recorded and is not staged. Lists the new `permissions.allow[]` entries verbatim and offers three resolutions (stage / relocate to `settings.local.json` / discard). Report-only: it never stages, edits or discards, and it says nothing about a file you already staged.
@@ -2024,6 +2049,7 @@ Bounds:
 | `database_guard`, `database_test_guard` | `boolean`, optional; any other value is dropped (reads as on). The terminal guard reads them itself from the nearest `.rsct.json` above the project folder, so they hold even when the rest of the file is rejected | `false` turns the database rules (or only the Laravel test check) off; the edit guard refuses an agent edit that sets either to `false`, the terminal guard refuses a command that names either, and `rsct_status` reports one that is off |
 | `universe.notion_roots` | not in the schema: `universe` strips unknown keys, so an older server ignores it. The governance guard reads it itself from every `.rsct.json` between the project folder and the top of its git repository, in the working tree and in HEAD: a list of Notion page ids (32 hex digits, or hyphenated); any other value makes the guard refuse every Notion write that names a target | a root named here is protected like the root of a universe that says Notion; `/rsct-universe` adds it (`rsct-mcp governance anchor`), and `rsct_load_context` says when it is missing; the edit guard refuses an agent edit that takes one out or changes a list RSCT cannot read, and adding one passes (#164) |
 | `memory` | `{ "enabled": true }` turns the project memory on (#165). `false`, no key and any other value leave it off, and a value of another shape is named by `rsct_load_context`; none of them rejects the file. `/rsct-setup` asks once and records the answer, a `no` included. The agent's Edit/Write cannot take `true` away | off until the developer decides; a wrong value must not switch the other checks off. The edit and terminal guards read the key themselves from the nearest `.rsct.json`, so the question before a memory write holds even when the rest of the file is rejected |
+| `auditor` | `enabled` (on only with `true`), `tiers` (a list of `trivial`, `small`, `standard`, `complex`; default the last three), `local_only`, `require_eval` (booleans). A wrong field takes its default with a warning in `rsct_load_context` and never switches the block off; no value rejects the file. On when any `.rsct.json` from the project folder to the top of the worktree says so, in the working tree or at HEAD (#166) | a second model audits the agent's work only when the developer asks for it; the agent's Edit/Write cannot switch it off or loosen it, and a plan token never covers a commit that does (`auditor_changed`) |
 | `conduct_rules_off` | not in the schema, so it is stripped like any unknown top-level key; `/rsct-setup` reads it (Phase 1.10 checks that it is there) and only its switch block (Phase 4.4c, also run from the chat) writes it (ids among `I`–`M`) | the §I–§M conduct rules are text in `CLAUDE.md`; no gate depends on them |
 | top-level fields | strip unknown silently | forward-compat: new optional fields don't break older `mcp-server` |
 

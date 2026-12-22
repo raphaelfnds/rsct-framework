@@ -21,6 +21,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   only when the answer is a valid verdict. `show`, `test` and `off` complete it. A configuration is used only
   after the developer approves it in an OS dialog that shows every field and a fingerprint of the key. Nothing in
   a project uses it yet.
+- **The auditor in a project** (#166, ADR-063). `"auditor": { "enabled": true }` in `.rsct.json` turns it on
+  for the project; the agent's Edit/Write cannot switch it off or loosen it, and a plan token never covers a
+  commit that does (`auditor_changed`). With it on, the V records the master plan, the code start refuses another one
+  (`auditor_plan_changed`) and freezes the plan in signed records under `.rsct/auditor/`, and
+  `rsct_load_context` says whether this machine's configuration is approved. The auditor does not audit yet.
+  `/rsct-setup` adds `.rsct/auditor/` to the `.gitignore` block, and `/rsct-uninstall` removes the folder
+  unless linked worktrees of the repository use it.
 
 ## [2.32.0] - 2026-12-20
 

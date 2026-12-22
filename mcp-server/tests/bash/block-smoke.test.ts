@@ -1732,6 +1732,39 @@ describe.skipIf(!BASH)('block: gitignore backfill adds .rsct/reports/ (01-setup 
   }, 60_000)
 })
 
+describe.skipIf(!BASH)('block: gitignore backfill adds .rsct/auditor/ (01-setup 4.4b, #166)', () => {
+  const OLD = [
+    '# RSCT-BEGIN v=1.0.0 source=01-setup.md/4.4b',
+    'plan_*.md', 'progress_*.md', 'spec_*.md',
+    '.rsct/audit.log', '.rsct/approvals-seen.json', '.rsct/phase-state.json', '.rsct/phase-state.lock', '.rsct/reports/',
+    '/rsct-framework/', '', '.claude/settings.local.json',
+    '# RSCT-END', '',
+  ]
+
+  it('mutation: drop the line from the fresh block — a fresh block lists it inside the markers', () => {
+    const r = run({ promptBasename: '01-setup.md', anchor: GI_ANCHOR })
+    expect(inMarkerRange(readIn(r, '.gitignore'), '.rsct/auditor/')).toBe(true)
+  }, 60_000)
+
+  it('mutation: anchor the splice outside the block — an old CRLF block gets it once, after its last .rsct/ line, and no work file is left', () => {
+    const r = run({ promptBasename: '01-setup.md', anchor: GI_ANCHOR, seedFiles: { '.gitignore': ['.rsct/first.txt', '', ...OLD, '.rsct/mine.txt', ''].join('\r\n') }, runs: 2 })
+    const lines = readIn(r, '.gitignore').replace(/\r/g, '').split('\n')
+    expect(r.out, r.out).toMatch(/#166 backfill: added \.rsct\/auditor\//)
+    expect(lines.filter((l) => l === '.rsct/auditor/')).toHaveLength(1)
+    expect(lines[lines.indexOf('.rsct/auditor/') - 1]).toBe('.rsct/reports/')
+    expect(lines[0]).toBe('.rsct/first.txt')
+    expect(lines[lines.indexOf('.rsct/mine.txt') - 1]).toBe('')
+    expect(hasIn(r, '.gitignore.lf')).toBe(false)
+    expect(hasIn(r, '.gitignore.tmp')).toBe(false)
+  }, 60_000)
+
+  it('mutation: guard on the block instead of the file — a dev who already ignores it elsewhere gets no second copy', () => {
+    const r = run({ promptBasename: '01-setup.md', anchor: GI_ANCHOR, seedFiles: { '.gitignore': ['.rsct/auditor/', '', ...OLD].join('\n') } })
+    expect(readIn(r, '.gitignore').split('\n').filter((l) => l === '.rsct/auditor/')).toHaveLength(1)
+    expect(r.out).not.toMatch(/#166 backfill/)
+  }, 60_000)
+})
+
 describe.skipIf(!BASH)('block: uninstall removes REVIEW sweep reports only (03-uninstall 4.V.c, #62)', () => {
   it('deletes review-comments reports, counts them, keeps other files', () => {
     const r = run({

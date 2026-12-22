@@ -1,4 +1,4 @@
-import { auditorApprovalHash, auditorHome, isAuditorConfigApproved, keyFingerprint, readAuditorConfig, readAuditorKey, recordAuditorApproval, type AuditorConfig, type BaseUrl } from './auditor-store.js'
+import { auditorApprovalHash, auditorHome, isAuditorConfigApproved, keyFingerprint, readAuditorConfig, readAuditorKey, readAuditorRemoval, recordAuditorApproval, type AuditorConfig, type BaseUrl } from './auditor-store.js'
 import { promptYesNo, type DialogOptions, type DialogResult } from './os-dialog.js'
 
 export type ApprovedConfig =
@@ -35,6 +35,20 @@ export function approvalDialog(config: AuditorConfig, target: BaseUrl, key: stri
 export function keyLine(key: string | null): string {
   const print = keyFingerprint(key)
   return print === null ? 'none' : `saved (fingerprint ${print.slice(0, 12)})`
+}
+
+export type AuditorMachineState = 'approved' | 'not_approved' | 'unconfigured' | 'invalid_config' | 'key_unreadable'
+
+export function auditorMachineState(home: string = auditorHome()): { state: AuditorMachineState; removed_at: string | null } {
+  const removal = readAuditorRemoval(home)
+  const removed_at = removal === null ? null : removal.at
+  const read = readAuditorConfig(home)
+  if (read.kind === 'absent') return { state: 'unconfigured', removed_at }
+  if (read.kind === 'invalid') return { state: 'invalid_config', removed_at }
+  const keyRead = readAuditorKey(home)
+  if (keyRead.kind === 'invalid' || keyRead.kind === 'unreadable') return { state: 'key_unreadable', removed_at }
+  const hash = auditorApprovalHash(read.config, keyRead.kind === 'key' ? keyRead.key : null)
+  return { state: isAuditorConfigApproved(hash, home) ? 'approved' : 'not_approved', removed_at }
 }
 
 export async function approvedAuditorConfig(opts: ApprovalOptions = {}): Promise<ApprovedConfig> {

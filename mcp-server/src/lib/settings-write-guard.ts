@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { auditorLoosening } from './auditor-project.js'
 import { KEY_READ_RULE } from './key-folder-guard.js'
 import { notionAnchors } from './notion-store.js'
 import { bareName, pathComponents } from './protected-paths.js'
@@ -371,6 +372,10 @@ export function judgeRsctConfigWrite(
   }
   if (remembers(beforeJson) && !remembers(afterJson)) {
     return { block: true, reason: "this write would switch the project memory off (\"memory\" in .rsct.json); that is the developer's own edit" }
+  }
+  const loosening = auditorLoosening(beforeJson, afterJson)
+  if (loosening !== null) {
+    return { block: true, reason: `this write would ${loosening} ("auditor" in .rsct.json); that is the developer's own edit` }
   }
   if (afterJson !== null && beforeJson !== null) {
     const before = notionAnchors(beforeJson.universe)

@@ -5267,6 +5267,106 @@ dialog of a project changes.
 `readHidden` accepts). Tests: `auditor-store.test.ts`, `auditor-provider.test.ts`, `auditor-approval.test.ts`,
 `auditor-cli.test.ts`.
 
+### ADR-063 — The auditor in a project: who turns it on, and what RSCT keeps of a task (#166)
+**Status**: active. Part 1b-1 of #166; the parts that call the auditor and lock the phases extend it.
+**Tags**: auxiliary-ai, gates, phase-state, records
+
+**Context**: ADR-062 put the auditor's configuration on the machine. A project now has to say it wants the
+auditor, and RSCT has to keep what a later audit needs: the plan the code follows, the tier, and records the
+agent cannot write in RSCT's name. The V of the plan (2026-12-22) found that the plan file changes during
+the work (`Status`, `Last update`, the approval list), that a multi-phase task names its master plan only at
+the code start, that a linked worktree has its own `.rsct/`, and that the agent could switch the auditor off
+with one edit.
+
+**Decision**:
+
+1. The `auditor` block of `.rsct.json`: `enabled` (on only with `true`), `tiers` (default `small`,
+   `standard`, `complex`), `local_only`, `require_eval`. A wrong field takes its default with a warning and
+   never switches the block off. It counts as on when any `.rsct.json` from the project folder to the top of
+   the worktree says so, in the working copy or at HEAD; the tiers of the blocks that are on add up, and each
+   flag is on when one of them has it. Switching it off in one copy is not enough while another says on.
+2. The agent's Edit/Write is refused when it would switch the auditor off, take a tier out, or set or change
+   `local_only` or `require_eval` in a block that is on before or after the write, switching it on included
+   (the same guard as the memory, ADR-060). A flag counts because either can keep the configured auditor from
+   being used: `local_only` with an auditor on another machine, `require_eval` with no evaluation. A commit
+   that changes a block that is on before or after gets a line in the dialog, a warning one when it switches
+   off or loosens; a plan token never covers that commit (`auditor_changed`). With the auditor off, a
+   `.rsct.json` that git cannot read in the commit is skipped, as before; with it on, the commit is refused
+   (`staged_paths_unreadable`).
+3. Records go to `.rsct/auditor/records.jsonl` at the repository anchor (the main worktree for a linked
+   one, like the audit log). Each is one line of canonical JSON (sorted keys) with `v`, `type`, `at`,
+   `project` (the sha256 of the repository's identity, lowercased on Windows), `secret_id`, `spec_slug`,
+   its own fields, and `sig`: an HMAC-SHA256 with the machine secret over
+   `"rsct-auditor/" + type + "/v1\n"` and the canonical JSON without `sig`, so a record cannot be passed off as
+   another type. Writes take a lock, and a record written after a line that was cut starts a line of its own.
+   Reading sorts lines into valid, foreign (another repository or secret) and invalid (shape or signature),
+   and a last line with no newline is partial and left out.
+4. Before its first file RSCT writes `.rsct/auditor/.gitignore` holding `*` (only when there is none), and
+   refuses a folder that is a link. `/rsct-setup` lists `.rsct/auditor/` in its `.gitignore` block, with a
+   backfill; `/rsct-uninstall` removes the folder, leaves a link alone, and keeps the folder in a main
+   worktree that has linked ones, whose records live there.
+5. The plan hash: the text of `plan_<plan_slug>.md` and `spec_<spec_slug>.md` at the project root, with no
+   BOM, LF endings, and without the table rows `Status` and `Last update` and the `## Approval` section, which
+   the flow itself changes. Each file goes in labelled, with its size, or marked absent. A slug must have the
+   shape the code start's plan gate accepts (letters, digits, `.`, `_`, `-`), checked before any read, and the
+   file is found by its exact name in the folder listing, so no slug reaches another folder.
+6. `rsct_phase_verification_start` takes `plan_slug` (with the same shape) and records it only with the
+   auditor on; the completed V keeps it. `rsct_phase_code_start` then refuses another master plan than the
+   one the V of the same `spec_ref` recorded (`auditor_plan_changed`), before any dialog, with nothing written
+   to the phase state. A code start that goes through writes the frozen copy to
+   `.rsct/auditor/plans/<hash>.json` and a `plan_frozen` record with the hash, the files, the project folder
+   relative to the repository, and the tier: the higher of the V's `spec_tier` and the code start's. A copy
+   whose text no longer gives its hash is not read. Freezing that fails does not stop the code start, and
+   neither does a task with no plan or spec file; the hint says so, as a warning at `standard` and
+   `complex`.
+7. `rsct_load_context` has an `auditor` block only with the auditor on: the effective block, its warnings,
+   and the state of this machine's configuration (approved or not, missing, invalid, key unreadable, removed),
+   read with no dialog. A broken block is a hint even when it leaves the auditor off.
+
+**Direction**: stricter. With the auditor off nothing here runs, no folder is created, and every tool answers
+as before.
+
+**Alternatives considered**:
+- The block read only from the working copy: one edit, undone after the commit, would switch it off for
+  the commits in between.
+- The plan hash over the raw file: every status update would ask for a new V.
+- Records in each worktree's `.rsct/`: a linked worktree would start with no history, and removing it
+  would take the records with it.
+- One HMAC key per record type: the type in the signed text does the same with one secret.
+- `auditor/` in `SHARED_ANCHORS`, so the repository's `.rsct/.gitignore` lists it: that changes the bytes
+  `/rsct-uninstall` recognizes in repositories set up since 2.20.0. The folder's own `.gitignore` hides it
+  with no change there.
+
+**What is given up, by name**:
+- The developer can switch the auditor off with their own edit; that is the point of item 2.
+- Only Edit/Write is judged. A terminal command can change the working copy of `.rsct.json`; the block
+  keeps counting as on while HEAD says on, so only a block not committed yet can be switched off that way.
+  A HEAD that git cannot read in time counts as no block, like a file that is not there.
+- The secret is kept from the agent by the guards of ADR-056 and the records by the guard on `.rsct/`, with
+  the gap ADR-056 names: a script written first and run afterwards can read the secret and sign records, or
+  delete lines.
+- Reading the records creates the machine secret when it is missing, and replaces a corrupt one; every
+  record signed with the old one then counts as foreign.
+- Until the V records the hash of the plan it audited (a later part of #166), the code start holds the
+  master plan to its name only: the plan's text, and the `spec_slug`, can change between the V and the code
+  start, and the copy frozen is the text at the code start.
+- The plan check applies only when the V recorded a `plan_slug`; a V started without one leaves the master
+  plan open, and a tier with no V has no V to compare with.
+- `project` names the repository, not the folder: records of two RSCT projects in one repository share the
+  file and are told apart by `spec_slug` and, in `plan_frozen`, by `folder`.
+- A `.rsct.json` tracked under another case (`.RSCT.json`) is read from the working copy only, on systems
+  that ignore case, and a commit that changes it gets no auditor line.
+- Editing only `Status`, `Last update` or the `## Approval` section never changes the hash.
+- A plan or spec file whose name differs only in case is read as absent on every system.
+- With the auditor on in a main worktree that has linked ones, `/rsct-uninstall` keeps `.rsct/auditor/`.
+
+**Consequences**: `src/lib/auditor-project.ts`, `src/lib/auditor-records.ts`, `src/lib/auditor-hash.ts`,
+`src/lib/auditor-plan.ts`; `settings-write-guard.ts`, `request-commit.ts`, `phase-verification-start.ts`,
+`phase-verification-complete.ts`, `phase-code-start.ts`, `load-context.ts`, `auditor-approval.ts`
+(`auditorMachineState`), `phase-scope.ts`; `prompts/01-setup.md` 4.4b, `prompts/03-uninstall.md` 4.V.c.
+Tests: `auditor-project.test.ts`, `auditor-records.test.ts`, `auditor-phases.test.ts`, the 4.4b and 4.V.c
+blocks in `tests/bash/`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
