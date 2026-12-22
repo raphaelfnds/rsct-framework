@@ -5268,7 +5268,7 @@ dialog of a project changes.
 `auditor-cli.test.ts`.
 
 ### ADR-063 — The auditor in a project: who turns it on, and what RSCT keeps of a task (#166)
-**Status**: active. Part 1b-1 of #166; the parts that call the auditor and lock the phases extend it.
+**Status**: active. Parts 1b-1 and 1b-2 of #166; the parts that lock the phases extend it.
 **Tags**: auxiliary-ai, gates, phase-state, records
 
 **Context**: ADR-062 put the auditor's configuration on the machine. A project now has to say it wants the
@@ -5366,6 +5366,143 @@ as before.
 (`auditorMachineState`), `phase-scope.ts`; `prompts/01-setup.md` 4.4b, `prompts/03-uninstall.md` 4.V.c.
 Tests: `auditor-project.test.ts`, `auditor-records.test.ts`, `auditor-phases.test.ts`, the 4.4b and 4.V.c
 blocks in `tests/bash/`.
+
+**Part 1b-2 — how a role is audited.** The spec asks for a package built by RSCT, never by the session, a
+block that has to quote a rule, and a failure that never stops the work. The V of the plan found that the
+diff of a change could run a program configured in git, that a deleted file left no trace in the change's
+list, and that a rejection could be drawn again on the same change.
+
+8. **The change.** Every file changed against HEAD, new files included, ignored files left out, as the REVIEW
+   stamps them; out too is the state RSCT writes in the `.rsct/` folder at the top of the repository and in the
+   project folder, by exact name (`audit.log`, `approvals-seen.json`, `phase-state.json`, `phase-state.lock`,
+   and what is under `reports/`, `auditor/` and `memory/sessions/`), so a report or a phase change never moves
+   the hash, while the RSCT scripts and any other name stay in. Each entry is its status, path and blob, a
+   deleted file with its blob at HEAD, joined by NUL; a nested repository goes in by name, marked, and is never
+   read; the hash covers the frozen plan's hash and the count. A present file git cannot hash is refused, never
+   left out. A verdict on a change also writes that list to `.rsct/auditor/manifests/`.
+9. **The role and what it audits.** The role comes from the phase in the phase state: `pm` in V, only for a
+   `standard` or `complex` V, on the plan the V named (`plan_slug`, else the spec slug); `qa` in T and
+   `reviewer` in REVIEW, on the copy of the last `plan_frozen` of the same task and folder plus the change. The
+   tier is the V's, or the frozen one; a tier the project does not list needs no audit. A frozen plan that is
+   missing, or whose copy no longer gives its hash, is `source_missing`.
+10. **The package.** The required body read at HEAD, with the uncommitted changes to those files apart and
+    labelled as the task's change; the governance files and `contracts.json` at the universe's
+    `refs/rsct/default`, or its HEAD, said as such, read only inside the universe's folder; or the whole of the
+    Notion governance (no character cap here); the plan; the change; the blocks of the last rejection; with the
+    project memory on, its facts in the room left (at most 30,000 characters). A universe the project links to
+    that cannot be read, a governance setting that is invalid, and Notion with no key or read in part are
+    `source_missing`. Each part sits between a marker of 128 random bits drawn again if any text holds it. The
+    universe the project links to is the one `.rsct.json` names at HEAD (the working copy only when HEAD has
+    none, or one git cannot read or that is invalid), so an edit not committed cannot drop the governance.
+    Before sending, credentials are masked: the patterns of the secret scan and of the project's extra patterns
+    (from both copies of `.rsct.json`, tried on a diff line with and without its sign, as the scan does); an
+    address with a login, to its last `@`; a private key block from its BEGIN line to its END line or to the
+    first line that is not part of a key (indented lines and armor headers are part of it); and the value given
+    to a name the secret scan treats as a secret, read word by word (`DB_PASSWORD`, `dbPassword`, `DBPassword`),
+    to a private, secret, access, signing, encryption, master or client key, or to an authorization (with its
+    scheme word). The value is the one after `=`, `:`, `:=` or `=>`, and the one after a type
+    (`password: string = …`, `API_KEY: &str = …`, `password?: string = …`, `var password string = …`), both
+    masked when a line can be read both ways, and a quote escaped around the name counts
+    (`\"password\": \"…\"`). A quoted value is masked inside its quotes (escapes, doubled quotes, backticks and
+    a prefix such as `b'…'`, `r"…"`, `L"…"`, `u8"…"`, `@"…"`, `$@"…"` or `\"` included), an unquoted one to the
+    first space, quote, comma, semicolon, closing bracket or `&`. A plain type word (`string`, `int`,
+    `boolean`…), `null`, `true` and `false` stay, and so does the other side of a comparison when it is not
+    quoted (`token == expected`); a quoted one is masked. Reading and rebuilding a line takes time in step with
+    its length, also on a line built to make a pattern backtrack: once the reading inside quotes passes twice
+    the line's length, the rest of the line is masked. `.env*`, `*.pem`, `*.key`, `*.p12`, `id_*` with no dot,
+    `.npmrc` and `.netrc` go by name, and binary files too. The diff runs on a temporary index with no hooks
+    from the hooks folder, no fsmonitor, `--no-ext-diff`, `--no-textconv`, `--no-renames` and
+    `core.quotePath=false`; the blobs of that index must be the ones the hash took, or the change moved while
+    RSCT read it and the cause is `change_moved`. A deleted file is taken out of that index, never added back,
+    and a path that `git rm` or `git mv` took out is not an error. A path that names a folder never brings the
+    files under it: the sections of the diff for paths outside the list are dropped, so a file that became a
+    folder, or a folder that became a file, never shows a file that was withheld or ignored. Tokens are
+    characters ÷ 3, with 16,000 kept for the answer: the rules alone over the context is `too_large_body`
+    (choose a larger model), the rules and the change is `too_large_change` (with the five largest files).
+11. **The verdict.** The schema gains `previous_blocks` (`[{id, resolved}]`; absent counts as empty, so the
+    fixed request of `rsct-mcp auditor set` is unchanged). Inside the one retry RSCT also checks the role, the
+    roadmap item of `pm` against the plan's, that every earlier block id is answered once, and that a block
+    left unresolved is still a block. A block counts only when its excerpt, spaces aside, is in the rule it
+    names (body, governance, contracts or plan); otherwise it is a note. Any valid block makes the decision
+    `reject`, and a rejection without one becomes `approve`.
+12. **The records of a run.** `run_started` (with `until`, twice the time limit plus 30 s) goes before the
+    call, and a call on the same role and change answers `in_progress` until then. A valid verdict is final for
+    its role and change. The next audit of a role carries the blocks of the last verdict of that role since the
+    last `plan_frozen` of the task, when it rejected and was not released, as `P1`, `P2`…
+13. **The fall.** Any failure of level 1 (no configuration, one not approved, `local_only`, `require_eval`
+    with no evaluation, a source missing, the change moved, too large, a server error, the daily limit, two
+    invalid answers) is recorded as a `fallback` with its cause; level 2 is not there yet, so a second
+    `fallback` (`level2_unavailable`) follows. `require_eval` is checked before any approval window, and in run
+    alone the approval is read with no window. A notice goes to `~/.rsct/keys/auditor/notices.json`, per
+    repository (the last 30, for 20 repositories), and `rsct_load_context` shows the last five; when the
+    notice cannot be written, the answer tells the agent to tell the developer. The report goes to the
+    project folder's `.rsct/reports/`, like the other reports.
+14. **Level 3.** `rsct_auditor_self_review` answers only when both falls are recorded for the change as it is
+    now. It hands the role's instructions, up to 30,000 characters of rules by section (the plan's original
+    request, acceptance criteria and roadmap item and the roadmap entry first, then the sections closest to the
+    change by the ranking of `rsct_memory_search`: the words of those sections, the names of the changed files
+    and the changed lines, then the anti-decisions, business rules, conventions, governance and contracts),
+    the list of what did not fit, the changed files and a file with the whole masked change under
+    `.rsct/auditor/self-review/`. The review it receives is recorded as `self_review`, never as a verdict.
+
+Measured, from the Claude Code documentation read on 2026-12-22: `MCP_TOOL_TIMEOUT` defaults to about 28
+hours and "Stdio and WebSocket servers have no per-request timer"; an idle limit of 30 minutes for stdio
+servers was read only in summary; the documentation does not say whether a server is told to cancel.
+
+**Alternatives considered (1b-2)**:
+- RSCT deciding "resolved" by matching the titles of new findings: it would record, signed, an answer the
+  auditor never gave, and a model that drops a block would look like a fix.
+- The whole diff inside the level-3 answer: the server returns one JSON string, and Claude Code moves an
+  answer over 50,000 characters to a file as one long line.
+- A selection in file order: the decisions alone exceed 30,000 characters in a mature project and the rules
+  that matter would never be reached.
+- Every rejection of the role in the task: one slug spans several parts, and an old rejection would come back.
+- `searchMemory` for the selection: it reads the working tree and only `documentation/knowledge/`.
+- Removing `<` and `>` from the package, as the provider layer this ports did: it changes the code under audit.
+
+**What is given up, by name (1b-2)**:
+- No phase waits for a verdict yet; the next part locks V, T and REVIEW.
+- Until the subagent mode exists, every fall ends at the agent's own review.
+- A line written into the content can ask the auditor to approve; the quote protects blocks, not approvals.
+- The auditor can call an earlier block resolved when it is not.
+- A secret that matches no pattern is sent; a value after a word such as `token =` is masked even in code, and
+  so is a type that is not a plain word (`password: Map<string, string> = …`), and the text between a string
+  that ends in a secret name and the next string (`print("token:", token)`).
+- The size is an estimate; a model may still refuse a package that fit.
+- The Notion read keeps its budget of 60 requests and 60 s; a larger tree is `source_missing`.
+- The records and notices can be deleted from a terminal (the gap of ADR-056); the anchor of the rejections
+  outside the project is part of the next part.
+- When the server process ends during a call, the role answers `in_progress` until `until` passes.
+- Two calls at the same moment can both pass the `in_progress` check: the record is written before the call,
+  with no lock across the two.
+- A task with no `plan_frozen` (its code start ran before the auditor was on, or the freeze failed) counts as
+  `standard`, and its `qa` and `reviewer` roles fall with `source_missing`, also in a project that leaves
+  `standard` out.
+- The project memory in the package is read from the working tree, like `rsct_memory_search`; it is labelled as
+  facts, not rules, and a block cannot quote it.
+- The agent can make level 1 fail on purpose (a change too large for the model, a source made unreadable); the
+  fall is recorded and shown to the developer, and the work goes on, as the issue asks.
+- A file that `.gitattributes` or `.git/info/attributes` marks as binary goes by name only, as git shows it; a
+  change to `.gitattributes` is itself in the diff, and Edit/Write never reaches `.git/`.
+- git's clean filters, and hooks set in git's configuration (`hook.<name>.command`), still run while git adds
+  the files to the temporary index, as they do for the REVIEW stamp and for `git status`; setting them takes
+  a change to git's configuration, outside Edit/Write.
+- The content of a nested repository and a new submodule commit are not audited, as the REVIEW stamp does
+  not read them either.
+- A file forced into git (`git add -f`) under one of RSCT's own state names is left out of the change.
+- An unquoted value is masked to its first space (`secret: correct horse`), and a value compared without quotes
+  is sent (`pin == 1234`); lines of a key are sent when its BEGIN line is outside the diff's context or the key
+  is split across strings in code.
+- A universe link that is not committed counts from its commit.
+
+**Consequences (1b-2)**: `src/lib/auditor-sources.ts`, `src/lib/auditor-package.ts`,
+`src/lib/auditor-verdict.ts`, `src/lib/auditor-run.ts`, `src/tools/auditor-run.ts`,
+`src/tools/auditor-self-review.ts`; `auditor-hash.ts` (`changeManifest`), `auditor-provider.ts`
+(`previous_blocks`, the check inside the retry), `auditor-store.ts` (notices), `auditor-plan.ts`
+(`planFolder`), `comment-sweep/git-reads.ts` (`readWorkingDiff`), `secrets.ts` (`maskSecretText`),
+`memory-search.ts` (the ranking exported), `notion-read.ts` (`wholeText`), `roadmap.ts`
+(`readPlanSection`), `governance-source.ts` (`parseBatch`), `load-context.ts`, `catalog.ts`. Tests:
+`auditor-run.test.ts`, `auditor-sources.test.ts`, `auditor-verdict.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

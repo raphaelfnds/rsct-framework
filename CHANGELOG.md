@@ -25,9 +25,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for the project; the agent's Edit/Write cannot switch it off or loosen it, and a plan token never covers a
   commit that does (`auditor_changed`). With it on, the V records the master plan, the code start refuses another one
   (`auditor_plan_changed`) and freezes the plan in signed records under `.rsct/auditor/`, and
-  `rsct_load_context` says whether this machine's configuration is approved. The auditor does not audit yet.
+  `rsct_load_context` says whether this machine's configuration is approved.
   `/rsct-setup` adds `.rsct/auditor/` to the `.gitignore` block, and `/rsct-uninstall` removes the folder
   unless linked worktrees of the repository use it.
+- **The auditor audits the phase** (#166, ADR-063). `rsct_auditor_run` picks the role from the phase (`pm` at
+  the end of V, `qa` at the end of T, `reviewer` at the end of REVIEW), builds the package from the rules read
+  at HEAD, the governance and contracts of the universe's fetched default branch (or Notion), the plan and the
+  change, masks credentials, withholds private files, and records a signed verdict. A finding blocks only when
+  it quotes a rule word for word, and the next audit says whether each earlier block was resolved. When the
+  auditor cannot do the role, the work goes on: RSCT records the fall, tells the developer through
+  `rsct_load_context`, and `rsct_auditor_self_review` hands the agent the role and a selection of the rules to
+  do it itself, recorded as such. No phase waits for a verdict yet. The catalog goes from 43 to 45 tools.
 
 ## [2.32.0] - 2026-12-20
 

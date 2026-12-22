@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { openSweepRepo, readCommitBlobId, readTouchedPaths, readWorkingBlobIds, type SweepRepo, type TouchedStatus } from './comment-sweep/git-reads.js'
 
 export interface PlanPart {
   name: string
@@ -60,4 +61,46 @@ export function readPlanArtifact(projectRoot: string, planSlug: string | null, s
   const spec = specSlug === null ? null : readPart(projectRoot, entries, `spec_${specSlug}.md`)
   if (plan === null && spec === null) return null
   return { hash: planArtifactHash(plan, spec), plan, spec }
+}
+
+export interface ChangeEntry {
+  status: TouchedStatus
+  path: string
+  blob: string
+}
+
+export type ChangeManifest = { ok: true; hash: string; entries: ChangeEntry[]; repo: SweepRepo } | { ok: false; reason: string }
+
+const RSCT_STATE = /^(?:audit\.log|approvals-seen\.json(?:\.tmp)?|phase-state\.(?:json|lock)|(?:reports|auditor|memory\/sessions)\/.+)$/
+
+function isRsctState(path: string, prefix: string): boolean {
+  return [`.rsct/`, `${prefix}.rsct/`].some((folder) => path.startsWith(folder) && RSCT_STATE.test(path.slice(folder.length)))
+}
+
+export const NESTED_REPOSITORY = 'nested-repository'
+
+function isNested(t: { path: string; status: TouchedStatus }): boolean {
+  return t.status !== 'deleted' && t.path.endsWith('/')
+}
+
+export function changeHash(planHash: string | null, entries: readonly ChangeEntry[]): string {
+  const listed = entries.map((e) => `${e.status}\0${e.path}\0${e.blob}`).join('\0')
+  return createHash('sha256').update(`rsct-change/v1\0${planHash ?? 'absent'}\0${entries.length}\0${listed}`, 'utf8').digest('hex')
+}
+
+export function changeManifest(projectRoot: string, planHash: string | null): ChangeManifest {
+  const repo = openSweepRepo(projectRoot)
+  if (repo === null) return { ok: false, reason: 'git could not open the repository' }
+  const touched = readTouchedPaths(repo)
+  if (touched === null) return { ok: false, reason: 'git could not list the changed files' }
+  const kept = touched.filter((t) => !isRsctState(t.path, repo.prefix))
+  const blobs = readWorkingBlobIds(repo, kept.filter((t) => t.status !== 'deleted' && !isNested(t)).map((t) => t.path))
+  if (blobs === null) return { ok: false, reason: 'git could not hash the changed files' }
+  const entries: ChangeEntry[] = []
+  for (const t of kept) {
+    const blob = isNested(t) ? NESTED_REPOSITORY : t.status === 'deleted' ? (repo.headCommit === null ? null : readCommitBlobId(repo, repo.headCommit, t.path)) : (blobs.get(t.path) ?? null)
+    if (blob === null) return { ok: false, reason: `git could not read ${t.path}` }
+    entries.push({ status: t.status, path: t.path, blob })
+  }
+  return { ok: true, hash: changeHash(planHash, entries), entries, repo }
 }

@@ -63,8 +63,20 @@ export const VERDICT_JSON_SCHEMA = {
       },
     },
     decision: { type: 'string', enum: ['approve', 'reject'] },
+    previous_blocks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          resolved: { type: 'boolean' },
+        },
+        required: ['id', 'resolved'],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ['role', 'roadmap_item', 'findings', 'decision'],
+  required: ['role', 'roadmap_item', 'findings', 'decision', 'previous_blocks'],
   additionalProperties: false,
 } as const
 
@@ -88,6 +100,10 @@ const VerdictSchema = z.strictObject({
     )
     .max(MAX_FINDINGS),
   decision: z.enum(['approve', 'reject']),
+  previous_blocks: z
+    .array(z.strictObject({ id: z.string().regex(/^P\d{1,2}$/), resolved: z.boolean() }))
+    .max(MAX_FINDINGS)
+    .default([]),
 })
 
 export type AuditorVerdict = z.infer<typeof VerdictSchema>
@@ -310,11 +326,15 @@ export type VerdictResult =
   | { ok: true; verdict: AuditorVerdict; sampling: Sampling; calls: number }
   | { ok: false; failure: AuditorFailure; status: number | null; code: string | null; calls: number }
 
+export type VerdictCheck = (verdict: AuditorVerdict) => { ok: true; verdict: AuditorVerdict } | { ok: false; error: string }
+
+const ACCEPT: VerdictCheck = (verdict) => ({ ok: true, verdict })
+
 function correctionNote(error: string): string {
   return `Your previous answer was not valid (${error}). Answer again with only the JSON object the schema describes.`
 }
 
-export async function requestVerdict(provider: AuditorProvider, req: AuditorRequest, takeCall: () => QuotaResult): Promise<VerdictResult> {
+export async function requestVerdict(provider: AuditorProvider, req: AuditorRequest, takeCall: () => QuotaResult, check: VerdictCheck = ACCEPT): Promise<VerdictResult> {
   let current = req
   let calls = 0
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -330,8 +350,9 @@ export async function requestVerdict(provider: AuditorProvider, req: AuditorRequ
       return { ...r, calls }
     }
     const parsed = parseVerdict(r.text)
-    if (parsed.ok) return { ok: true, verdict: parsed.verdict, sampling: r.sampling, calls }
-    current = { system: req.system, user: `${req.user}\n\n${correctionNote(parsed.error)}` }
+    const checked = parsed.ok ? check(parsed.verdict) : parsed
+    if (checked.ok) return { ok: true, verdict: checked.verdict, sampling: r.sampling, calls }
+    current = { system: req.system, user: `${req.user}\n\n${correctionNote(checked.error)}` }
   }
   return { ok: false, failure: 'invalid_answer', status: null, code: null, calls }
 }

@@ -240,7 +240,7 @@ repository (the main worktree for a linked one), signed with the machine secret 
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**43 tools · 5 resources · tsc strict · ESM (server and four hook scripts) ·
+**45 tools · 5 resources · tsc strict · ESM (server and four hook scripts) ·
 tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
@@ -307,7 +307,8 @@ Expect on stderr (single JSON line, then clean exit 0):
           "rsct_phase_test_complete","rsct_phase_abandon",
           "rsct_capture_issue","rsct_persona_review",
           "rsct_auto_persona","rsct_tutor_step","rsct_audit",
-          "rsct_session_record","rsct_memory_search"],
+          "rsct_session_record","rsct_memory_search",
+          "rsct_auditor_run","rsct_auditor_self_review"],
  "resources":["rsct://decisions","rsct://architecture",
               "rsct://plan","rsct://progress"],
  "resource_templates":["rsct://knowledge/{category}"],
@@ -554,9 +555,10 @@ were left out of each list (`out_of_scope_omitted`, `current_items_omitted`; twe
 
 With the auditor on in the project, and only then, the output has an `auditor` block: `enabled`, `tiers`,
 `local_only`, `require_eval`, `warnings`, `machine` (`approved`, `not_approved`, `unconfigured`,
-`invalid_config`, `key_unreadable`; read with no dialog) and `removed_at` (when `rsct-mcp auditor off`
-removed the configuration). A broken block is reported in `next_action_hints[]` even when it leaves the
-auditor off.
+`invalid_config`, `key_unreadable`; read with no dialog), `removed_at` (when `rsct-mcp auditor off`
+removed the configuration), `level_changes` (the last five roles of this repository that the auditor did not
+do, with the cause) and `level_changes_total`. A broken block is reported in `next_action_hints[]` even when
+it leaves the auditor off.
 
 With the project memory on, and only then, the output has one more block, `session_memory`:
 `last_record` (`path`, absolute, `null` when the file is gone; `saved_at`, `branch`, `same_folder`, `commits_since`), `unrecorded`
@@ -1373,6 +1375,62 @@ architecture and the conventions are read whole, and `always_whole` names the on
 - What matched and did not fit is in `left_out` with its size, the best matches first, and `left_out_total` counts all of it, listed or not. What could not be read is in `not_read`: a file over 1 MiB or not in UTF-8, a folder without permission, a link to another folder.
 - It matches words, not meaning, and ignores accents and case: a question in one language does not find a page written in another. Finding nothing does not mean that nothing is known.
 - Nothing is indexed on disk, sent out, asked or logged. What it finds is history, not a rule.
+
+#### `rsct_auditor_run` (the auditor of the phase, #166)
+
+Runs the second model on the work of the current phase. Off until `.rsct.json` has `"auditor": { "enabled":
+true }`: until then it answers `status: 'off'` and reads nothing. The role comes from the phase, never from the
+agent: `pm` at the end of V (standard and complex tasks, on the plan named by the V), `qa` at the end of T and
+`reviewer` at the end of REVIEW (both on the frozen plan and the change: every file changed against HEAD, new
+files included, ignored files and `.rsct/` left out, hashed by path, status and blob).
+
+- Input: `project_root?`.
+- Output: `status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'approved' | 'rejected' | 'already_audited' | 'in_progress' | 'fallback' | 'record_failed'`, `role`, `artifact_hash`, `level`, `model`, `findings`, `findings_left_out`, `previous_blocks`, `report`, `causes`, `until`, `message`.
+- RSCT builds the package itself and the agent never sees it: the required body read at HEAD (the decisions,
+  anti-decisions, business rules, roadmap, requirements, architecture and conventions), with the changes to
+  those files not yet committed marked apart; the governance files and `contracts.json` of the universe's
+  fetched default branch (`refs/rsct/default`, or HEAD, said as such), or the whole of the Notion governance;
+  the plan; the change; the blocks of the last rejection; and, with the project memory on, the facts it holds,
+  in the room left. Each part sits between markers drawn at random for each call.
+- Before anything leaves the machine, each line that looks like a credential is masked and files named
+  `.env*`, `*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` are sent by name only; binary
+  files and nested repositories too. The report says which lines were masked. The universe is the one
+  `.rsct.json` names at HEAD.
+- A finding blocks only when it quotes, word for word, a rule of the package (spaces aside) and names that
+  rule; otherwise it becomes a note, and a rejection without a block becomes an approval. For `pm`, the
+  roadmap item has to be the one the plan names. The next audit of the same role carries the blocks of the
+  last rejection with ids (`P1`, `P2`…), and the answer says whether each was resolved. A valid verdict is
+  final for the same change (`already_audited`).
+- The verdict is recorded, signed, in `.rsct/auditor/records.jsonl`, with the model, the address host, the
+  hash of the approved configuration, the temperature sent and the hash and commit of each source; the whole
+  report goes to `.rsct/reports/auditor-<time>-<role>.md`, and the answer shows the findings, blocks first,
+  cut to fit.
+- When the auditor cannot do the role, the work goes on: no configuration, one not approved (in run alone no
+  window opens), a project that allows only a local auditor (`local_only`) or a measured model
+  (`require_eval`), a source that cannot be read (`source_missing`, the Notion key included), a file that
+  changed while RSCT read the change (`change_moved`), rules that do not
+  fit the model's context (`too_large_body`: choose a larger model) or a change that does not (`too_large_change`,
+  with the largest files), an error of the server, the daily limit, or two invalid answers. RSCT records the
+  fall (`fallback`), the subagent level is not there yet so it records that fall too, keeps a notice for the
+  developer in `~/.rsct/keys/auditor/notices.json`, and the answer sends the agent to
+  `rsct_auditor_self_review`. A call already running for the same change answers `in_progress`.
+- Tokens are estimated as characters ÷ 3, with 16,000 kept for the answer. A call can take minutes; Claude Code
+  waits for it (`MCP_TOOL_TIMEOUT`). If it stops waiting while the session goes on, the server still finishes the
+  call and records the verdict, and a new call for the same change answers `in_progress` until then.
+
+#### `rsct_auditor_self_review` (the agent does the role itself, #166)
+
+The last resort: accepted only when `rsct_auditor_run` recorded that the auditor and the subagent both failed
+for the current change (`not_yet` otherwise, also when the change moved since then).
+
+- Input: `project_root?`, `review?`. The first call has no `review`; the second sends it (up to 20,000 characters).
+- Output: `status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'already_audited' | 'not_yet' | 'package' | 'recorded' | 'record_failed'`, `role`, `artifact_hash`, `instructions`, `selection`, `left_out`, `left_out_total`, `change`, `change_left_out`, `previous_blocks`, `masked`, `notes`, `diff_file`, `how_to_submit`, `report`, `message`.
+- `selection` holds up to 30,000 characters of the rules, by section: the original request, the acceptance
+  criteria and the roadmap item of the plan first, then the sections closest to the change (its words and the
+  names of its files), then the short rule files. What did not fit is in `left_out`. `diff_file` is a file
+  RSCT wrote under `.rsct/auditor/self-review/` with the whole change, secrets masked.
+- The review goes to `.rsct/reports/` and is recorded as the agent's own (`self_review`): it never counts as
+  a verdict.
 
 The active token + git-worktree context are also surfaced by `rsct_phase_status`
 (`plan_authorization`, `worktree`) and `rsct_status` (`worktree`). The phase state
@@ -2259,7 +2317,7 @@ companion install (`bash scripts/install.sh`) and after
 
 - [ ] M1 validation gate signed off (per progress_rsct-mcp-v1.md).
 - [ ] `rsct-mcp` on PATH and `node dist/index.js < /dev/null` prints the
-      ready log including all 13 M1+M2 tool names (the full catalog is 43 now).
+      ready log including all 13 M1+M2 tool names (the full catalog is 45 now).
 - [ ] `/rsct-setup` re-run in the test project; Phase 4.V reports either
       "Installed RSCT SessionStart sanitizer hook" (fresh) or "already
       present — no change" (idempotent).

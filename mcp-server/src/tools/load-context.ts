@@ -44,6 +44,8 @@ import { syncReminder } from '../lib/universe-sync.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
 import { effectiveAuditor, type AuditorTier } from '../lib/auditor-project.js'
 import { auditorMachineState, type AuditorMachineState } from '../lib/auditor-approval.js'
+import { projectIdentity } from '../lib/auditor-records.js'
+import { readAuditorNotices, type AuditorNotice } from '../lib/auditor-store.js'
 
 export const loadContextInputSchema = z
   .object({
@@ -125,13 +127,17 @@ export interface AuditorContext {
   warnings: string[]
   machine: AuditorMachineState
   removed_at: string | null
+  level_changes: AuditorNotice[]
+  level_changes_total: number
 }
+
+const NOTICES_SHOWN = 5
 
 const MACHINE_HINTS: Record<Exclude<AuditorMachineState, 'approved'>, string> = {
   not_approved: 'the configuration on this machine is not approved yet: the first audit outside run alone opens the approval window, and inside run alone the auditor is skipped until the developer approves it',
-  unconfigured: 'no auditor is configured on this machine (the developer runs `rsct-mcp auditor set`), so the roles fall back to subagents',
-  invalid_config: 'the auditor configuration on this machine is invalid (`rsct-mcp auditor show` says why), so the roles fall back to subagents',
-  key_unreadable: 'the saved auditor key cannot be read (`rsct-mcp auditor show` says why), so the roles fall back to subagents',
+  unconfigured: 'no auditor is configured on this machine (the developer runs `rsct-mcp auditor set`), so each role falls to the next level: for now, your own review with rsct_auditor_self_review',
+  invalid_config: 'the auditor configuration on this machine is invalid (`rsct-mcp auditor show` says why), so each role falls to the next level: for now, your own review with rsct_auditor_self_review',
+  key_unreadable: 'the saved auditor key cannot be read (`rsct-mcp auditor show` says why), so each role falls to the next level: for now, your own review with rsct_auditor_self_review',
 }
 
 export function auditorContext(projectRoot: string, home?: string): { block: AuditorContext | null; hints: string[] } {
@@ -141,8 +147,13 @@ export function auditorContext(projectRoot: string, home?: string): { block: Aud
   const machine = auditorMachineState(home)
   if (machine.state !== 'approved') hints.push(`Auditor on for this project (tiers ${project.tiers.join(', ')}); ${MACHINE_HINTS[machine.state]}.`)
   if (machine.removed_at !== null && machine.state === 'unconfigured') hints.push(`The auditor configuration of this machine was removed (at ${machine.removed_at}).`)
+  const notices = readAuditorNotices(projectIdentity(projectRoot), home)
+  const recent = notices.slice(-NOTICES_SHOWN)
+  if (notices.length > 0) {
+    hints.push(`The auditor did not do ${notices.length} role(s) in this repository; the latest: ${recent.map((n) => `${n.role} of ${n.spec_slug} (${n.cause})`).join('; ')}. Those roles were left to the agent's own review, which never counts as a verdict.`)
+  }
   return {
-    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at },
+    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at, level_changes: recent, level_changes_total: notices.length },
     hints,
   }
 }

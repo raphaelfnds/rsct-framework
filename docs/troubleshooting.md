@@ -673,6 +673,33 @@ The commit switches the auditor off or loosens it in a `.rsct.json` (takes a tie
 The auditor is on, and the V of this `spec_ref` named another master plan than the `plan_slug` you passed.
 Pass the `plan_slug` the message names, or run the V again with the other plan.
 
+## `rsct_auditor_run` answers `fallback`
+
+The auditor could not do the role, and the work goes on with your own review (`rsct_auditor_self_review`).
+`causes[0].cause` says why:
+
+- `unconfigured`, `invalid_config`, `key_unreadable`: run `rsct-mcp auditor set` (or `show`, to see what is
+  wrong) in your own terminal.
+- `not_approved`: answer Yes in the approval window; in run alone no window opens, so approve it in a normal
+  session first.
+- `local_only`: the project allows only an auditor on this machine, and the one configured is not.
+- `not_measured`: the project sets `require_eval`, and no evaluation of a model exists yet.
+- `source_missing`: a source of the project's rules could not be read: the universe the project links to,
+  the Notion governance (no key saved, or part of it not read), or the frozen copy of the plan.
+- `change_moved`: a file of the change changed while RSCT read it. Call `rsct_auditor_run` again once nothing
+  is writing to the files.
+- `too_large_body`: the project's rules alone do not fit the model's context; choose a model with a larger
+  context. `too_large_change`: the change does not fit; the message names its largest files.
+- Any other cause is the server's (address, key, limit, time, invalid answers); `rsct-mcp auditor test`
+  shows it.
+
+`rsct_load_context` lists the roles the auditor did not do, so the fall is never silent.
+
+## `rsct_auditor_self_review` answers `not_yet`
+
+Your own review is taken only after `rsct_auditor_run` recorded that the auditor and the subagent failed for
+the change as it is now. Call `rsct_auditor_run` first; if you changed files since, call it again.
+
 ## `/rsct-setup` or `/rsct-uninstall` is refused for naming Claude Code's memory folder
 
 With the project memory on, the terminal guard asks you before a command that names that folder, and refuses

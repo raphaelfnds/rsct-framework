@@ -41,6 +41,7 @@ export const VALID_VERDICT = {
   roadmap_item: 'outside',
   findings: [{ title: 'Local time stored', detail: 'stamp uses local time', citation: { source: 'CONVENTIONS.md', excerpt: 'Store every timestamp in UTC.', ref: 'Time' }, severity: 'block' }],
   decision: 'reject',
+  previous_blocks: [] as Array<{ id: string; resolved: boolean }>,
 }
 
 export interface Reply {

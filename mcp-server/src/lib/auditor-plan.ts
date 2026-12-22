@@ -19,6 +19,10 @@ function plansDir(projectRoot: string): string {
   return dir
 }
 
+export function planFolder(projectRoot: string): string {
+  return relative(anchorFor(projectRoot).root, canonicalPath(projectRoot)).replace(/\\/g, '/') || '.'
+}
+
 export function freezePlan(
   projectRoot: string,
   args: { planSlug: string | null; specSlug: string; tier: AuditorTier },
@@ -39,7 +43,7 @@ export function freezePlan(
     {
       plan_hash: artifact?.hash ?? null,
       plan_slug: args.planSlug,
-      folder: relative(anchorFor(projectRoot).root, canonicalPath(projectRoot)).replace(/\\/g, '/') || '.',
+      folder: planFolder(projectRoot),
       tier: args.tier,
       files: { plan: artifact?.plan?.name ?? null, spec: artifact?.spec?.name ?? null },
     },

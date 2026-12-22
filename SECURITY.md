@@ -62,6 +62,11 @@ after your Yes.
 `rsct-mcp auditor set` and `rsct-mcp auditor test`, run by the developer in their own terminal, send one
 fixed request with no project data to the auditor address the developer typed (#166).
 
+`rsct_auditor_run`, only in a project that turns the auditor on and only with a configuration the developer
+approved in an OS dialog, sends the audit package (the project's rules, the plan and the change) to that
+address. Before it leaves the machine, lines that look like credentials are masked, and files named `.env*`,
+`*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` go by name only (#166).
+
 Nothing else in the framework opens a network connection. The install-drift check
 (`lib/version-drift.ts`) is a purely local comparison and is deliberately kept in a
 separate module for that reason.

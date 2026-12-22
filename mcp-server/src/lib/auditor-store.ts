@@ -394,3 +394,73 @@ export function takeDailyCall(limit: number, home: string = auditorHome(), now: 
     rmSync(lock, { force: true })
   }
 }
+
+export interface AuditorNotice {
+  at: string
+  spec_slug: string
+  role: string
+  artifact_hash: string
+  cause: string
+  model: string | null
+  level: number
+}
+
+const MAX_NOTICES_PER_REPO = 30
+const MAX_NOTICE_REPOS = 20
+
+function isNotice(value: unknown): value is AuditorNotice {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const n = value as Record<string, unknown>
+  return (
+    typeof n.at === 'string' &&
+    typeof n.spec_slug === 'string' &&
+    typeof n.role === 'string' &&
+    typeof n.artifact_hash === 'string' &&
+    typeof n.cause === 'string' &&
+    (n.model === null || typeof n.model === 'string') &&
+    typeof n.level === 'number'
+  )
+}
+
+function noticeRepos(value: Record<string, unknown>): Record<string, AuditorNotice[]> {
+  const repos = value.repos
+  if (repos === null || typeof repos !== 'object' || Array.isArray(repos)) return {}
+  const out: Record<string, AuditorNotice[]> = {}
+  for (const [repo, list] of Object.entries(repos as Record<string, unknown>)) {
+    if (/^[0-9a-f]{64}$/.test(repo) && Array.isArray(list)) out[repo] = list.filter(isNotice)
+  }
+  return out
+}
+
+export function readAuditorNotices(repo: string, home: string = auditorHome()): AuditorNotice[] {
+  const read = readJsonObject(join(auditorDir(home), 'notices.json'))
+  return read.kind === 'object' ? (noticeRepos(read.value)[repo] ?? []) : []
+}
+
+export function addAuditorNotice(repo: string, notice: AuditorNotice, home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+  let dir: string
+  try {
+    dir = ensureKeyFolder('auditor', home)
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+  const lock = join(dir, 'notices.lock')
+  if (!takeLock(lock)) return { ok: false, reason: 'another RSCT process is writing the auditor notices' }
+  try {
+    const path = join(dir, 'notices.json')
+    const read = readJsonObject(path)
+    if (read.kind === 'unreadable') return { ok: false, reason: `the auditor notices at ${path} could not be read (${read.reason})` }
+    if (read.kind === 'corrupt') moveAside(path)
+    const repos = read.kind === 'object' ? noticeRepos(read.value) : {}
+    repos[repo] = [...(repos[repo] ?? []), notice].slice(-MAX_NOTICES_PER_REPO)
+    const kept = Object.entries(repos)
+      .sort(([, a], [, b]) => (b.at(-1)?.at ?? '').localeCompare(a.at(-1)?.at ?? ''))
+      .slice(0, MAX_NOTICE_REPOS)
+    writePrivateFile(dir, 'notices.json', `${JSON.stringify({ format: 1, repos: Object.fromEntries(kept) })}\n`)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, reason: errorCode(err) }
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}
