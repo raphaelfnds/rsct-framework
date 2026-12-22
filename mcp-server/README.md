@@ -2032,6 +2032,36 @@ automation that wants a wider skew), edit the bound in
 `lib/project-root.ts` and rebuild — there is no runtime escape valve
 by design.
 
+### The auditor on this machine — `rsct-mcp auditor` (#166)
+
+The developer points RSCT at the model that will audit the agent's work: an API key or a server on their
+own machine. The configuration belongs to the machine, never to the project, so a pull request cannot
+change where the code is sent. It lives in `~/.rsct/keys/auditor/`, a folder the agent cannot read
+(ADR-056), with the same private files as the Notion key (ADR-062).
+
+- `rsct-mcp auditor set`, in the developer's own terminal, asks for the provider (`openai-compatible` or
+  `anthropic`), the address, the hosts to treat as local besides `localhost`, the model, its context window,
+  the time limit per call, the daily call limit and, for `openai-compatible`, the output mode
+  (`json_schema_strict`, `json_schema`, or `json_object` for DeepSeek) and whether to send temperature 0. The
+  key is typed hidden; Enter keeps the saved key only when the address stays on the same host. It sends one
+  fixed request, with no project data, and saves only when the answer is a valid verdict.
+- `rsct-mcp auditor show` prints the configuration, a fingerprint of the key and today's calls, never the key.
+  `test` sends the fixed request again. `off` removes the configuration, the key and the approvals, keeps a
+  mark that they were removed, which `show` reports, and ends with exit 1 when one of them could not be removed
+  or the mark could not be written; the machine secret stays.
+- `set`, `test` and `off` need a terminal. That is not a barrier against the agent, which can fake one, so a
+  configuration is used only after the developer approves it in an OS dialog that shows every field and the
+  fingerprint of the key. A changed field or a new key asks again, a server on `localhost` included, and so
+  does a configuration approved before: each `set` clears the approvals.
+- Plain `http://` is accepted only for `localhost`, `127.x`, `::1` and the hosts marked as local (the
+  Windows address seen from WSL in NAT mode, for example). A local host never goes through a proxy;
+  `HTTPS_PROXY` and `NO_PROXY`, with its port, apply to the rest.
+- `anthropic` calls `POST /v1/messages` with `anthropic-version: 2026-10-21` and never sends a temperature.
+  `openai-compatible` calls `POST {address}/chat/completions` and sends `Authorization` only with a key.
+  An error carries the failure, the HTTP status and a short code, never the key or the answer's text.
+- An answer that does not match the verdict schema gets one more try with the error; a second one is a
+  failure. Each call counts against the daily limit, kept on disk so every session shares it.
+
 ---
 
 ## Resources reference

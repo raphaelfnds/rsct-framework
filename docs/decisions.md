@@ -5153,6 +5153,120 @@ memory off the tool answers `disabled` without reading a file.
 `prompts/01-setup.md` (Phase 3 and 4.6b), `prompts/03-uninstall.md`. Tests: `memory-search.test.ts` and
 `bash/block-smoke.test.ts`.
 
+### ADR-062 — The auditor's configuration belongs to the machine, and RSCT calls the model itself (#166)
+**Status**: active. First part of #166; the parts that use the auditor extend it.
+**Tags**: auxiliary-ai, keys, network, providers
+
+**Context**: #166 adds a second model that audits the agent's work. A versioned file must never decide where
+the code is sent: a pull request that changed the address would send the next audits to someone else. READ in
+the official documentation (2026-12-21 and 2026-12-22):
+
+- Anthropic: from API version `2026-10-21`, "a request that sends `temperature`, `top_p`, or `top_k` returns a
+  400 error, even at the parameter's default value"; on earlier versions Claude 4.7 and later models refuse a
+  temperature below 1. `max_tokens` is in every request example, thinking is on by default for some models and
+  "Thinking tokens count toward `max_tokens`". The key goes in `x-api-key`.
+- Anthropic structured outputs: an optional property can be skipped, an array can stop after its first item
+  when the last property of an item is long text, and on Claude 5.5 and earlier an `enum` value can come back in
+  another case with no error. `stop_reason: "schema_enforcement_failed"` ends a response whose output never
+  matched.
+- Groq turns a temperature of 0 into `1e-8`; Ollama and LM Studio accept `temperature`; DeepSeek offers
+  `json_object` only.
+
+MEASURED (2026-12-21, Linux): `script -qec` gives a command without a terminal `isTTY=true`, and the terminal
+guard judges only the text inside `script -c`, which does not refuse `rsct-mcp`. A command that asks for a
+terminal does not keep the agent out.
+
+**Decision**:
+
+1. The configuration lives in `~/.rsct/keys/auditor/`, beside the Notion key, with the same private files
+   (folder 0700, files 0600, atomic writes, a linked folder refused): `config.json`, `key`, `approved.json`,
+   `secret` and one `usage-<day>.json`.
+2. `rsct-mcp auditor set` asks for every field in the developer's terminal, reads the key hidden, sends one
+   fixed request with no project data and saves only on a valid verdict. Enter keeps the saved key only when
+   the address stays on the same host, so an old key never goes to a new one. Saving removes the old key,
+   writes the configuration and then the new key, so a write that fails halfway leaves no key for an address
+   it was not tested with.
+3. A configuration counts only after the developer approves it in a forced OS dialog that shows every field:
+   provider, address, model, the fingerprint of the key (the start of its sha256), output mode, temperature,
+   context window, time limit, daily limit and local hosts. The approval is kept by a hash of the whole file and
+   of the key, so any change asks again, a new key and `localhost` included. A dialog showing only provider,
+   host and model would let the agent change the temperature, or put its own key behind the same address,
+   with the developer approving the same three lines. Each `set` clears the approvals, under the lock that
+   recording one takes, so going back to a configuration approved before asks again and an approval being
+   recorded at that moment cannot bring the old list back. `off` leaves a mark of the removal, which `set`
+   clears; `show` and `test` already say the configuration was removed, and RSCT says so where it would have
+   used the auditor. A key has 16 characters at least, so the fingerprint, which `show` prints without a
+   terminal, cannot be used to guess it.
+4. Temperature (decided by the maintainer, 2026-12-22): `anthropic` never sends one; `openai-compatible` sends
+   0 unless the developer turns it off in `set`, where the test call decides. RSCT never drops it on its own
+   during use, and the result says what was sent.
+5. RSCT calls the model with Node's own HTTP, through the transport the Notion client already uses, now with
+   a target: `https` anywhere, plain `http` only for `localhost`, `127.x`, `::1` and the hosts the developer
+   marked as local, which never go through a proxy. `NO_PROXY` matches the port. An error is the failure, the
+   status and a code of at most 64 safe characters, never the key or the text of the answer.
+6. `anthropic` sends `anthropic-version: 2026-10-21`, `max_tokens` 16,000 and the schema in
+   `output_config.format`. The schema has every property required, `citation` as an object or `null`, and
+   `severity` last in each finding. The enum values are lowercased before the strict check.
+7. An answer that does not match gets one more try that carries the error; a second one is a failure. A
+   cut answer, a refusal, 4xx and 5xx are failures. A 429, 503 or 529 is retried twice at most, and only when
+   `Retry-After` fits in the time limit.
+8. Every call takes one from the daily limit (default 50), counted on disk under a lock, because each session
+   runs its own server. A count that is corrupt is moved aside and that call fails; one that cannot be read
+   now (a file held by another program, a folder in its place) fails without being moved, so the day's count
+   is not reset.
+9. The machine secret (32 random bytes and an id) is created on first need under a lock; a corrupt one is
+   moved aside and replaced, and the caller is told so. One that cannot be read now is a failure, never a
+   reason to make a new one; the approvals follow the same rule.
+10. The provider layer of a private project of the maintainer was ported as rules, not code, with the owner's
+    leave: the key only when there is one, the error without the answer's body, the quota that survives the
+    process, temperature 0 where the server takes it. Its filter that deleted `<` and `>` from the text was not
+    ported: in a diff it changes the code under audit.
+
+**Why two more credentials are worth it** (ADR-026 refused a change partly for adding one): the key is what
+lets the audit come from a model other than the agent's own, which is the point of #166, and it is kept where
+the agent cannot read it. The secret gives nothing outside this machine; losing it only means records signed
+with it no longer count.
+
+**Direction**: neutral for the gates. Nothing in a project reads this configuration yet, and no tool, hook or
+dialog of a project changes.
+
+**Alternatives considered**:
+- The providers' SDKs: a second HTTP stack beside the one whose proxy and certificate handling were measured
+  for Notion, and error objects that carry the request.
+- The key in an environment variable or the OS keychain: #164 chose a file the agent cannot read; a keychain
+  needs native code on four systems.
+- No temperature anywhere: simpler, with local models less steady and the planned evaluation more a matter of
+  luck. Temperature 0 everywhere: the `anthropic` provider would never run.
+- Streaming answers: fewer cut connections on long calls, and a second parser to keep right. Not now.
+
+**What is given up, by name**:
+- The terminal is not a barrier; the dialog is. Without a desktop to show it, no configuration is approved.
+- A server on this machine has no identity RSCT can check: the agent could put its own on the approved port.
+- Temperature 0 is not determinism on a hosted API, and with it off the answer varies more.
+- The context window is what the developer declared; RSCT cannot read the server's.
+- The key may hold only letters, digits, `.`, `_` and `-`, 16 to 512 of them.
+- `rsct-mcp auditor test` can be run by the agent through a fake terminal, and every call counts against the
+  developer's daily limit and is paid with their key.
+- `test`, and `set` when it keeps the saved key, read the key in a process whose environment the agent can
+  set: `NODE_OPTIONS` loads its code into that process, and `HTTPS_PROXY` with `NODE_EXTRA_CA_CERTS` sends the
+  call through a proxy it trusts. This is the class ADR-056 already names (a script written first and run
+  afterwards reads the key folder); `rsct-mcp notion-key --refresh` is in it too.
+- A `NO_PROXY` entry that is an IPv6 address without brackets never matches, so that call goes through the
+  proxy. A folder linked in place of `~/.rsct/keys/auditor` is refused where RSCT saves a configuration, an
+  approval, the secret or a count, and followed where it reads, removes or leaves the mark of a removal.
+- The approvals are kept from the agent by the same guards as the key, with the same gaps: a script written
+  first and run afterwards can write `approved.json` and approve a configuration without a window
+  (ADR-056).
+- `max_tokens` is fixed: a verdict that needs more, thinking included, stops as incomplete.
+- Calls do not stream: a large package on a slow server can reach the time limit.
+- The day of the limit is the machine's local day; a count moved aside starts that day again from 0.
+
+**Consequences**: `src/lib/auditor-store.ts`, `src/lib/auditor-provider.ts`, `src/lib/auditor-approval.ts`,
+`src/cli/auditor.ts`, `src/index.ts`; `notion-store.ts` (shared private-file helpers, `ensureKeyFolder`),
+`notion-api.ts` (`nodeTransport`, `NO_PROXY` with a port), `notion-key.ts` (`askLine`, the characters
+`readHidden` accepts). Tests: `auditor-store.test.ts`, `auditor-provider.test.ts`, `auditor-approval.test.ts`,
+`auditor-cli.test.ts`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic

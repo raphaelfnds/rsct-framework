@@ -12,6 +12,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The auditor's configuration on the developer's machine** (#166, ADR-062). `rsct-mcp auditor set`, in the
+  developer's own terminal, points RSCT at the model that will audit the agent's work: an OpenAI-compatible
+  API (OpenAI, Groq, Together, xAI, DeepSeek, or Ollama and LM Studio on this machine) or the Anthropic API.
+  It reads the key hidden, sends one fixed request with no project data, and saves to `~/.rsct/keys/auditor/`
+  only when the answer is a valid verdict. `show`, `test` and `off` complete it. A configuration is used only
+  after the developer approves it in an OS dialog that shows every field and a fingerprint of the key. Nothing in
+  a project uses it yet.
+
 ## [2.32.0] - 2026-12-20
 
 ### Added

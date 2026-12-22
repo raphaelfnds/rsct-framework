@@ -59,6 +59,9 @@ to push to: a `git push --dry-run` before its dialog, and the push after your Ye
 mode runs `gh`: it reads the repository's labels and issue types before its dialog, and creates the issue
 after your Yes.
 
+`rsct-mcp auditor set` and `rsct-mcp auditor test`, run by the developer in their own terminal, send one
+fixed request with no project data to the auditor address the developer typed (#166).
+
 Nothing else in the framework opens a network connection. The install-drift check
 (`lib/version-drift.ts`) is a purely local comparison and is deliberately kept in a
 separate module for that reason.
