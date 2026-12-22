@@ -2,12 +2,13 @@
 import { createRequire, builtinModules } from 'module';
 import path, { resolve, join, dirname, isAbsolute, win32, posix, relative, basename, sep, parse, normalize } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, statSync, lstatSync, openSync, constants, fstatSync, readSync, closeSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, realpathSync, chmodSync, renameSync, accessSync, appendFileSync, copyFileSync, unlinkSync, mkdtempSync, utimesSync, fchmodSync, fsyncSync, statfsSync, linkSync, writeSync, rmdirSync, readlinkSync } from 'fs';
+import { existsSync, statSync, lstatSync, openSync, constants, fstatSync, readSync, closeSync, writeFileSync, rmSync, readFileSync, readdirSync, realpathSync, mkdirSync, renameSync, chmodSync, accessSync, appendFileSync, copyFileSync, unlinkSync, mkdtempSync, utimesSync, fchmodSync, fsyncSync, statfsSync, linkSync, writeSync, rmdirSync, readlinkSync } from 'fs';
 import { spawnSync, execFileSync, spawn } from 'child_process';
 import { AsyncLocalStorage } from 'async_hooks';
 import { StringDecoder } from 'string_decoder';
-import { randomBytes, randomUUID, createHash } from 'crypto';
+import { randomBytes, createHash, randomUUID } from 'crypto';
 import { homedir, tmpdir } from 'os';
+import http from 'http';
 import https from 'https';
 import tls from 'tls';
 import process2, { cwd } from 'process';
@@ -1876,6 +1877,9 @@ function ensurePrivateDir(path2, tighten) {
   if (process.platform !== "win32") chmodSync(path2, 448);
 }
 function ensureNotionKeyDir(home = notionHome()) {
+  return ensureKeyFolder("notion", home);
+}
+function ensureKeyFolder(name2, home = notionHome()) {
   const rsct = join(home, ".rsct");
   try {
     if (!statSync(rsct).isDirectory()) throw new Error(`${rsct} is not a folder`);
@@ -1885,7 +1889,7 @@ function ensureNotionKeyDir(home = notionHome()) {
   }
   const keys = join(rsct, "keys");
   ensurePrivateDir(keys);
-  const dir = join(keys, "notion");
+  const dir = join(keys, name2);
   ensurePrivateDir(dir);
   return dir;
 }
@@ -3177,7 +3181,7 @@ function envValue(env, name2) {
   const upper = env[name2];
   return upper !== void 0 && upper.trim() !== "" ? upper.trim() : void 0;
 }
-function bypassesProxy(noProxy, host = NOTION_HOST) {
+function bypassesProxy(noProxy, host = NOTION_HOST, targetPort = 443) {
   if (noProxy === void 0) return false;
   for (const raw of noProxy.split(/[,\s]+/)) {
     let entry = raw.trim().toLowerCase();
@@ -3185,7 +3189,7 @@ function bypassesProxy(noProxy, host = NOTION_HOST) {
     if (entry === "*") return true;
     const port = /:(\d+)$/.exec(entry);
     if (port !== null) {
-      if (port[1] !== "443") continue;
+      if (port[1] !== String(targetPort)) continue;
       entry = entry.slice(0, -port[0].length);
     }
     entry = entry.replace(/^\*?\./, "");
@@ -3193,10 +3197,10 @@ function bypassesProxy(noProxy, host = NOTION_HOST) {
   }
   return false;
 }
-function proxyPlan(env, nodeVersion) {
+function proxyPlan(env, nodeVersion, host = NOTION_HOST, port = 443) {
   const value = envValue(env, "HTTPS_PROXY") ?? envValue(env, "ALL_PROXY");
   if (value === void 0) return { kind: "direct" };
-  if (bypassesProxy(envValue(env, "NO_PROXY"))) return { kind: "direct" };
+  if (bypassesProxy(envValue(env, "NO_PROXY"), host, port)) return { kind: "direct" };
   let url = null;
   try {
     url = new URL(value);
@@ -3226,9 +3230,14 @@ function tagged(code) {
   return Object.assign(new Error(code), { code });
 }
 function httpsTransport(plan) {
+  return nodeTransport({ protocol: "https:", host: NOTION_HOST, port: 443 }, plan);
+}
+function nodeTransport(target, plan) {
+  if (target.protocol === "http:" && plan.kind === "proxy") throw new Error("a plain http target is never sent through a proxy");
+  const client = target.protocol === "http:" ? http : https;
   let agent;
   return (req) => new Promise((resolve19, reject2) => {
-    agent ??= new https.Agent({
+    agent ??= target.protocol === "http:" ? new http.Agent({ keepAlive: true }) : new https.Agent({
       keepAlive: true,
       rejectUnauthorized: true,
       ca: caBundle(),
@@ -3247,8 +3256,8 @@ function httpsTransport(plan) {
       settle2(() => reject2(err2));
     };
     const onAbort = () => fail(tagged("ABORT_ERR"));
-    const r = https.request(
-      { host: NOTION_HOST, port: 443, method: req.method, path: req.path, headers: req.headers, agent },
+    const r = client.request(
+      { host: target.host, port: target.port, method: req.method, path: req.path, headers: req.headers, agent },
       (res) => {
         const chunks = [];
         let size = 0;
@@ -8311,6 +8320,7 @@ var init_project_root = __esm({
 // src/cli/notion-key.ts
 var notion_key_exports = {};
 __export(notion_key_exports, {
+  askLine: () => askLine,
   processNotionKeyIO: () => processNotionKeyIO,
   readHidden: () => readHidden,
   runNotionKey: () => runNotionKey,
@@ -8331,7 +8341,7 @@ function universeRootFor(cwd2) {
     return null;
   }
 }
-function readHidden(input, prompt, text3) {
+function readHidden(input, prompt, text3, allowed = /^[A-Za-z0-9_]$/) {
   prompt.write(text3);
   return new Promise((done) => {
     let typed = "";
@@ -8359,7 +8369,7 @@ function readHidden(input, prompt, text3) {
           typed = typed.slice(0, -1);
           continue;
         }
-        if (/^[A-Za-z0-9_]$/.test(ch)) typed += ch;
+        if (allowed.test(ch)) typed += ch;
       }
     };
     input.setRawMode?.(true);
@@ -8596,6 +8606,1048 @@ var init_notion_key = __esm({
     OPEN_ESCAPE = new RegExp(`${ESCAPE}(\\[[0-9;]*)?$|${ESCAPE}O$`);
   }
 });
+function auditorHome() {
+  return homedir();
+}
+function auditorDir(home = auditorHome()) {
+  return join(home, ".rsct", "keys", "auditor");
+}
+function isLoopback(host) {
+  return host === "localhost" || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+function isLocalHost(host, localHosts) {
+  const h = host.toLowerCase();
+  return isLoopback(h) || localHosts.includes(h);
+}
+function parseBaseUrl(text3, localHosts) {
+  let url;
+  try {
+    url = new URL(text3.trim());
+  } catch {
+    return { ok: false, reason: "that is not a web address" };
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return { ok: false, reason: "the address must start with https:// (or http:// for a server on this machine)" };
+  if (url.username !== "" || url.password !== "") return { ok: false, reason: "the address must not carry a user name or password" };
+  if (url.search !== "" || url.hash !== "") return { ok: false, reason: "the address must not carry a ?query or a #fragment" };
+  const host = url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  if (host === "") return { ok: false, reason: "the address has no host" };
+  const local = isLocalHost(host, localHosts);
+  if (url.protocol === "http:" && !local) return { ok: false, reason: "plain http:// is accepted only for this machine (localhost) or a host marked as local" };
+  const port = url.port !== "" ? Number(url.port) : url.protocol === "https:" ? 443 : 80;
+  const path2 = url.pathname.replace(/\/+$/, "");
+  return { ok: true, value: { url: `${url.protocol}//${url.host}${path2}`, protocol: url.protocol, host, port, path: path2, local } };
+}
+function canonical(config2) {
+  return JSON.stringify({
+    format: config2.format,
+    provider: config2.provider,
+    base_url: config2.base_url,
+    model: config2.model,
+    context_tokens: config2.context_tokens,
+    timeout_s: config2.timeout_s,
+    daily_limit: config2.daily_limit,
+    local_hosts: [...config2.local_hosts],
+    output: config2.output,
+    temperature: config2.temperature
+  });
+}
+function keyFingerprint(key) {
+  return key === null ? null : createHash("sha256").update(key).digest("hex");
+}
+function auditorApprovalHash(config2, key) {
+  return createHash("sha256").update(`${canonical(config2)}
+${keyFingerprint(key) ?? "no key"}`).digest("hex");
+}
+function checkAuditorConfig(raw) {
+  const parsed = ConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue2 = parsed.error.issues[0];
+    return { ok: false, reason: `field ${issue2?.path.join(".") || "(root)"}: ${issue2?.message ?? "invalid"}` };
+  }
+  const config2 = parsed.data;
+  const target = parseBaseUrl(config2.base_url, config2.local_hosts);
+  if (!target.ok) return { ok: false, reason: `field base_url: ${target.reason}` };
+  if (target.value.url !== config2.base_url) return { ok: false, reason: "field base_url: not in its normal form" };
+  if (config2.provider === "anthropic" && (config2.output !== null || config2.temperature !== null)) {
+    return { ok: false, reason: "the anthropic provider takes no output mode and no temperature" };
+  }
+  if (config2.provider === "openai-compatible" && config2.output === null) return { ok: false, reason: "field output: the openai-compatible provider needs an output mode" };
+  return { ok: true, config: config2, target: target.value };
+}
+function readAuditorConfig(home = auditorHome()) {
+  const path2 = join(auditorDir(home), "config.json");
+  const read2 = readRegular(path2, MAX_CONFIG_BYTES);
+  if (read2.kind === "absent") return { kind: "absent", path: path2 };
+  if (read2.kind === "unreadable") return { kind: "invalid", path: path2, reason: `unreadable (${read2.reason})` };
+  if (read2.kind === "too_large") return { kind: "invalid", path: path2, reason: "larger than 64 KB" };
+  let raw;
+  try {
+    raw = JSON.parse(read2.text.replace(/^\uFEFF/, ""));
+  } catch {
+    return { kind: "invalid", path: path2, reason: "not JSON" };
+  }
+  const checked = checkAuditorConfig(raw);
+  if (!checked.ok) return { kind: "invalid", path: path2, reason: checked.reason };
+  return { kind: "config", path: path2, config: checked.config, target: checked.target };
+}
+function readAuditorKey(home = auditorHome()) {
+  const path2 = join(auditorDir(home), "key");
+  const read2 = readRegular(path2, MAX_KEY_BYTES2);
+  if (read2.kind === "absent") return { kind: "absent", path: path2 };
+  if (read2.kind === "unreadable") return { kind: "unreadable", path: path2, reason: read2.reason };
+  if (read2.kind === "too_large") return { kind: "invalid", path: path2 };
+  const key = read2.text.replace(/^\uFEFF/, "").trim();
+  return AUDITOR_KEY_SHAPE.test(key) ? { kind: "key", key, path: path2 } : { kind: "invalid", path: path2 };
+}
+function writeAuditorConfig(config2, key, home = auditorHome()) {
+  const checked = checkAuditorConfig(config2);
+  if (!checked.ok) throw new Error(checked.reason);
+  if (key !== null && !AUDITOR_KEY_SHAPE.test(key)) throw new Error("the key does not have the shape of an API key");
+  const dir = ensureKeyFolder("auditor", home);
+  const cleared = underApprovalsLock(dir, () => {
+    for (const name2 of ["key", "approved.json", "removed.json"]) rmSync(join(dir, name2), { force: true });
+  });
+  if (!cleared) throw new Error("another RSCT process is updating the approvals, so nothing was saved");
+  const path2 = writePrivateFile(dir, "config.json", `${canonical(checked.config)}
+`);
+  if (key !== null) {
+    try {
+      writePrivateFile(dir, "key", `${key}
+`);
+    } catch (err2) {
+      throw new Error(`the configuration was saved without its key, which could not be written (${errorCode(err2)})`);
+    }
+  }
+  return path2;
+}
+function underApprovalsLock(dir, work) {
+  const lock = join(dir, "approved.json.lock");
+  if (!takeLock(lock)) return false;
+  try {
+    work();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+  return true;
+}
+function removeAuditorConfig(home = auditorHome(), now = /* @__PURE__ */ new Date()) {
+  const dir = auditorDir(home);
+  const removed = [];
+  const kept = [];
+  for (const name2 of ["config.json", "key", "approved.json"]) {
+    const path2 = join(dir, name2);
+    try {
+      if (lstatSync(path2).isDirectory()) {
+        kept.push({ path: path2, reason: "it is a folder, not a file" });
+        continue;
+      }
+      const remove = () => rmSync(path2, { force: true });
+      if (name2 !== "approved.json") remove();
+      else if (!underApprovalsLock(dir, remove)) {
+        kept.push({ path: path2, reason: "another RSCT process is updating the approvals" });
+        continue;
+      }
+      removed.push(path2);
+    } catch (err2) {
+      if (errorCode(err2) !== "ENOENT") kept.push({ path: path2, reason: errorCode(err2) });
+    }
+  }
+  if (removed.length === 0) return { removed, kept, mark: "none" };
+  try {
+    writePrivateFile(dir, "removed.json", `${JSON.stringify({ format: 1, at: now.toISOString() })}
+`);
+    return { removed, kept, mark: "written" };
+  } catch (err2) {
+    return { removed, kept, mark: { failed: errorCode(err2) } };
+  }
+}
+function readAuditorRemoval(home = auditorHome()) {
+  const read2 = readJsonObject(join(auditorDir(home), "removed.json"));
+  if (read2.kind === "absent") return null;
+  if (read2.kind === "object" && read2.value.format === 1 && typeof read2.value.at === "string") return { at: read2.value.at };
+  return { at: "unknown" };
+}
+function readJsonObject(path2) {
+  const read2 = readRegular(path2, MAX_SMALL_BYTES);
+  if (read2.kind === "absent") return { kind: "absent" };
+  if (read2.kind === "unreadable") return { kind: "unreadable", reason: read2.reason };
+  if (read2.kind === "too_large") return { kind: "corrupt" };
+  try {
+    const v = JSON.parse(read2.text);
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? { kind: "object", value: v } : { kind: "corrupt" };
+  } catch {
+    return { kind: "corrupt" };
+  }
+}
+function approvedHashes(value) {
+  if (value.format !== 1 || !Array.isArray(value.approved)) return null;
+  const out2 = [];
+  for (const entry of value.approved) {
+    if (entry === null || typeof entry !== "object") return null;
+    const e = entry;
+    if (typeof e.hash !== "string" || !/^[0-9a-f]{64}$/.test(e.hash) || typeof e.at !== "string") return null;
+    out2.push({ hash: e.hash, at: e.at });
+  }
+  return out2;
+}
+function isAuditorConfigApproved(hash, home = auditorHome()) {
+  const read2 = readJsonObject(join(auditorDir(home), "approved.json"));
+  if (read2.kind !== "object") return false;
+  return approvedHashes(read2.value)?.some((e) => e.hash === hash) ?? false;
+}
+function dayStamp(now) {
+  const y = String(now.getFullYear());
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return { file: `usage-${y}${m}${d}.json`, day: `${y}-${m}-${d}` };
+}
+function usageCalls(value, day) {
+  if (value.format !== 1 || value.day !== day || !Number.isInteger(value.calls) || value.calls < 0) return null;
+  return value.calls;
+}
+function readDailyUsage(home = auditorHome(), now = /* @__PURE__ */ new Date()) {
+  const { file, day } = dayStamp(now);
+  const read2 = readJsonObject(join(auditorDir(home), file));
+  if (read2.kind === "absent") return 0;
+  return read2.kind === "object" ? usageCalls(read2.value, day) : null;
+}
+function takeDailyCall(limit, home = auditorHome(), now = /* @__PURE__ */ new Date()) {
+  let dir;
+  try {
+    dir = ensureKeyFolder("auditor", home);
+  } catch (err2) {
+    return { ok: false, failure: "quota_store", reason: err2 instanceof Error ? err2.message : String(err2) };
+  }
+  const { file, day } = dayStamp(now);
+  const lock = join(dir, "usage.lock");
+  if (!takeLock(lock)) return { ok: false, failure: "quota_store", reason: "another RSCT process is counting calls" };
+  try {
+    const path2 = join(dir, file);
+    const read2 = readJsonObject(path2);
+    if (read2.kind === "unreadable") return { ok: false, failure: "quota_store", reason: `the call count for today at ${path2} could not be read (${read2.reason})` };
+    const used = read2.kind === "object" ? usageCalls(read2.value, day) : read2.kind === "absent" ? 0 : null;
+    if (used === null) {
+      moveAside(path2);
+      return { ok: false, failure: "quota_store", reason: "the call count for today could not be read and was moved aside" };
+    }
+    if (used >= limit) return { ok: false, failure: "quota", used, limit };
+    writePrivateFile(dir, file, `${JSON.stringify({ format: 1, day, calls: used + 1 })}
+`);
+    const yesterday = dayStamp(new Date(now.getTime() - 24 * 60 * 60 * 1e3)).file;
+    for (const name2 of readdirSync(dir)) {
+      if (/^usage-\d{8}\.json$/.test(name2) && name2 !== file && name2 !== yesterday) rmSync(join(dir, name2), { force: true });
+    }
+    return { ok: true, used: used + 1, limit };
+  } catch (err2) {
+    return { ok: false, failure: "quota_store", reason: errorCode(err2) };
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+var AUDITOR_PROVIDERS, AUDITOR_OUTPUT_MODES, AUDITOR_KEY_SHAPE, AUDITOR_KEY_CHAR, DEFAULT_DAILY_LIMIT, DEFAULT_TIMEOUT_REMOTE_S, DEFAULT_TIMEOUT_LOCAL_S, ANTHROPIC_DEFAULT_URL, MAX_CONFIG_BYTES, MAX_KEY_BYTES2, MAX_SMALL_BYTES, HOST_SHAPE, MODEL_SHAPE, HOST, ConfigSchema;
+var init_auditor_store = __esm({
+  "src/lib/auditor-store.ts"() {
+    init_esm_shims();
+    init_v3();
+    init_notion_store();
+    AUDITOR_PROVIDERS = ["openai-compatible", "anthropic"];
+    AUDITOR_OUTPUT_MODES = ["json_schema_strict", "json_schema", "json_object"];
+    AUDITOR_KEY_SHAPE = /^[A-Za-z0-9._-]{16,512}$/;
+    AUDITOR_KEY_CHAR = /^[A-Za-z0-9._-]$/;
+    DEFAULT_DAILY_LIMIT = 50;
+    DEFAULT_TIMEOUT_REMOTE_S = 120;
+    DEFAULT_TIMEOUT_LOCAL_S = 600;
+    ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com";
+    MAX_CONFIG_BYTES = 64 * 1024;
+    MAX_KEY_BYTES2 = 1024;
+    MAX_SMALL_BYTES = 256 * 1024;
+    HOST_SHAPE = /^[a-z0-9.:-]{1,253}$/;
+    MODEL_SHAPE = /^[\x21-\x7e]{1,200}$/;
+    HOST = external_exports.string().regex(HOST_SHAPE);
+    ConfigSchema = external_exports.strictObject({
+      format: external_exports.literal(1),
+      provider: external_exports.enum(AUDITOR_PROVIDERS),
+      base_url: external_exports.string().min(1).max(2048),
+      model: external_exports.string().regex(MODEL_SHAPE),
+      context_tokens: external_exports.number().int().min(1e3).max(1e7),
+      timeout_s: external_exports.number().int().min(5).max(3600),
+      daily_limit: external_exports.number().int().min(1).max(1e4),
+      local_hosts: external_exports.array(HOST).max(16),
+      output: external_exports.enum(AUDITOR_OUTPUT_MODES).nullable(),
+      temperature: external_exports.literal(0).nullable()
+    });
+  }
+});
+function zenityMajorVersion(executor) {
+  const exec = executor(LINUX_ZENITY, ["--version"], { ...LINUX_ZENITY_GTK_ENV });
+  if (exec.exitCode !== 0) return null;
+  const major = /^(\d+)\./.exec(exec.stdout.trim())?.[1];
+  return major === void 0 ? null : Number(major);
+}
+async function promptYesNo(options, internal = {}) {
+  const text3 = {
+    title: options.title.replaceAll("\0", VISIBLE_NUL),
+    message: options.message.replaceAll("\0", VISIBLE_NUL)
+  };
+  const length = text3.title.length + text3.message.length;
+  if (length > DIALOG_TEXT_LIMIT) {
+    return {
+      response: "no-channel",
+      channel: "none",
+      error: `the dialog text is ${length} characters long; the limit is ${DIALOG_TEXT_LIMIT}`,
+      input_fault: true
+    };
+  }
+  const platform = internal.platform ?? process.platform;
+  const executor = internal.executor ?? defaultExecutor;
+  switch (platform) {
+    case "win32":
+      return runWindowsDialog(text3, executor);
+    case "darwin":
+      return runMacDialog(text3, executor);
+    case "linux":
+      return runLinuxDialog(text3, executor);
+    default:
+      return {
+        response: "no-channel",
+        channel: "none",
+        error: `unsupported platform: ${platform}`
+      };
+  }
+}
+function defaultExecutor(cmd, args2, env) {
+  try {
+    const stdout = execFileSync(cmd, args2, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 1024 * 1024,
+      ...env !== void 0 && { env: { ...process.env, ...env } }
+    });
+    return { exitCode: 0, stdout, stderr: "" };
+  } catch (err2) {
+    return normalizeExecError(err2);
+  }
+}
+function normalizeExecError(err2) {
+  if (err2 && typeof err2 === "object") {
+    const e = err2;
+    const result = {
+      exitCode: typeof e.status === "number" ? e.status : -1,
+      stdout: bufferOrStringToString2(e.stdout),
+      stderr: bufferOrStringToString2(e.stderr)
+    };
+    const message = e.message ?? (e.code ? `exec failed: ${e.code}` : void 0);
+    if (message) result.error = message;
+    if (typeof e.code === "string") result.code = e.code;
+    return result;
+  }
+  return { exitCode: -1, stdout: "", stderr: "", error: String(err2) };
+}
+function bufferOrStringToString2(value) {
+  if (value === void 0 || value === null) return "";
+  if (typeof value === "string") return value;
+  return value.toString("utf8");
+}
+function dialogEnvironment(options) {
+  return {
+    [DIALOG_MESSAGE_VARIABLE]: options.message,
+    [DIALOG_TITLE_VARIABLE]: options.title
+  };
+}
+function windowsPowerShellPath(env = process.env) {
+  const systemRoot = env.SystemRoot;
+  const root = systemRoot !== void 0 && win32.isAbsolute(systemRoot) ? systemRoot : "C:\\Windows";
+  return win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+function programMissing(exec) {
+  return exec.code === "ENOENT";
+}
+function failed(channel, error2) {
+  return { response: "failed", channel, error: error2 };
+}
+function runWindowsDialog(options, executor) {
+  const exec = executor(
+    windowsPowerShellPath(),
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_SCRIPT],
+    dialogEnvironment(options)
+  );
+  if (programMissing(exec)) {
+    return { response: "no-channel", channel: "none", error: exec.error ?? "powershell not found" };
+  }
+  if (exec.error !== void 0 || exec.exitCode !== 0) {
+    return failed("windows", exec.error ?? `powershell exit ${exec.exitCode}`);
+  }
+  const stdout = exec.stdout.trim();
+  if (stdout === WINDOWS_NO_DESKTOP) {
+    return { response: "no-channel", channel: "none", error: "this Windows session has no desktop to show a dialog on" };
+  }
+  if (stdout === "Yes") return { response: "yes", channel: "windows" };
+  if (stdout === "No") return { response: "no", channel: "windows" };
+  return failed("windows", `unexpected powershell output: ${stdout}`);
+}
+function runMacDialog(options, executor) {
+  const exec = executor(
+    MAC_OSASCRIPT,
+    ["-l", "JavaScript", ...MAC_SCRIPT_LINES.flatMap((line2) => ["-e", line2])],
+    dialogEnvironment(options)
+  );
+  if (programMissing(exec)) {
+    return { response: "no-channel", channel: "none", error: exec.error ?? "osascript not found" };
+  }
+  if (exec.exitCode !== 0) {
+    if (exec.exitCode > 0 && exec.stderr.includes("(-128)")) return { response: "no", channel: "macos" };
+    return failed("macos", `osascript exit ${exec.exitCode}: ${exec.stderr.trim()}`);
+  }
+  const stdout = exec.stdout.trim();
+  if (stdout === "Yes") return { response: "yes", channel: "macos" };
+  if (stdout === "No") return { response: "no", channel: "macos" };
+  return failed("macos", `unexpected osascript output: ${stdout}`);
+}
+function runLinuxDialog(options, executor) {
+  const exec = executor(
+    LINUX_ZENITY,
+    ["--question", `--title=${options.title}`, `--text=${options.message}`, "--no-wrap", "--no-markup"],
+    {
+      ...LINUX_ZENITY_GTK_ENV,
+      ...zenityMajorVersion(executor) === 3 && LINUX_ZENITY_GTK3_THEME,
+      ...LINUX_ZENITY_EXIT_CODES
+    }
+  );
+  if (programMissing(exec)) {
+    return { response: "no-channel", channel: "none", error: exec.error ?? "zenity not found" };
+  }
+  if (exec.exitCode === 0) return { response: "yes", channel: "linux-zenity" };
+  if (exec.exitCode === 1 && !/open display/i.test(exec.stderr)) return { response: "no", channel: "linux-zenity" };
+  return failed("linux-zenity", `zenity exit ${exec.exitCode}: ${exec.stderr.trim()}`);
+}
+var DIALOG_TEXT_LIMIT, DIALOG_MESSAGE_VARIABLE, DIALOG_TITLE_VARIABLE, MAC_OSASCRIPT, LINUX_ZENITY, VISIBLE_NUL, WINDOWS_NO_DESKTOP, WINDOWS_SCRIPT_PREFIX, WINDOWS_SCRIPT, LINUX_ZENITY_EXIT_CODES, LINUX_ZENITY_GTK_ENV, LINUX_ZENITY_GTK3_THEME, MAC_SCRIPT_LINES;
+var init_os_dialog = __esm({
+  "src/lib/os-dialog.ts"() {
+    init_esm_shims();
+    DIALOG_TEXT_LIMIT = 32e3;
+    DIALOG_MESSAGE_VARIABLE = "RSCT_DIALOG_MESSAGE";
+    DIALOG_TITLE_VARIABLE = "RSCT_DIALOG_TITLE";
+    MAC_OSASCRIPT = "/usr/bin/osascript";
+    LINUX_ZENITY = "/usr/bin/zenity";
+    VISIBLE_NUL = "\u2400";
+    WINDOWS_NO_DESKTOP = "NoDesktop";
+    WINDOWS_SCRIPT_PREFIX = `$PSModuleAutoLoadingPreference = 'None'; if (-not [Environment]::UserInteractive) { [Console]::Out.Write('${WINDOWS_NO_DESKTOP}'); exit 0 }; `;
+    WINDOWS_SCRIPT = WINDOWS_SCRIPT_PREFIX + `[void][Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $r = [System.Windows.Forms.MessageBox]::Show($env:${DIALOG_MESSAGE_VARIABLE}, $env:${DIALOG_TITLE_VARIABLE}, 'YesNo', 'Question'); [Console]::Out.Write([string]$r)`;
+    LINUX_ZENITY_EXIT_CODES = {
+      ZENITY_OK: "0",
+      ZENITY_CANCEL: "1",
+      ZENITY_ESC: "1",
+      ZENITY_ERROR: "255",
+      ZENITY_TIMEOUT: "5"
+    };
+    LINUX_ZENITY_GTK_ENV = {
+      XDG_CONFIG_HOME: "/dev/null/rsct",
+      XDG_CONFIG_DIRS: "/etc/xdg",
+      GTK_MODULES: "",
+      GTK3_MODULES: "",
+      GTK_THEME: ""
+    };
+    LINUX_ZENITY_GTK3_THEME = { GTK_THEME: "Adwaita" };
+    MAC_SCRIPT_LINES = [
+      "ObjC.import('Foundation')",
+      "const env = $.NSProcessInfo.processInfo.environment",
+      `const message = ObjC.unwrap(env.objectForKey('${DIALOG_MESSAGE_VARIABLE}'))`,
+      `const title = ObjC.unwrap(env.objectForKey('${DIALOG_TITLE_VARIABLE}'))`,
+      "const app = Application.currentApplication()",
+      "app.includeStandardAdditions = true",
+      "app.displayDialog(message, { withTitle: title, buttons: ['No', 'Yes'], defaultButton: 'Yes' }).buttonReturned"
+    ];
+  }
+});
+
+// src/lib/auditor-approval.ts
+function keyLine(key) {
+  const print = keyFingerprint(key);
+  return print === null ? "none" : `saved (fingerprint ${print.slice(0, 12)})`;
+}
+var init_auditor_approval = __esm({
+  "src/lib/auditor-approval.ts"() {
+    init_esm_shims();
+    init_auditor_store();
+    init_os_dialog();
+  }
+});
+
+// src/lib/auditor-provider.ts
+function lowered(value) {
+  return typeof value === "string" ? value.toLowerCase() : value;
+}
+function parseVerdict(text3) {
+  let raw;
+  try {
+    raw = JSON.parse(text3);
+  } catch {
+    return { ok: false, error: "the answer is not one JSON object" };
+  }
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    const r = raw;
+    raw = {
+      ...r,
+      role: lowered(r.role),
+      decision: lowered(r.decision),
+      findings: Array.isArray(r.findings) ? r.findings.map((f) => f !== null && typeof f === "object" && !Array.isArray(f) ? { ...f, severity: lowered(f.severity) } : f) : r.findings
+    };
+  }
+  const parsed = VerdictSchema.safeParse(raw);
+  if (parsed.success) return { ok: true, verdict: parsed.data };
+  const issues = parsed.error.issues.slice(0, 5).map((i2) => `${i2.path.join(".") || "(root)"}: ${i2.message}`);
+  return { ok: false, error: issues.join("; ").slice(0, 600) };
+}
+function errorCodeOf(json, key) {
+  const err2 = json?.error;
+  if (err2 === null || typeof err2 !== "object") return null;
+  const e = err2;
+  for (const candidate of [e.code, e.type]) {
+    if (typeof candidate === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(candidate) && (key === null || !candidate.includes(key))) return candidate;
+  }
+  return null;
+}
+function statusFailure(status) {
+  if (status === 401 || status === 403) return "key";
+  if (status === 404) return "not_found";
+  if (status === 400 || status === 413 || status === 422) return "invalid";
+  if (status === 429) return "rate";
+  if (status >= 500) return "unavailable";
+  return "bad_response";
+}
+function schemaInstruction() {
+  return `Answer with one JSON object, and nothing else, that matches this JSON Schema:
+${JSON.stringify(VERDICT_JSON_SCHEMA)}`;
+}
+function responseFormat(mode) {
+  if (mode === "json_object") return { type: "json_object" };
+  return { type: "json_schema", json_schema: { name: "rsct_verdict", ...mode === "json_schema_strict" ? { strict: true } : {}, schema: VERDICT_JSON_SCHEMA } };
+}
+function openAiCompatibleBody(config2, req) {
+  const system = config2.output === "json_object" ? `${req.system}
+
+${schemaInstruction()}` : req.system;
+  return JSON.stringify({
+    model: config2.model,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: req.user }
+    ],
+    ...config2.temperature !== null ? { temperature: config2.temperature } : {},
+    response_format: responseFormat(config2.output)
+  });
+}
+function anthropicBody(config2, req) {
+  return JSON.stringify({
+    model: config2.model,
+    max_tokens: ANTHROPIC_MAX_TOKENS,
+    system: req.system,
+    messages: [{ role: "user", content: req.user }],
+    output_config: { format: { type: "json_schema", schema: VERDICT_JSON_SCHEMA } }
+  });
+}
+function openAiText(json) {
+  const choices = json.choices;
+  if (!Array.isArray(choices) || choices.length === 0) return { ok: false, failure: "bad_response" };
+  const choice = choices[0];
+  const message = choice?.message;
+  if (message === null || message === void 0 || typeof message !== "object") return { ok: false, failure: "bad_response" };
+  if (typeof message.refusal === "string" && message.refusal !== "") return { ok: false, failure: "refused" };
+  if (choice?.finish_reason === "content_filter") return { ok: false, failure: "refused" };
+  if (choice?.finish_reason === "length") return { ok: false, failure: "incomplete" };
+  return typeof message.content === "string" ? { ok: true, text: message.content } : { ok: false, failure: "bad_response" };
+}
+function anthropicText(json) {
+  const stop2 = json.stop_reason;
+  if (stop2 === "refusal") return { ok: false, failure: "refused" };
+  if (stop2 === "max_tokens" || stop2 === "model_context_window_exceeded") return { ok: false, failure: "incomplete" };
+  if (stop2 === "schema_enforcement_failed") return { ok: false, failure: "invalid_answer" };
+  if (stop2 !== "end_turn") return { ok: false, failure: "bad_response" };
+  const content = json.content;
+  if (!Array.isArray(content)) return { ok: false, failure: "bad_response" };
+  const texts = content.filter((b) => b !== null && typeof b === "object" && b.type === "text" && typeof b.text === "string");
+  const last = texts.at(-1);
+  return last === void 0 ? { ok: false, failure: "bad_response" } : { ok: true, text: last.text };
+}
+function createAuditorProvider(config2, target, key, opts = {}) {
+  const http2 = new AuditorHttp(target, config2.timeout_s * 1e3, key, opts);
+  if (config2.provider === "anthropic") {
+    return {
+      provider: "anthropic",
+      model: config2.model,
+      async complete(req) {
+        const r = await http2.post("/v1/messages", { ...key !== null ? { "x-api-key": key } : {}, "anthropic-version": ANTHROPIC_VERSION }, anthropicBody(config2, req));
+        if (!r.ok) return r;
+        const text3 = anthropicText(r.json);
+        return text3.ok ? { ok: true, text: text3.text, sampling: { temperature: null } } : { ok: false, failure: text3.failure, status: null, code: null };
+      }
+    };
+  }
+  return {
+    provider: "openai-compatible",
+    model: config2.model,
+    async complete(req) {
+      const r = await http2.post("/chat/completions", key !== null ? { Authorization: `Bearer ${key}` } : {}, openAiCompatibleBody(config2, req));
+      if (!r.ok) return r;
+      const text3 = openAiText(r.json);
+      return text3.ok ? { ok: true, text: text3.text, sampling: { temperature: config2.temperature } } : { ok: false, failure: text3.failure, status: null, code: null };
+    }
+  };
+}
+function correctionNote(error2) {
+  return `Your previous answer was not valid (${error2}). Answer again with only the JSON object the schema describes.`;
+}
+async function requestVerdict(provider, req, takeCall) {
+  let current = req;
+  let calls = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const quota = takeCall();
+    if (!quota.ok) return { ok: false, failure: quota.failure, status: null, code: null, calls };
+    calls++;
+    const r = await provider.complete(current);
+    if (!r.ok) {
+      if (r.failure === "invalid_answer" && attempt === 0) {
+        current = { system: req.system, user: `${req.user}
+
+${correctionNote("the output did not match the schema")}` };
+        continue;
+      }
+      return { ...r, calls };
+    }
+    const parsed = parseVerdict(r.text);
+    if (parsed.ok) return { ok: true, verdict: parsed.verdict, sampling: r.sampling, calls };
+    current = { system: req.system, user: `${req.user}
+
+${correctionNote(parsed.error)}` };
+  }
+  return { ok: false, failure: "invalid_answer", status: null, code: null, calls };
+}
+function auditorFailureMessage(failure2) {
+  switch (failure2) {
+    case "proxy":
+      return "the proxy in HTTPS_PROXY refused or dropped the connection, or is not an http:// or https:// address";
+    case "proxy_unsupported":
+      return "this Node version cannot send the call through a proxy; Node 22.21 or later on 22, or 24.5 or later, can";
+    case "certificate":
+      return "the TLS certificate of the server, or of a proxy in front of it, was not trusted; if a company proxy inspects TLS, point NODE_EXTRA_CA_CERTS at its certificate";
+    case "network":
+      return "the server could not be reached from this machine";
+    case "timeout":
+    case "deadline":
+      return "the server took longer than the time limit in the configuration";
+    case "too_large":
+      return "the answer was larger than 8 MB and was not read";
+    case "key":
+      return "the server refused the key (401 or 403): it is wrong, expired, revoked, or lacks access to this model";
+    case "not_found":
+      return "the server answered 404: check the address (an OpenAI-compatible address usually ends in /v1) and the model name";
+    case "invalid":
+      return "the server rejected the request as invalid (400, 413 or 422): the model may not support this output mode or temperature, or the request is too large";
+    case "rate":
+      return "the server slowed this key down (429); try again later";
+    case "unavailable":
+      return "the server did not answer normally (5xx or overloaded); try again later";
+    case "bad_response":
+      return "the server sent an answer RSCT could not read";
+    case "incomplete":
+      return "the model stopped before finishing its answer (token limit or context window)";
+    case "refused":
+      return "the model refused to answer";
+    case "invalid_answer":
+      return "the model answered twice with JSON that does not match the verdict schema";
+    case "quota":
+      return "the daily call limit in the configuration is used up";
+    case "quota_store":
+      return "the daily call count could not be read or updated";
+  }
+}
+var AUDITOR_ROLES, ANTHROPIC_VERSION, ANTHROPIC_MAX_TOKENS, MAX_RETRIES2, MAX_FINDINGS, AUDITOR_FAILURES, CITATION_JSON, VERDICT_JSON_SCHEMA, VerdictSchema, AuditorHttp, TEST_REQUEST;
+var init_auditor_provider = __esm({
+  "src/lib/auditor-provider.ts"() {
+    init_esm_shims();
+    init_v3();
+    init_notion_api();
+    AUDITOR_ROLES = ["pm", "qa", "reviewer", "acceptance"];
+    ANTHROPIC_VERSION = "2026-10-21";
+    ANTHROPIC_MAX_TOKENS = 16e3;
+    MAX_RETRIES2 = 2;
+    MAX_FINDINGS = 20;
+    AUDITOR_FAILURES = [
+      "proxy",
+      "proxy_unsupported",
+      "certificate",
+      "network",
+      "timeout",
+      "deadline",
+      "too_large",
+      "key",
+      "not_found",
+      "invalid",
+      "rate",
+      "unavailable",
+      "bad_response",
+      "incomplete",
+      "refused",
+      "invalid_answer",
+      "quota",
+      "quota_store"
+    ];
+    CITATION_JSON = {
+      type: "object",
+      properties: {
+        source: { type: "string" },
+        excerpt: { type: "string" },
+        ref: { type: "string" }
+      },
+      required: ["source", "excerpt", "ref"],
+      additionalProperties: false
+    };
+    VERDICT_JSON_SCHEMA = {
+      type: "object",
+      properties: {
+        role: { type: "string", enum: [...AUDITOR_ROLES] },
+        roadmap_item: { type: "string" },
+        findings: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              detail: { type: "string" },
+              citation: { anyOf: [CITATION_JSON, { type: "null" }] },
+              severity: { type: "string", enum: ["block", "note"] }
+            },
+            required: ["title", "detail", "citation", "severity"],
+            additionalProperties: false
+          }
+        },
+        decision: { type: "string", enum: ["approve", "reject"] }
+      },
+      required: ["role", "roadmap_item", "findings", "decision"],
+      additionalProperties: false
+    };
+    VerdictSchema = external_exports.strictObject({
+      role: external_exports.enum(AUDITOR_ROLES),
+      roadmap_item: external_exports.string().min(1).max(64),
+      findings: external_exports.array(
+        external_exports.strictObject({
+          title: external_exports.string().min(1).max(300),
+          detail: external_exports.string().max(4e3),
+          citation: external_exports.strictObject({
+            source: external_exports.string().min(1).max(500),
+            excerpt: external_exports.string().min(1).max(2e3),
+            ref: external_exports.string().max(200)
+          }).nullable(),
+          severity: external_exports.enum(["block", "note"])
+        })
+      ).max(MAX_FINDINGS),
+      decision: external_exports.enum(["approve", "reject"])
+    });
+    AuditorHttp = class {
+      constructor(target, timeoutMs, key, opts = {}) {
+        this.target = target;
+        this.timeoutMs = timeoutMs;
+        this.key = key;
+        this.now = opts.now ?? Date.now;
+        this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+        this.plan = target.local ? { kind: "direct" } : proxyPlan(opts.env ?? process.env, opts.nodeVersion ?? process.version, target.host, target.port);
+        this.transport = opts.transport ?? nodeTransport(target, this.plan);
+      }
+      target;
+      timeoutMs;
+      key;
+      plan;
+      transport;
+      now;
+      sleep;
+      async post(path2, headers, body2) {
+        if (this.plan.kind === "refused") return { ok: false, failure: this.plan.failure, status: null, code: null };
+        const deadline = this.now() + this.timeoutMs;
+        for (let attempt = 0; ; attempt++) {
+          const left = deadline - this.now();
+          if (left <= 0) return { ok: false, failure: "deadline", status: null, code: null };
+          let res;
+          try {
+            res = await this.transport({
+              method: "POST",
+              path: `${this.target.path}${path2}`,
+              headers: { ...headers, "Content-Type": "application/json", Accept: "application/json", "User-Agent": "rsct-mcp", "Content-Length": String(Buffer.byteLength(body2)) },
+              body: body2,
+              timeoutMs: Math.max(1, left),
+              maxBytes: MAX_RESPONSE_BYTES,
+              signal: new AbortController().signal
+            });
+          } catch (err2) {
+            const failure2 = transportFailure(err2, this.plan, this.now() >= deadline);
+            return { ok: false, failure: AUDITOR_FAILURES.includes(failure2) ? failure2 : "network", status: null, code: null };
+          }
+          const json = parseObject(res.body);
+          if (res.status >= 200 && res.status < 300) {
+            return json === null ? { ok: false, failure: "bad_response", status: res.status, code: null } : { ok: true, json };
+          }
+          const code = errorCodeOf(json, this.key);
+          if (res.status === 429 || res.status === 503 || res.status === 529) {
+            const after = retryAfterSeconds(header(res.headers, "retry-after"));
+            const wait = (after ?? 2 ** attempt) * 1e3;
+            if (attempt < MAX_RETRIES2 && this.now() + wait < deadline) {
+              await this.sleep(wait);
+              continue;
+            }
+          }
+          return { ok: false, failure: statusFailure(res.status), status: res.status, code };
+        }
+      }
+    };
+    TEST_REQUEST = {
+      system: 'You review a code change against the project rules you are given. Reply only with the JSON object the schema describes. Set role to "reviewer" and roadmap_item to "outside". A finding with severity "block" quotes, in citation.excerpt, the exact words of the rule it breaks, and names the rule file in citation.source.',
+      user: "Project rule (file CONVENTIONS.md, section Time): Store every timestamp in UTC.\n\nChange (file src/clock.ts):\n+ export const stamp = (): string => new Date().toLocaleString()\n"
+    };
+  }
+});
+
+// src/cli/auditor.ts
+var auditor_exports = {};
+__export(auditor_exports, {
+  processAuditorIO: () => processAuditorIO,
+  runAuditor: () => runAuditor
+});
+async function ask(io, label, fallback) {
+  const answer2 = await askLine(io, `${label}${fallback !== "" ? ` [${fallback}]` : ""}: `);
+  if (answer2 === null) throw new Stop(130, "Cancelled. Nothing was saved.");
+  const value = answer2.trim();
+  return value === "" ? fallback : value;
+}
+async function askNumber(io, label, fallback, min, max) {
+  const text3 = await ask(io, label, fallback === null ? "" : String(fallback));
+  if (!/^\d+$/.test(text3) || Number(text3) < min || Number(text3) > max) throw new Stop(2, `${label}: give a whole number from ${min} to ${max}. Nothing was saved.`);
+  return Number(text3);
+}
+function parseHosts(text3) {
+  if (text3.toLowerCase() === "none") return [];
+  const hosts = [...new Set(text3.split(/[,\s]+/).map((h) => h.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1")).filter((h) => h !== ""))];
+  const bad = hosts.find((h) => !HOST_SHAPE.test(h));
+  if (bad !== void 0) throw new Stop(2, `${bad} is not a host name or address. Nothing was saved.`);
+  if (hosts.length > 16) throw new Stop(2, "Mark at most 16 hosts as local. Nothing was saved.");
+  return hosts;
+}
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+function needsTerminal(io, sub) {
+  if (io.stdin.isTTY === true && typeof io.stdin.setRawMode === "function") return false;
+  const gitBash = typeof io.env.MSYSTEM === "string" && io.env.MSYSTEM !== "";
+  io.stderr.write(
+    `rsct-mcp auditor ${sub} needs a terminal: run it yourself, in your own terminal, never through the agent.
+` + (gitBash ? `In Git Bash, run it from PowerShell or cmd as \`rsct-mcp.cmd auditor ${sub}\`, or here as \`winpty rsct-mcp.cmd auditor ${sub}\`.
+` : "")
+  );
+  return true;
+}
+function testCall(io, config2, target, key) {
+  const provider = createAuditorProvider(config2, target, key, {
+    env: io.env,
+    ...io.transport !== void 0 ? { transport: io.transport } : {},
+    ...io.nodeVersion !== void 0 ? { nodeVersion: io.nodeVersion } : {},
+    ...io.now !== void 0 ? { now: io.now } : {},
+    ...io.sleep !== void 0 ? { sleep: io.sleep } : {}
+  });
+  return requestVerdict(provider, TEST_REQUEST, () => takeDailyCall(config2.daily_limit, io.home, io.date?.() ?? /* @__PURE__ */ new Date()));
+}
+function failureLine(r) {
+  const http2 = r.status !== null ? ` (HTTP ${r.status}${r.code !== null ? `, ${r.code}` : ""})` : "";
+  return `${auditorFailureMessage(r.failure)}${http2}`;
+}
+async function set(io) {
+  const current = readAuditorConfig(io.home);
+  const prev = current.kind === "config" ? current.config : null;
+  if (current.kind === "invalid") io.stdout.write(`The saved configuration is invalid (${current.reason}); a new one replaces it.
+`);
+  io.stdout.write("Configure the model that audits the agent on this machine. Enter keeps the value in [brackets].\n");
+  const provider = await ask(io, `Provider, ${AUDITOR_PROVIDERS.join(" or ")}`, prev?.provider ?? "openai-compatible");
+  if (!AUDITOR_PROVIDERS.includes(provider)) throw new Stop(2, `The provider must be ${AUDITOR_PROVIDERS.join(" or ")}. Nothing was saved.`);
+  const name2 = provider;
+  const urlDefault = prev !== null && prev.provider === name2 ? prev.base_url : name2 === "anthropic" ? ANTHROPIC_DEFAULT_URL : "";
+  const urlText = await ask(io, "Address of the API, for example https://api.openai.com/v1 or http://localhost:11434/v1", urlDefault);
+  if (urlText === "") throw new Stop(2, "The address is required. Nothing was saved.");
+  const hosts = parseHosts(await ask(io, 'Hosts to treat as local besides localhost, comma-separated ("none" for none)', prev !== null && prev.local_hosts.length > 0 ? prev.local_hosts.join(",") : "none"));
+  const target = parseBaseUrl(urlText, hosts);
+  if (!target.ok) throw new Stop(2, `${urlText}: ${target.reason}. Nothing was saved.`);
+  const model = await ask(io, "Model name", prev?.model ?? "");
+  if (!MODEL_SHAPE.test(model)) throw new Stop(2, "The model name is required, without spaces. Nothing was saved.");
+  const context = await askNumber(io, "Context window of the model, in tokens", prev?.context_tokens ?? null, 1e3, 1e7);
+  const sameKind = current.kind === "config" && current.target.local === target.value.local;
+  const timeout = await askNumber(io, "Time limit per call, in seconds", prev !== null && sameKind ? prev.timeout_s : target.value.local ? DEFAULT_TIMEOUT_LOCAL_S : DEFAULT_TIMEOUT_REMOTE_S, 5, 3600);
+  const limit = await askNumber(io, "Calls allowed per day", prev?.daily_limit ?? DEFAULT_DAILY_LIMIT, 1, 1e4);
+  let output = null;
+  let temperature = null;
+  if (name2 === "openai-compatible") {
+    const mode = await ask(io, `Output mode, ${AUDITOR_OUTPUT_MODES.join(", ")} (DeepSeek needs json_object)`, prev?.output ?? "json_schema_strict");
+    if (!AUDITOR_OUTPUT_MODES.includes(mode)) throw new Stop(2, `The output mode must be ${AUDITOR_OUTPUT_MODES.join(", ")}. Nothing was saved.`);
+    output = mode;
+    const send = (await ask(io, "Send temperature 0 (steadier answers; some hosted models refuse it), yes or no", prev === null || prev.temperature === 0 ? "yes" : "no")).toLowerCase();
+    if (send !== "yes" && send !== "no") throw new Stop(2, "Answer yes or no for the temperature. Nothing was saved.");
+    temperature = send === "yes" ? 0 : null;
+  }
+  const saved = readAuditorKey(io.home);
+  const keepable = saved.kind === "key" && prev !== null && sameOrigin(prev.base_url, target.value.url);
+  const typed = await readHidden(
+    io.stdin,
+    io.stderr,
+    keepable ? "Paste the API key (it is not shown). Enter alone keeps the saved key; a single dot removes it: " : "Paste the API key (it is not shown), or press Enter for none (a server on this machine usually needs none): ",
+    AUDITOR_KEY_CHAR
+  );
+  if (typed === null) throw new Stop(130, "Cancelled. Nothing was saved.");
+  const key = typed === "" ? keepable && saved.kind === "key" ? saved.key : null : typed === "." ? null : typed;
+  if (key !== null && !AUDITOR_KEY_SHAPE.test(key)) throw new Stop(1, "That does not look like an API key (16 to 512 letters, digits, dots, dashes or underscores). Nothing was saved.");
+  const checked = checkAuditorConfig({ format: 1, provider: name2, base_url: target.value.url, model, context_tokens: context, timeout_s: timeout, daily_limit: limit, local_hosts: hosts, output, temperature });
+  if (!checked.ok) throw new Stop(2, `The configuration is invalid (${checked.reason}). Nothing was saved.`);
+  io.stdout.write(`Testing ${model} at ${target.value.url} with a fixed request that carries no project data...
+`);
+  const result = await testCall(io, checked.config, checked.target, key);
+  if (!result.ok) throw new Stop(1, `The configuration was not saved: ${failureLine(result)}.`);
+  let path2;
+  try {
+    path2 = writeAuditorConfig(checked.config, key, io.home);
+  } catch (err2) {
+    throw new Stop(1, `Saving failed: ${err2 instanceof Error ? err2.message : String(err2)}.`);
+  }
+  io.stdout.write(`The model answered with a valid verdict. Saved the configuration to ${path2}${key !== null ? ", with the key next to it" : ""}.
+`);
+  io.stdout.write("The first time RSCT uses this configuration, a window asks you to approve it.\n");
+  return 0;
+}
+function noAuditor(io) {
+  const removal = readAuditorRemoval(io.home);
+  const when = removal === null ? "" : `: its configuration was removed (at ${removal.at})`;
+  return `No auditor is configured on this machine${when}. \`rsct-mcp auditor set\` configures one.`;
+}
+function show(io) {
+  const read2 = readAuditorConfig(io.home);
+  if (read2.kind === "absent") {
+    io.stdout.write(`${noAuditor(io)}
+`);
+    return 0;
+  }
+  if (read2.kind === "invalid") {
+    io.stderr.write(`The auditor configuration at ${read2.path} is invalid (${read2.reason}). \`rsct-mcp auditor set\` replaces it.
+`);
+    return 1;
+  }
+  const c = read2.config;
+  const key = readAuditorKey(io.home);
+  const used = readDailyUsage(io.home, io.date?.() ?? /* @__PURE__ */ new Date());
+  const lines3 = [
+    `Configuration: ${read2.path}`,
+    `Provider: ${c.provider}`,
+    `Address: ${c.base_url} (${read2.target.local ? "local" : "remote"})`,
+    `Model: ${c.model}`,
+    `Key: ${key.kind === "key" ? keyLine(key.key) : key.kind === "absent" ? "none" : "saved but unreadable"}`,
+    `Output mode: ${c.output ?? "json_schema (native)"}`,
+    `Temperature: ${c.temperature === null ? "not sent" : String(c.temperature)}`,
+    `Context window: ${c.context_tokens} tokens`,
+    `Time limit: ${c.timeout_s} s per call`,
+    `Calls today: ${used === null ? "unreadable" : used} of ${c.daily_limit}`,
+    `Hosts marked as local: ${c.local_hosts.length === 0 ? "none" : c.local_hosts.join(", ")}`,
+    `Approved on this machine: ${(key.kind === "key" || key.kind === "absent") && isAuditorConfigApproved(auditorApprovalHash(c, key.kind === "key" ? key.key : null), io.home) ? "yes" : "not yet (a window asks the first time RSCT uses it)"}`
+  ];
+  io.stdout.write(`${lines3.join("\n")}
+`);
+  return 0;
+}
+async function test(io) {
+  const read2 = readAuditorConfig(io.home);
+  if (read2.kind === "absent") throw new Stop(1, noAuditor(io));
+  if (read2.kind === "invalid") throw new Stop(1, `The auditor configuration at ${read2.path} is invalid (${read2.reason}).`);
+  const key = readAuditorKey(io.home);
+  if (key.kind === "invalid" || key.kind === "unreadable") throw new Stop(1, "The saved auditor key could not be read. `rsct-mcp auditor set` saves it again.");
+  io.stdout.write(`Testing ${read2.config.model} at ${read2.config.base_url} with a fixed request that carries no project data...
+`);
+  const result = await testCall(io, read2.config, read2.target, key.kind === "key" ? key.key : null);
+  if (!result.ok) throw new Stop(1, `The test failed: ${failureLine(result)}.`);
+  const findings = result.verdict.findings.length;
+  io.stdout.write(`The model answered with a valid verdict: ${result.verdict.decision}, ${findings} ${findings === 1 ? "finding" : "findings"}, in ${result.calls} ${result.calls === 1 ? "call" : "calls"}.
+`);
+  return 0;
+}
+function off(io) {
+  const { removed, kept, mark } = removeAuditorConfig(io.home);
+  for (const k of kept) io.stderr.write(`Not removed: ${k.path} (${k.reason}).
+`);
+  if (removed.length === 0 && kept.length === 0) {
+    io.stdout.write("No auditor configuration to remove.\n");
+    return 0;
+  }
+  for (const path2 of removed) io.stdout.write(`Removed ${path2}.
+`);
+  io.stdout.write("The machine secret and the call counts stay: they hold no key.\n");
+  if (mark === "written") io.stdout.write("RSCT keeps a mark that the configuration was removed, and says so where it would have used the auditor.\n");
+  if (typeof mark === "object") io.stderr.write(`The mark that the configuration was removed could not be written (${mark.failed}).
+`);
+  return kept.length > 0 || typeof mark === "object" ? 1 : 0;
+}
+async function runAuditor(args2, io) {
+  const [sub, ...rest] = args2;
+  if (sub === "--help" || sub === "-h" || sub === "help") {
+    io.stdout.write(USAGE2);
+    return 0;
+  }
+  if (sub === void 0 || !["set", "show", "test", "off"].includes(sub) || rest.length > 0) {
+    io.stderr.write(`${sub === void 0 ? "Missing subcommand." : rest.length > 0 ? "Too many arguments." : `Unknown subcommand ${sub}.`}
+${USAGE2}`);
+    return 2;
+  }
+  if (sub === "show") return show(io);
+  if (needsTerminal(io, sub)) return 1;
+  try {
+    if (sub === "set") return await set(io);
+    if (sub === "test") return await test(io);
+    return off(io);
+  } catch (err2) {
+    if (!(err2 instanceof Stop)) throw err2;
+    io.stderr.write(`${err2.message}
+`);
+    return err2.code;
+  }
+}
+function processAuditorIO() {
+  return {
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    env: process.env,
+    home: auditorHome()
+  };
+}
+var USAGE2, Stop;
+var init_auditor = __esm({
+  "src/cli/auditor.ts"() {
+    init_esm_shims();
+    init_auditor_store();
+    init_auditor_approval();
+    init_auditor_provider();
+    init_notion_key();
+    USAGE2 = [
+      "Usage: rsct-mcp auditor set    configure the model that audits the agent on this machine (the key is typed hidden)",
+      "       rsct-mcp auditor show   show the configuration, never the key",
+      "       rsct-mcp auditor test   send a fixed test request, with no project data, to the configured model",
+      "       rsct-mcp auditor off    remove the configuration and the key from this machine",
+      "",
+      "The configuration lives in ~/.rsct/keys/auditor/. The first time RSCT uses a new configuration, a window asks you to approve it.",
+      ""
+    ].join("\n");
+    Stop = class extends Error {
+      constructor(code, message) {
+        super(message);
+        this.code = code;
+      }
+      code;
+    };
+  }
+});
 
 // src/lib/json-splice.ts
 function skipSpace(text3, at) {
@@ -8771,7 +9823,7 @@ function read(io, dir) {
     ...notes.map((n) => `GOVERNANCE_NOTE=${n.replace(/\s+/g, " ")}`)
   ];
 }
-function set(dir, choice, link) {
+function set2(dir, choice, link) {
   const page = choice === "notion" ? notionPage(link) : null;
   if (choice === "notion" && page === null) throw new Refusal(`that is not ${LINK_FORMS}`);
   const file = openJson(dir, ".universe.json");
@@ -8809,19 +9861,19 @@ function answer(io, args2) {
   const [command, dir, third, fourth] = args2;
   if (dir === void 0 || dir === "") return null;
   if (command === "read" && args2.length === 2) return read(io, folder(io, dir));
-  if (command === "set" && (third === "universe" && args2.length === 3 || third === "notion" && args2.length === 4)) return set(folder(io, dir), third, fourth);
+  if (command === "set" && (third === "universe" && args2.length === 3 || third === "notion" && args2.length === 4)) return set2(folder(io, dir), third, fourth);
   if (command === "anchor" && third !== void 0 && args2.length === 3) return anchor(folder(io, dir), third);
   return null;
 }
 function runGovernance(args2, io) {
   if (args2.length === 1 && (args2[0] === "--help" || args2[0] === "-h")) {
-    io.stdout.write(USAGE2);
+    io.stdout.write(USAGE3);
     return 0;
   }
   try {
     const lines3 = answer(io, args2);
     if (lines3 === null) {
-      io.stderr.write(USAGE2);
+      io.stderr.write(USAGE3);
       return 2;
     }
     io.stdout.write(`${[...lines3, OK2].join("\n")}
@@ -8833,7 +9885,7 @@ function runGovernance(args2, io) {
     return 1;
   }
 }
-var OK2, LINK_FORMS, USAGE2, Refusal;
+var OK2, LINK_FORMS, USAGE3, Refusal;
 var init_governance = __esm({
   "src/cli/governance.ts"() {
     init_esm_shims();
@@ -8843,7 +9895,7 @@ var init_governance = __esm({
     init_universe();
     OK2 = "GOVERNANCE_OK=yes";
     LINK_FORMS = "the link of a Notion page (https://app.notion.com/p/\u2026 or https://www.notion.so/\u2026, the page's own link, not one opened in a side peek)";
-    USAGE2 = [
+    USAGE3 = [
       "Usage: rsct-mcp governance read <universe folder>",
       "       rsct-mcp governance set <universe folder> universe",
       "       rsct-mcp governance set <universe folder> notion <link of the governance root page>",
@@ -22295,7 +23347,7 @@ var require_schemes = __commonJS({
       urnComponent.nss = (uuidComponent.uuid || "").toLowerCase();
       return urnComponent;
     }
-    var http = (
+    var http2 = (
       /** @type {SchemeHandler} */
       {
         scheme: "http",
@@ -22308,7 +23360,7 @@ var require_schemes = __commonJS({
       /** @type {SchemeHandler} */
       {
         scheme: "https",
-        domainHost: http.domainHost,
+        domainHost: http2.domainHost,
         parse: httpParse,
         serialize: httpSerialize
       }
@@ -22352,7 +23404,7 @@ var require_schemes = __commonJS({
     var SCHEMES = (
       /** @type {Record<SchemeName, SchemeHandler>} */
       {
-        http,
+        http: http2,
         https: https2,
         ws,
         wss,
@@ -28598,7 +29650,7 @@ var require_thread_stream = __commonJS({
     var { version: version3 } = require_package();
     var { EventEmitter } = __require("events");
     var { Worker } = __require("worker_threads");
-    var { join: join51 } = __require("path");
+    var { join: join52 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait();
     var {
@@ -28641,7 +29693,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join51(__dirname$1, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join52(__dirname$1, "lib", "worker.js");
       const worker = new Worker(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -29044,7 +30096,7 @@ var require_transport = __commonJS({
     init_esm_shims();
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join51, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
+    var { join: join52, isAbsolute: isAbsolute12, sep: sep5 } = __require("path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -29107,7 +30159,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join51(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join52(__dirname$1, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -29125,7 +30177,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline) {
-        target = bundlerOverrides["pino-worker"] || join51(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join52(__dirname$1, "worker.js");
         options.pipelines = [pipeline.map((dest) => {
           return {
             ...dest,
@@ -29147,7 +30199,7 @@ var require_transport = __commonJS({
           return origin;
         }
         if (origin === "pino/file") {
-          return join51(__dirname$1, "..", "file.js");
+          return join52(__dirname$1, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -30137,7 +31189,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join51 = ",";
+            let join52 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -30151,7 +31203,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join51 = `,
+                join52 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -30159,13 +31211,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join51;
+                res += join52;
               }
               const tmp = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join51}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join52}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -30186,7 +31238,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join51 = `,
+              join52 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -30200,13 +31252,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join51;
+                separator = join52;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join51;
+              separator = join52;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -30247,7 +31299,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join51 = ",";
+            let join52 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -30260,7 +31312,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join51 = `,
+                join52 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -30268,13 +31320,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join51;
+                res += join52;
               }
               const tmp = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join51}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join52}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -30287,7 +31339,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join51 = `,
+              join52 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -30296,7 +31348,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join51;
+                separator = join52;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -30354,20 +31406,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join52 = `,
+              const join53 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i2 = 0;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join52;
+                res2 += join53;
               }
               const tmp = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join52}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join53}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -30383,16 +31435,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join51 = `,
+            const join52 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join51, maximumBreadth);
+              res += stringifyTypedArray(value, join52, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join51;
+              separator = join52;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -30403,13 +31455,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join51;
+                separator = join52;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join51;
+              separator = join52;
             }
             if (separator !== "") {
               res = `
@@ -31420,11 +32472,11 @@ function isDropped(data) {
   );
 }
 function readWithoutOnFailure(settings, script) {
-  const { canonical } = script;
-  if (!canonical) return [];
+  const { canonical: canonical2 } = script;
+  if (!canonical2) return [];
   return settings.filter(
     (file) => hookEntries(file.data, script.event).some(
-      (e) => e.command === canonical.command && e.onFailure !== canonical.onFailure
+      (e) => e.command === canonical2.command && e.onFailure !== canonical2.onFailure
     )
   ).map((file) => settingsLabel(basename(file.path)));
 }
@@ -32540,10 +33592,10 @@ async function statusHandler(rawInput, deps = {}) {
     hints.push(...projectDocHints(resolution.root));
   }
   const switches = readDatabaseSwitches(resolution.root);
-  const off = [!switches.database ? "database_guard" : null, !switches.test ? "database_test_guard" : null].filter((k) => k !== null);
-  if (off.length > 0) {
+  const off2 = [!switches.database ? "database_guard" : null, !switches.test ? "database_test_guard" : null].filter((k) => k !== null);
+  if (off2.length > 0) {
     hints.push(
-      `For the DEV: the database guard is switched off in .rsct.json (${off.map((k) => `${k}: false`).join(", ")}) \u2014 ` + (!switches.database ? "commands that change a database are NOT refused in this project." : "the Laravel test check is off; other database-changing commands are still refused.") + " Switching it back on is the developer's own edit of .rsct.json."
+      `For the DEV: the database guard is switched off in .rsct.json (${off2.map((k) => `${k}: false`).join(", ")}) \u2014 ` + (!switches.database ? "commands that change a database are NOT refused in this project." : "the Laravel test check is off; other database-changing commands are still refused.") + " Switching it back on is the developer's own edit of .rsct.json."
     );
   }
   return {
@@ -32568,7 +33620,7 @@ function applyUpdateMutations(input, opts, hints) {
   if (input.update_check === void 0 && input.decline_update === void 0) return;
   const killed = isUpdateCheckKilled(opts);
   const CANNOT_READ = "The update-check cache (~/.rsct/update-check.json) exists but cannot be read or parsed \u2014 nothing was changed. Delete that file to reset it; the framework will recreate it.";
-  const show = (v) => v.length > 40 ? `${v.slice(0, 40)}\u2026` : v;
+  const show2 = (v) => v.length > 40 ? `${v.slice(0, 40)}\u2026` : v;
   let turnedOff = false;
   if (input.update_check !== void 0) {
     const mode = input.update_check.trim().toLowerCase();
@@ -32589,7 +33641,7 @@ function applyUpdateMutations(input, opts, hints) {
         );
       }
     } else {
-      hints.push(`Ignored update_check:"${show(input.update_check)}" \u2014 expected "on" or "off".`);
+      hints.push(`Ignored update_check:"${show2(input.update_check)}" \u2014 expected "on" or "off".`);
     }
   }
   if (input.decline_update !== void 0) {
@@ -32600,7 +33652,7 @@ function applyUpdateMutations(input, opts, hints) {
       );
     } else if (r.reason === "mismatch") {
       hints.push(
-        `Decline ignored: "${show(input.decline_update)}" is not the release being offered (v${r.tag}). Only the release named in the update hint can be declined \u2014 nothing was recorded.`
+        `Decline ignored: "${show2(input.decline_update)}" is not the release being offered (v${r.tag}). Only the release named in the update hint can be declined \u2014 nothing was recorded.`
       );
     } else if (r.reason === "no_offer") {
       hints.push("Decline ignored: no newer release is currently being offered \u2014 nothing was recorded.");
@@ -34869,8 +35921,8 @@ function hookEntries2(hooksDir, scope, scopeKey) {
   return entries;
 }
 function scopeKeyOf(gitDir) {
-  const canonical = posix2(canonicalPath(gitDir)).replace(/\/+$/, "");
-  return CASE_BLIND3 ? canonical.toLowerCase() : canonical;
+  const canonical2 = posix2(canonicalPath(gitDir)).replace(/\/+$/, "");
+  return CASE_BLIND3 ? canonical2.toLowerCase() : canonical2;
 }
 function readRepository(cwd2, executor, scope, gitDir) {
   const where = specLabel(posix2(gitDir ?? cwd2));
@@ -36583,12 +37635,12 @@ function diskProbe(projectRoot, entries) {
   };
 }
 function memoProbe(probe) {
-  const remember = (ask) => {
+  const remember = (ask2) => {
     const answers = /* @__PURE__ */ new Map();
     return (abs) => {
       const known = answers.get(abs);
       if (known !== void 0) return known;
-      const answer2 = ask(abs);
+      const answer2 = ask2(abs);
       answers.set(abs, answer2);
       return answer2;
     };
@@ -36876,12 +37928,12 @@ function walkReverseDeps(input) {
       }
       const resolvedRel = relPosix(projectRoot, resolvedAbs);
       if (resolvedRel === candidateRel) continue;
-      let set2 = reverseDeps.get(resolvedRel);
-      if (!set2) {
-        set2 = /* @__PURE__ */ new Set();
-        reverseDeps.set(resolvedRel, set2);
+      let set3 = reverseDeps.get(resolvedRel);
+      if (!set3) {
+        set3 = /* @__PURE__ */ new Set();
+        reverseDeps.set(resolvedRel, set3);
       }
-      set2.add(candidateRel);
+      set3.add(candidateRel);
     }
   }
   const seen = new Set(declared);
@@ -37069,9 +38121,9 @@ function antiSide(entries) {
 function globsByKey(side) {
   const out2 = /* @__PURE__ */ new Map();
   for (const entry of side) {
-    const set2 = out2.get(entry.key) ?? /* @__PURE__ */ new Set();
-    for (const glob of entry.appliesTo?.globs ?? []) set2.add(glob);
-    out2.set(entry.key, set2);
+    const set3 = out2.get(entry.key) ?? /* @__PURE__ */ new Set();
+    for (const glob of entry.appliesTo?.globs ?? []) set3.add(glob);
+    out2.set(entry.key, set3);
   }
   return out2;
 }
@@ -37991,25 +39043,25 @@ async function getArchitectureHandler(rawInput) {
   }
   return result;
 }
-function applyNameFilter(set2, moduleName) {
-  if (!moduleName) return { ...set2, filtered_by_name: false };
-  const files = set2.files.filter((f) => f.name === moduleName);
-  return { ...set2, files, filtered_by_name: true };
+function applyNameFilter(set3, moduleName) {
+  if (!moduleName) return { ...set3, filtered_by_name: false };
+  const files = set3.files.filter((f) => f.name === moduleName);
+  return { ...set3, files, filtered_by_name: true };
 }
-function surfaceFilterHints(hints, label, set2, moduleName) {
+function surfaceFilterHints(hints, label, set3, moduleName) {
   const subdirLabel = label === "modules" ? "documentation/modules" : "documentation/impact";
-  if (!set2.directory_exists) {
+  if (!set3.directory_exists) {
     hints.push(
       `${subdirLabel}/ directory missing \u2014 bootstrap with /rsct-setup or capture inline.`
     );
     return;
   }
-  if (moduleName && set2.files.length === 0) {
+  if (moduleName && set3.files.length === 0) {
     hints.push(
       `No ${subdirLabel}/${moduleName}.md found. List of available ${label}: read with the same scope and no module_name to see all.`
     );
   }
-  if (!moduleName && set2.files.length === 0) {
+  if (!moduleName && set3.files.length === 0) {
     hints.push(
       `${subdirLabel}/ exists but contains zero .md files (besides README). Likely still on TODO scaffolding.`
     );
@@ -38269,187 +39321,6 @@ var init_gate_dialog = __esm({
       name: 'holds a character or a name RSCT does not accept for the audit log (a control character, or on Windows < > " | ? *, a reserved device name such as NUL, or a name ending in a dot or a space),',
       not_a_file: "names a folder, or a path through a file, where no log can be written,"
     };
-  }
-});
-function zenityMajorVersion(executor) {
-  const exec = executor(LINUX_ZENITY, ["--version"], { ...LINUX_ZENITY_GTK_ENV });
-  if (exec.exitCode !== 0) return null;
-  const major = /^(\d+)\./.exec(exec.stdout.trim())?.[1];
-  return major === void 0 ? null : Number(major);
-}
-async function promptYesNo(options, internal = {}) {
-  const text3 = {
-    title: options.title.replaceAll("\0", VISIBLE_NUL),
-    message: options.message.replaceAll("\0", VISIBLE_NUL)
-  };
-  const length = text3.title.length + text3.message.length;
-  if (length > DIALOG_TEXT_LIMIT) {
-    return {
-      response: "no-channel",
-      channel: "none",
-      error: `the dialog text is ${length} characters long; the limit is ${DIALOG_TEXT_LIMIT}`,
-      input_fault: true
-    };
-  }
-  const platform = internal.platform ?? process.platform;
-  const executor = internal.executor ?? defaultExecutor;
-  switch (platform) {
-    case "win32":
-      return runWindowsDialog(text3, executor);
-    case "darwin":
-      return runMacDialog(text3, executor);
-    case "linux":
-      return runLinuxDialog(text3, executor);
-    default:
-      return {
-        response: "no-channel",
-        channel: "none",
-        error: `unsupported platform: ${platform}`
-      };
-  }
-}
-function defaultExecutor(cmd, args2, env) {
-  try {
-    const stdout = execFileSync(cmd, args2, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 1024 * 1024,
-      ...env !== void 0 && { env: { ...process.env, ...env } }
-    });
-    return { exitCode: 0, stdout, stderr: "" };
-  } catch (err2) {
-    return normalizeExecError(err2);
-  }
-}
-function normalizeExecError(err2) {
-  if (err2 && typeof err2 === "object") {
-    const e = err2;
-    const result = {
-      exitCode: typeof e.status === "number" ? e.status : -1,
-      stdout: bufferOrStringToString2(e.stdout),
-      stderr: bufferOrStringToString2(e.stderr)
-    };
-    const message = e.message ?? (e.code ? `exec failed: ${e.code}` : void 0);
-    if (message) result.error = message;
-    if (typeof e.code === "string") result.code = e.code;
-    return result;
-  }
-  return { exitCode: -1, stdout: "", stderr: "", error: String(err2) };
-}
-function bufferOrStringToString2(value) {
-  if (value === void 0 || value === null) return "";
-  if (typeof value === "string") return value;
-  return value.toString("utf8");
-}
-function dialogEnvironment(options) {
-  return {
-    [DIALOG_MESSAGE_VARIABLE]: options.message,
-    [DIALOG_TITLE_VARIABLE]: options.title
-  };
-}
-function windowsPowerShellPath(env = process.env) {
-  const systemRoot = env.SystemRoot;
-  const root = systemRoot !== void 0 && win32.isAbsolute(systemRoot) ? systemRoot : "C:\\Windows";
-  return win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-}
-function programMissing(exec) {
-  return exec.code === "ENOENT";
-}
-function failed(channel, error2) {
-  return { response: "failed", channel, error: error2 };
-}
-function runWindowsDialog(options, executor) {
-  const exec = executor(
-    windowsPowerShellPath(),
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_SCRIPT],
-    dialogEnvironment(options)
-  );
-  if (programMissing(exec)) {
-    return { response: "no-channel", channel: "none", error: exec.error ?? "powershell not found" };
-  }
-  if (exec.error !== void 0 || exec.exitCode !== 0) {
-    return failed("windows", exec.error ?? `powershell exit ${exec.exitCode}`);
-  }
-  const stdout = exec.stdout.trim();
-  if (stdout === WINDOWS_NO_DESKTOP) {
-    return { response: "no-channel", channel: "none", error: "this Windows session has no desktop to show a dialog on" };
-  }
-  if (stdout === "Yes") return { response: "yes", channel: "windows" };
-  if (stdout === "No") return { response: "no", channel: "windows" };
-  return failed("windows", `unexpected powershell output: ${stdout}`);
-}
-function runMacDialog(options, executor) {
-  const exec = executor(
-    MAC_OSASCRIPT,
-    ["-l", "JavaScript", ...MAC_SCRIPT_LINES.flatMap((line2) => ["-e", line2])],
-    dialogEnvironment(options)
-  );
-  if (programMissing(exec)) {
-    return { response: "no-channel", channel: "none", error: exec.error ?? "osascript not found" };
-  }
-  if (exec.exitCode !== 0) {
-    if (exec.exitCode > 0 && exec.stderr.includes("(-128)")) return { response: "no", channel: "macos" };
-    return failed("macos", `osascript exit ${exec.exitCode}: ${exec.stderr.trim()}`);
-  }
-  const stdout = exec.stdout.trim();
-  if (stdout === "Yes") return { response: "yes", channel: "macos" };
-  if (stdout === "No") return { response: "no", channel: "macos" };
-  return failed("macos", `unexpected osascript output: ${stdout}`);
-}
-function runLinuxDialog(options, executor) {
-  const exec = executor(
-    LINUX_ZENITY,
-    ["--question", `--title=${options.title}`, `--text=${options.message}`, "--no-wrap", "--no-markup"],
-    {
-      ...LINUX_ZENITY_GTK_ENV,
-      ...zenityMajorVersion(executor) === 3 && LINUX_ZENITY_GTK3_THEME,
-      ...LINUX_ZENITY_EXIT_CODES
-    }
-  );
-  if (programMissing(exec)) {
-    return { response: "no-channel", channel: "none", error: exec.error ?? "zenity not found" };
-  }
-  if (exec.exitCode === 0) return { response: "yes", channel: "linux-zenity" };
-  if (exec.exitCode === 1 && !/open display/i.test(exec.stderr)) return { response: "no", channel: "linux-zenity" };
-  return failed("linux-zenity", `zenity exit ${exec.exitCode}: ${exec.stderr.trim()}`);
-}
-var DIALOG_TEXT_LIMIT, DIALOG_MESSAGE_VARIABLE, DIALOG_TITLE_VARIABLE, MAC_OSASCRIPT, LINUX_ZENITY, VISIBLE_NUL, WINDOWS_NO_DESKTOP, WINDOWS_SCRIPT_PREFIX, WINDOWS_SCRIPT, LINUX_ZENITY_EXIT_CODES, LINUX_ZENITY_GTK_ENV, LINUX_ZENITY_GTK3_THEME, MAC_SCRIPT_LINES;
-var init_os_dialog = __esm({
-  "src/lib/os-dialog.ts"() {
-    init_esm_shims();
-    DIALOG_TEXT_LIMIT = 32e3;
-    DIALOG_MESSAGE_VARIABLE = "RSCT_DIALOG_MESSAGE";
-    DIALOG_TITLE_VARIABLE = "RSCT_DIALOG_TITLE";
-    MAC_OSASCRIPT = "/usr/bin/osascript";
-    LINUX_ZENITY = "/usr/bin/zenity";
-    VISIBLE_NUL = "\u2400";
-    WINDOWS_NO_DESKTOP = "NoDesktop";
-    WINDOWS_SCRIPT_PREFIX = `$PSModuleAutoLoadingPreference = 'None'; if (-not [Environment]::UserInteractive) { [Console]::Out.Write('${WINDOWS_NO_DESKTOP}'); exit 0 }; `;
-    WINDOWS_SCRIPT = WINDOWS_SCRIPT_PREFIX + `[void][Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $r = [System.Windows.Forms.MessageBox]::Show($env:${DIALOG_MESSAGE_VARIABLE}, $env:${DIALOG_TITLE_VARIABLE}, 'YesNo', 'Question'); [Console]::Out.Write([string]$r)`;
-    LINUX_ZENITY_EXIT_CODES = {
-      ZENITY_OK: "0",
-      ZENITY_CANCEL: "1",
-      ZENITY_ESC: "1",
-      ZENITY_ERROR: "255",
-      ZENITY_TIMEOUT: "5"
-    };
-    LINUX_ZENITY_GTK_ENV = {
-      XDG_CONFIG_HOME: "/dev/null/rsct",
-      XDG_CONFIG_DIRS: "/etc/xdg",
-      GTK_MODULES: "",
-      GTK3_MODULES: "",
-      GTK_THEME: ""
-    };
-    LINUX_ZENITY_GTK3_THEME = { GTK_THEME: "Adwaita" };
-    MAC_SCRIPT_LINES = [
-      "ObjC.import('Foundation')",
-      "const env = $.NSProcessInfo.processInfo.environment",
-      `const message = ObjC.unwrap(env.objectForKey('${DIALOG_MESSAGE_VARIABLE}'))`,
-      `const title = ObjC.unwrap(env.objectForKey('${DIALOG_TITLE_VARIABLE}'))`,
-      "const app = Application.currentApplication()",
-      "app.includeStandardAdditions = true",
-      "app.displayDialog(message, { withTitle: title, buttons: ['No', 'Yes'], defaultButton: 'Yes' }).buttonReturned"
-    ];
   }
 });
 
@@ -49221,8 +50092,8 @@ function parseAnyPredicate(steps, index, operator, textPredicates) {
       for (const c of captures) {
         if (c.name === captureName) nodes.push(c.node);
       }
-      const test = isPositive ? matches : doesNotMatch;
-      return matchAll ? nodes.every(test) : nodes.some(test);
+      const test2 = isPositive ? matches : doesNotMatch;
+      return matchAll ? nodes.every(test2) : nodes.some(test2);
     });
   }
 }
@@ -49251,11 +50122,11 @@ function parseMatchPredicate(steps, index, operator, textPredicates) {
     for (const c of captures) {
       if (c.name === captureName) nodes.push(c.node.text);
     }
-    const test = /* @__PURE__ */ __name((text3, positive) => {
+    const test2 = /* @__PURE__ */ __name((text3, positive) => {
       return positive ? regex.test(text3) : !regex.test(text3);
     }, "test");
     if (nodes.length === 0) return !isPositive;
-    return matchAll ? nodes.every((text3) => test(text3, isPositive)) : nodes.some((text3) => test(text3, isPositive));
+    return matchAll ? nodes.every((text3) => test2(text3, isPositive)) : nodes.some((text3) => test2(text3, isPositive));
   });
 }
 function parseAnyOfPredicate(steps, index, operator, textPredicates) {
@@ -54613,13 +55484,13 @@ function createModuleResolver(args2) {
     const base = settings.baseUrl ?? settings.pathsDir;
     return best.targets.map((target) => resolve(base, target.replace("*", bestMatch)));
   };
-  const lowered = corpus.map((rel) => [rel.toLowerCase(), rel]);
+  const lowered2 = corpus.map((rel) => [rel.toLowerCase(), rel]);
   const caseCorrected = (targetRel) => {
     const runtime2 = RUNTIME_SUFFIX.exec(targetRel)?.[0] ?? "";
     const stem2 = targetRel.slice(0, targetRel.length - runtime2.length);
     const lower = stem2.toLowerCase();
     const corrected = /* @__PURE__ */ new Set();
-    for (const [low, real] of lowered) {
+    for (const [low, real] of lowered2) {
       if (low === lower || low.startsWith(`${lower}.`) || low.startsWith(`${lower}/`)) corrected.add(real.slice(0, stem2.length) + runtime2);
     }
     corrected.delete(targetRel);
@@ -56902,8 +57773,8 @@ function committedMemory(projectRoot, paths) {
 }
 function committedMemoryLines({ files, offByHand }) {
   if (files.length === 0) return [];
-  const off = offByHand ? " (the memory is not on in your copy of .rsct.json, and still on in the last commit)" : "";
-  return [`Project memory in this commit, read as true by later sessions: ${files.length} file(s)${off}`, dialogList(files, DIALOG_FILES_SHOWN)];
+  const off2 = offByHand ? " (the memory is not on in your copy of .rsct.json, and still on in the last commit)" : "";
+  return [`Project memory in this commit, read as true by later sessions: ${files.length} file(s)${off2}`, dialogList(files, DIALOG_FILES_SHOWN)];
 }
 var DIALOG_FILES_SHOWN;
 var init_memory_ask = __esm({
@@ -67281,6 +68152,11 @@ init_esm_shims();
 if (process.argv[2] === "notion-key") {
   const { processNotionKeyIO: processNotionKeyIO2, runNotionKey: runNotionKey2 } = await Promise.resolve().then(() => (init_notion_key(), notion_key_exports));
   const code = await runNotionKey2(process.argv.slice(3), processNotionKeyIO2());
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 2e3).unref();
+} else if (process.argv[2] === "auditor") {
+  const { processAuditorIO: processAuditorIO2, runAuditor: runAuditor2 } = await Promise.resolve().then(() => (init_auditor(), auditor_exports));
+  const code = await runAuditor2(process.argv.slice(3), processAuditorIO2());
   process.exitCode = code;
   setTimeout(() => process.exit(code), 2e3).unref();
 } else if (process.argv[2] === "governance") {
