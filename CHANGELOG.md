@@ -35,7 +35,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it quotes a rule word for word, and the next audit says whether each earlier block was resolved. When the
   auditor cannot do the role, the work goes on: RSCT records the fall, tells the developer through
   `rsct_load_context`, and `rsct_auditor_self_review` hands the agent the role and a selection of the rules to
-  do it itself, recorded as such. No phase waits for a verdict yet. The catalog goes from 43 to 45 tools.
+  do it itself, recorded as such. The catalog goes from 43 to 45 tools.
+- **The phases wait for the auditor** (#166, ADR-063). With the auditor on and the tier covered, the V, the T
+  and the REVIEW close only with the role's record for the plan or change as it is now
+  (`auditor_verdict_missing`, `auditor_rejected`), and the REVIEW also needs the `qa` of the change it started
+  from. A role passes with an approving verdict, the developer's release in a dialog (`rsct_auditor_release`),
+  or the agent's own review after the auditor and the subagent failed. The code start needs the `pm` for the
+  plan it freezes, and a plan that changes after it refuses the later phases (`auditor_plan_changed`). A plan
+  token covers a commit only when each file is in a change of the current task the reviewer approved or the
+  developer released, and neither its qa nor its reviewer was the agent's own (`auditor_unreviewed`). Records
+  RSCT did not sign are set aside and stop letting a phase through, and rejections are kept in the key folder
+  too. The falls and what was set aside appear in the next phase dialog. The catalog goes from 45 to 46 tools.
 
 ## [2.32.0] - 2026-12-20
 

@@ -27,6 +27,7 @@ import { DevApprovalSchema, recordConsumedApproval } from '../lib/dev-approval.j
 import { gateRunAloneChoice, readRunAlone, runAloneHome, startWouldBeRefused } from '../lib/run-alone.js'
 import { effectiveAuditor } from '../lib/auditor-project.js'
 import { effectiveTier, freezePlan } from '../lib/auditor-plan.js'
+import { planLock, type AuditorLockKind } from '../lib/auditor-locks.js'
 import { TASK_SLUG_SHAPE } from '../lib/auditor-hash.js'
 import type { AuditorDeps } from '../lib/auditor-records.js'
 
@@ -122,6 +123,7 @@ export interface PhaseCodeStartGateRejectedOutput {
     | 'run_alone_exists'
     | 'run_alone_not_at_root'
     | 'auditor_plan_changed'
+    | AuditorLockKind
     | GateRejectKind
   reason: string
   spec_ref: string
@@ -629,20 +631,20 @@ export async function phaseCodeStartHandler(
   }
 
   const auditor = effectiveAuditor(resolution.root)
-  const verified = auditor.enabled ? readPhaseState(resolution.root).state?.verification : undefined
+  const current = auditor.enabled ? readPhaseState(resolution.root).state : null
+  const verified = current?.verification
   const ownVerification = verified !== undefined && verified.spec_ref === input.spec_ref ? verified : undefined
   const checkedPlan = ownVerification?.plan_slug ?? null
-  if (auditor.enabled && checkedPlan !== null && checkedPlan !== (input.plan_slug ?? null)) {
-    const reason = `The V of '${input.spec_ref}' checked plan_${checkedPlan}.md, and this code start names ${input.plan_slug === undefined ? 'no master plan' : `plan_${input.plan_slug}.md`}. With the auditor on, the code start names the master plan its V named: pass plan_slug '${checkedPlan}', or run the V again with the other plan.`
+  const auditorRefusal = (reject_kind: 'auditor_plan_changed' | AuditorLockKind, reason: string): PhaseCodeStartGateRejectedOutput => {
     const audit = appendAuditEntry(
       resolution.root,
-      { event: 'code.start.auditor_plan_changed', tool: 'rsct_phase_code_start', spec_ref: input.spec_ref },
+      { event: `code.start.${reject_kind}`, tool: 'rsct_phase_code_start', spec_ref: input.spec_ref },
       resolution.config?.audit,
     )
     const fields = auditFields(audit)
     return {
       status: 'auditor_gate_rejected',
-      reject_kind: 'auditor_plan_changed',
+      reject_kind,
       reason,
       spec_ref: input.spec_ref,
       verification_gate: {
@@ -668,6 +670,14 @@ export async function phaseCodeStartHandler(
       hints: [reason],
     }
   }
+  if (auditor.enabled && checkedPlan !== null && checkedPlan !== (input.plan_slug ?? null)) {
+    return auditorRefusal(
+      'auditor_plan_changed',
+      `The V of '${input.spec_ref}' checked plan_${checkedPlan}.md, and this code start names ${input.plan_slug === undefined ? 'no master plan' : `plan_${input.plan_slug}.md`}. With the auditor on, the code start names the master plan its V named: pass plan_slug '${checkedPlan}', or run the V again with the other plan.`,
+    )
+  }
+  const pmLock = auditor.enabled ? planLock(resolution.root, input.spec_slug ?? current?.spec_slug ?? input.spec_ref, input.plan_slug ?? null, ownVerification, internal.auditorDeps) : null
+  if (pmLock !== null) return auditorRefusal(pmLock.reject_kind, pmLock.reason)
 
   const requestedBypasses: CeremonyBypass[] = []
   if (input.override_verification_skip) requestedBypasses.push('verification_skip')

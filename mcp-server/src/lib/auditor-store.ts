@@ -251,8 +251,8 @@ export function readAuditorRemoval(home: string = auditorHome()): { at: string }
 
 type JsonRead = { kind: 'absent' } | { kind: 'object'; value: Record<string, unknown> } | { kind: 'corrupt' } | { kind: 'unreadable'; reason: string }
 
-function readJsonObject(path: string): JsonRead {
-  const read = readRegular(path, MAX_SMALL_BYTES)
+function readJsonObject(path: string, max: number = MAX_SMALL_BYTES): JsonRead {
+  const read = readRegular(path, max)
   if (read.kind === 'absent') return { kind: 'absent' }
   if (read.kind === 'unreadable') return { kind: 'unreadable', reason: read.reason }
   if (read.kind === 'too_large') return { kind: 'corrupt' }
@@ -403,6 +403,7 @@ export interface AuditorNotice {
   cause: string
   model: string | null
   level: number
+  kind?: 'fallback' | 'tampered'
 }
 
 const MAX_NOTICES_PER_REPO = 30
@@ -418,7 +419,8 @@ function isNotice(value: unknown): value is AuditorNotice {
     typeof n.artifact_hash === 'string' &&
     typeof n.cause === 'string' &&
     (n.model === null || typeof n.model === 'string') &&
-    typeof n.level === 'number'
+    typeof n.level === 'number' &&
+    (n.kind === undefined || n.kind === 'fallback' || n.kind === 'tampered')
   )
 }
 
@@ -457,6 +459,98 @@ export function addAuditorNotice(repo: string, notice: AuditorNotice, home: stri
       .sort(([, a], [, b]) => (b.at(-1)?.at ?? '').localeCompare(a.at(-1)?.at ?? ''))
       .slice(0, MAX_NOTICE_REPOS)
     writePrivateFile(dir, 'notices.json', `${JSON.stringify({ format: 1, repos: Object.fromEntries(kept) })}\n`)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, reason: errorCode(err) }
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}
+
+export function noticeKey(n: AuditorNotice): string {
+  return [n.at, n.kind ?? 'fallback', n.spec_slug, n.role, n.artifact_hash, n.cause].join('\0')
+}
+
+export function clearAuditorNotices(repo: string, shown: readonly AuditorNotice[], home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+  if (shown.length === 0) return { ok: true }
+  const dir = auditorDir(home)
+  const lock = join(dir, 'notices.lock')
+  if (!takeLock(lock)) return { ok: false, reason: 'another RSCT process is writing the auditor notices' }
+  try {
+    const read = readJsonObject(join(dir, 'notices.json'))
+    if (read.kind !== 'object') return { ok: true }
+    const repos = noticeRepos(read.value)
+    const gone = new Set(shown.map(noticeKey))
+    const left = (repos[repo] ?? []).filter((n) => !gone.has(noticeKey(n)))
+    if (left.length > 0) repos[repo] = left
+    else delete repos[repo]
+    writePrivateFile(dir, 'notices.json', `${JSON.stringify({ format: 1, repos })}\n`)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, reason: errorCode(err) }
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}
+
+export interface AnchoredRejection {
+  role: string
+  artifact_hash: string
+  sig: string
+  [field: string]: unknown
+}
+
+const MAX_REJECTIONS_PER_REPO = 50
+const MAX_REJECTION_REPOS = 20
+const MAX_REJECTIONS_BYTES = 4 * 1024 * 1024
+
+function isRejection(value: unknown): value is AnchoredRejection {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const r = value as Record<string, unknown>
+  return r.type === 'verdict' && r.decision === 'reject' && typeof r.role === 'string' && typeof r.artifact_hash === 'string' && typeof r.sig === 'string' && /^[0-9a-f]{64}$/.test(r.sig)
+}
+
+function rejectionRepos(value: Record<string, unknown>): Record<string, AnchoredRejection[]> {
+  const repos = value.repos
+  if (value.format !== 1 || repos === null || typeof repos !== 'object' || Array.isArray(repos)) return {}
+  const out: Record<string, AnchoredRejection[]> = {}
+  for (const [repo, list] of Object.entries(repos as Record<string, unknown>)) {
+    if (/^[0-9a-f]{64}$/.test(repo) && Array.isArray(list)) out[repo] = list.filter(isRejection)
+  }
+  return out
+}
+
+export function readAnchoredRejections(repo: string, home: string = auditorHome()): AnchoredRejection[] {
+  const read = readJsonObject(join(auditorDir(home), 'rejections.json'), MAX_REJECTIONS_BYTES)
+  return read.kind === 'object' ? (rejectionRepos(read.value)[repo] ?? []) : []
+}
+
+export function anchorRejection(repo: string, record: Record<string, unknown>, home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+  if (!isRejection(record)) return { ok: false, reason: 'not a rejection' }
+  let dir: string
+  try {
+    dir = ensureKeyFolder('auditor', home)
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+  const lock = join(dir, 'rejections.lock')
+  if (!takeLock(lock)) return { ok: false, reason: 'another RSCT process is writing the auditor rejections' }
+  try {
+    const path = join(dir, 'rejections.json')
+    const read = readJsonObject(path, MAX_REJECTIONS_BYTES)
+    if (read.kind === 'unreadable') return { ok: false, reason: `the auditor rejections at ${path} could not be read (${read.reason})` }
+    if (read.kind === 'corrupt') moveAside(path)
+    const repos = read.kind === 'object' ? rejectionRepos(read.value) : {}
+    repos[repo] = [...(repos[repo] ?? []).filter((r) => r.sig !== record.sig), record].slice(-MAX_REJECTIONS_PER_REPO)
+    let kept = Object.entries(repos)
+      .sort(([, a], [, b]) => String(b.at(-1)?.at ?? '').localeCompare(String(a.at(-1)?.at ?? '')))
+      .slice(0, MAX_REJECTION_REPOS)
+    let text = `${JSON.stringify({ format: 1, repos: Object.fromEntries(kept) })}\n`
+    while (Buffer.byteLength(text, 'utf8') > MAX_REJECTIONS_BYTES && kept.some(([, list]) => list.length > 1)) {
+      kept = kept.map(([r, list]) => [r, list.length > 1 ? list.slice(1) : list] as [string, AnchoredRejection[]])
+      text = `${JSON.stringify({ format: 1, repos: Object.fromEntries(kept) })}\n`
+    }
+    writePrivateFile(dir, 'rejections.json', text)
     return { ok: true }
   } catch (err) {
     return { ok: false, reason: errorCode(err) }

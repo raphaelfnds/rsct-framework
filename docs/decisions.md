@@ -5268,7 +5268,7 @@ dialog of a project changes.
 `auditor-cli.test.ts`.
 
 ### ADR-063 — The auditor in a project: who turns it on, and what RSCT keeps of a task (#166)
-**Status**: active. Parts 1b-1 and 1b-2 of #166; the parts that lock the phases extend it.
+**Status**: active. Parts 1b-1, 1b-2 and 1b-3 of #166; the part that binds commits to the plan extends it.
 **Tags**: auxiliary-ai, gates, phase-state, records
 
 **Context**: ADR-062 put the auditor's configuration on the machine. A project now has to say it wants the
@@ -5461,7 +5461,7 @@ servers was read only in summary; the documentation does not say whether a serve
 - Removing `<` and `>` from the package, as the provider layer this ports did: it changes the code under audit.
 
 **What is given up, by name (1b-2)**:
-- No phase waits for a verdict yet; the next part locks V, T and REVIEW.
+- No phase waited for a verdict in this part; part 1b-3 locks V, T and REVIEW.
 - Until the subagent mode exists, every fall ends at the agent's own review.
 - A line written into the content can ask the auditor to approve; the quote protects blocks, not approvals.
 - The auditor can call an earlier block resolved when it is not.
@@ -5470,14 +5470,13 @@ servers was read only in summary; the documentation does not say whether a serve
   that ends in a secret name and the next string (`print("token:", token)`).
 - The size is an estimate; a model may still refuse a package that fit.
 - The Notion read keeps its budget of 60 requests and 60 s; a larger tree is `source_missing`.
-- The records and notices can be deleted from a terminal (the gap of ADR-056); the anchor of the rejections
-  outside the project is part of the next part.
+- The records and notices can be deleted from a terminal (the gap of ADR-056); since part 1b-3 each rejection
+  is also kept outside the project (item 20).
 - When the server process ends during a call, the role answers `in_progress` until `until` passes.
 - Two calls at the same moment can both pass the `in_progress` check: the record is written before the call,
   with no lock across the two.
-- A task with no `plan_frozen` (its code start ran before the auditor was on, or the freeze failed) counts as
-  `standard`, and its `qa` and `reviewer` roles fall with `source_missing`, also in a project that leaves
-  `standard` out.
+- A task with no `plan_frozen` (its code start ran before the auditor was on, or the freeze failed) is not
+  audited for `qa` and `reviewer` since part 1b-3 (`plan_changed`, item 17): its code phase starts again.
 - The project memory in the package is read from the working tree, like `rsct_memory_search`; it is labelled as
   facts, not rules, and a block cannot quote it.
 - The agent can make level 1 fail on purpose (a change too large for the model, a source made unreadable); the
@@ -5503,6 +5502,112 @@ servers was read only in summary; the documentation does not say whether a serve
 `memory-search.ts` (the ranking exported), `notion-read.ts` (`wholeText`), `roadmap.ts`
 (`readPlanSection`), `governance-source.ts` (`parseBatch`), `load-context.ts`, `catalog.ts`. Tests:
 `auditor-run.test.ts`, `auditor-sources.test.ts`, `auditor-verdict.test.ts`.
+
+**Part 1b-3 — the locks.** The spec asks that a phase wait for its role, that a rejection hold until the work is
+fixed or the developer releases it, that a failure of the auditor never stop the work, and that state changed by
+hand only take away what it allowed. The V of the plan added that the REVIEW must see the `qa` of the code it
+starts from, that a plan token needs positive proof, and that the frozen plan, not the live one, is what the
+roles read.
+
+15. **The standing of a role.** For a role, a task and the hash of its plan or change, a role passes with an
+    approving verdict of level 1 or 2, with a `released` record that names a rejection of that hash, or with the
+    agent's own review recorded after both falls. A rejection of that task, in the records or kept in the key
+    folder (item 20), refuses until it is released (`auditor_rejected`, with the titles of its blocks); anything
+    else refuses with the next call to make (`auditor_verdict_missing`). A role whose tier the project leaves
+    out has no lock.
+16. **The locks.** Each runs before any dialog and after the checks of today. `rsct_phase_verification_complete`
+    needs the `pm` for the plan as it is now, only when the V recorded `standard` or `complex`, after the block
+    actions. `rsct_phase_test_complete` runs the precheck in its handler, then needs the `qa` for the change,
+    before the close with no dialog of run alone and before the dialog. `rsct_phase_review_complete` needs the
+    `reviewer` for the change, and a `qa` for the change the REVIEW started from, after `checkDispositions` and
+    before the report: the run-alone dialogs still come first, and each of their answers is saved when given.
+    `rsct_phase_review_start` records `review_started` with the hash of the change; a REVIEW without it is told
+    to start again.
+17. **The plan.** `rsct_phase_code_start` needs the `pm` for the plan it freezes, read as the freeze reads it
+    (the master plan it names, the spec of the task it continues: `spec_slug`, else the task recorded, else
+    `spec_ref`), when the V recorded `standard` or `complex` and the tier is covered, after the check of the
+    master plan and before any dialog (`auditor_verdict_missing` or `auditor_rejected`: the plan changed after
+    the V, or the V named another plan). For `qa` and `reviewer`, both `rsct_auditor_run` and the locks refuse
+    (`plan_changed`, `auditor_plan_changed`) a task with no `plan_frozen` in the project folder, a frozen copy
+    that is gone or no longer gives its hash, and a live plan whose hash is not the frozen one. A frozen copy
+    that cannot be read for a passing reason, or that cannot be moved aside, refuses as unreadable, with nothing
+    recorded.
+18. **The release.** `rsct_auditor_release` opens the native dialog itself, every time, so the trust list never
+    applies. It shows the blocks first (each up to 600 characters, all of them cut to the dialog limit, the rest
+    counted), the number of notes, and the agent's reason, whole, labelled as the agent's (1 to 1,000
+    characters; a longer one is refused). Yes records `released` with the role, the hash, the signature of the
+    rejection, the titles of its blocks, the reason, `reason_by: "agent"` and the manifest; No keeps the
+    rejection; anything else releases nothing.
+19. **State changed by hand (D5, directional).** A line of `records.jsonl` RSCT did not sign (its shape or its
+    signature), or a records file that is not a regular file or is above 64 MB, makes RSCT rename the file to
+    `records.jsonl.tampered-<time>` under the records lock and write a new one with, verbatim, the valid lines
+    that impose (the frozen plan, rejecting verdicts, the REVIEW start, a run in progress, earlier `tampered`
+    and `shown` records) and the lines of other secrets, plus a `tampered` record. Approving verdicts, opinions,
+    falls, the agent's own reviews and releases are dropped, so the roles run again. A frozen copy that no
+    longer gives its hash is renamed the same way and recorded. Each goes to the notices. A cut last line is
+    dropped at the next write, and a signed line of a record type this version does not know is kept like a line
+    of another secret: neither is tampering.
+20. **Rejections kept in the key folder.** Each rejecting verdict is also written, whole and signed, to
+    `~/.rsct/keys/auditor/rejections.json` (per repository, the last 50, for 20 repositories, up to 4 MB). It
+    counts as a rejection of its task, role and hash whatever the records say, and a new audit of that change
+    answers `already_audited`; when it cannot be written, the answer of the run says so. When its line is
+    missing from the records and its signature is this machine's, RSCT appends it back verbatim, with a
+    `tampered` record (`rejection`) and a notice.
+21. **The plan token needs proof.** With the auditor on, a plan token covers a commit only when each file of the
+    staged tree recorded for the approval, as path and staged blob (a deleted file as path and blob at HEAD), is
+    in the manifest of an approving `reviewer` verdict of level 1 or 2 whose change has no kept rejection, or of
+    a `reviewer` release, both of the task in `phase-state.json` and recorded after its last `plan_frozen`; a
+    manifest counts only while its text gives the hash it is named by. No proof holds when that task has no
+    frozen plan, when its `qa` or `reviewer` was the agent's own review after that freeze, or the `qa` of the
+    change its last REVIEW started from, or of a change one of those `reviewer` records passed, passed on the
+    agent's own review wherever it was recorded (the spec: no commit whose files had a role done at level 3), or
+    when the commit changes a submodule pointer or a file mode, or adds an executable file, which the manifests
+    do not record. Otherwise `auditor_unreviewed`, before any action of the token is spent.
+22. **What the developer sees.** With the auditor on, the V, T and final REVIEW dialogs list the notices not
+    shown before (up to 10: the falls to the agent's own review and what was set aside). When the dialog was
+    answered, Yes or No, those notices leave `notices.json` and a `shown` record keeps their hashes; a dialog
+    the trust list skipped shows nothing, and they wait. `rsct_load_context` tells the falls from the tampering.
+    In run alone, the stop hint asks the agent to clean comments and dead code and run the `reviewer` before it
+    stops.
+
+**Alternatives considered (1b-3)**: - Refusing the REVIEW right after its precheck: each mechanical failure
+after it would cost a new audit. - Setting the whole records file aside and starting empty: every accident
+(`git clean`) would lose the frozen plan and ask for a new V. - Keeping only the hash of a rejection in the key
+folder: the next package could not carry its blocks. - Forcing the phase dialog while a notice waits: the trust
+list would stop working until then, and the spec asks for the next dialog, the notices waiting until one is
+shown. - Asking for proof only for a task whose tier the auditor covers: looser than the plan, which asks for it
+whenever the auditor is on.
+
+**What is given up, by name (1b-3)**: - `rejections.json` and `notices.json` can be deleted from a terminal (the
+gap of ADR-056); a rejections file that does not parse is moved aside at the next write. - A machine secret that
+is replaced makes every earlier record foreign: what they allowed is lost, the rejections kept in the key folder
+still impose, and no `tampered` record is written, because another secret is also how a second system on the
+same checkout signs. - A manifest that no longer gives its hash is no proof, with no record of its own: the
+commit needs its dialog. - A REVIEW started before this version has no `review_started`, and a task whose code
+start ran with the auditor off has no `plan_frozen`: both start again, the code start with its `pm`. - With no
+desktop dialog there is no release; the phase waits for an approving verdict, and a fall still falls. - A
+records file the server cannot read for a passing reason (a permission) refuses the locks, with the reason,
+until it can. - The body of the plan cannot change after the code start; the `Status` and `Last update` rows and
+the `## Approval` section can. - The `qa` of the REVIEW start is the change on disk when
+`rsct_phase_review_start` runs: an agent that puts the tested code back for that call (a `git stash` around it)
+and restores its own afterwards gets a REVIEW whose `qa` never saw the final code; the `reviewer` still does. -
+The signature covers each line, not their order: a signed line moved or repeated from a terminal (an old
+`plan_frozen` put last) changes which record counts as the last one (the gap of ADR-056). - With the auditor on,
+a folder git cannot open, or a change git cannot hash, holds the V, the T and the REVIEW with the reason until
+it is fixed; the developer can also switch the auditor off in `.rsct.json`, committing it, with its dialog, when
+HEAD carries the block. - The level-3 rule of the plan token works per change, not per file: the agent's own
+review records the hash of the change, not a manifest, so a commit that carries only the files the agent
+reviewed itself, picked out of a larger change a level-1 or level-2 `reviewer` approved during the REVIEW, is
+covered; that `reviewer` did see those bytes. - A rejection counts for its task: after a discard, which takes
+the developer's dialog, the same change can be audited again under another task, without the earlier blocks.
+
+**Consequences (1b-3)**: `src/lib/auditor-locks.ts`, `src/lib/auditor-state.ts`, `src/tools/auditor-release.ts`;
+`auditor-records.ts` (isolation, restore, `grantsPassage`), `auditor-store.ts` (`rejections.json`, notices
+cleared), `auditor-plan.ts` (`FrozenCopy`, isolation), `auditor-run.ts` (`plan_changed`, the kept rejection),
+`comment-sweep/git-reads.ts` (`stagedBlob`, `readStagedModes`), `phase-verification-complete.ts`,
+`phase-test-complete.ts`, `phase-review-start.ts`, `phase-review-complete.ts`, `phase-code-start.ts`,
+`request-commit.ts`, `run-alone.ts` (`stopPointHint`), `phase-machine.ts`, `load-context.ts`, `catalog.ts`.
+Tests: `auditor-locks.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

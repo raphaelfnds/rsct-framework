@@ -149,8 +149,13 @@ export function auditorContext(projectRoot: string, home?: string): { block: Aud
   if (machine.removed_at !== null && machine.state === 'unconfigured') hints.push(`The auditor configuration of this machine was removed (at ${machine.removed_at}).`)
   const notices = readAuditorNotices(projectIdentity(projectRoot), home)
   const recent = notices.slice(-NOTICES_SHOWN)
-  if (notices.length > 0) {
-    hints.push(`The auditor did not do ${notices.length} role(s) in this repository; the latest: ${recent.map((n) => `${n.role} of ${n.spec_slug} (${n.cause})`).join('; ')}. Those roles were left to the agent's own review, which never counts as a verdict.`)
+  const falls = notices.filter((n) => n.kind !== 'tampered')
+  const tampered = notices.filter((n) => n.kind === 'tampered')
+  if (falls.length > 0) {
+    hints.push(`The auditor did not do ${falls.length} role(s) in this repository; the latest: ${falls.slice(-NOTICES_SHOWN).map((n) => `${n.role} of ${n.spec_slug} (${n.cause})`).join('; ')}. Those roles were left to the agent's own review, which never counts as a verdict.`)
+  }
+  if (tampered.length > 0) {
+    hints.push(`⚠ RSCT found the auditor state of this repository changed by hand ${tampered.length} time(s) (${[...new Set(tampered.map((n) => n.cause))].join(', ')}) and set it aside; what it allowed was dropped, and the roles run again.`)
   }
   return {
     block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at, level_changes: recent, level_changes_total: notices.length },

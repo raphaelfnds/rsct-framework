@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { auditorCommitChange, auditorCommitFacts, auditorLoosening, effectiveAuditor, readAuditorBlock } from '../../src/lib/auditor-project.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { judgeRsctConfigWrite } from '../../src/lib/settings-write-guard.js'
@@ -28,10 +28,14 @@ beforeEach(() => {
   base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rsct-auditor-project-')))
   project = join(base, 'proj')
   mkdirSync(project, { recursive: true })
+  mkdirSync(join(base, 'home'), { recursive: true })
+  vi.stubEnv('HOME', join(base, 'home'))
+  vi.stubEnv('USERPROFILE', join(base, 'home'))
   clearAnchorCache()
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   rmSync(base, { recursive: true, force: true })
 })
 
@@ -161,10 +165,12 @@ describe('a commit that changes the auditor', () => {
     expect(await dialog(), 'mutation: the dialog hides the loosening').toContain('⚠ This commit switches the auditor off or loosens it: .rsct.json: switch the auditor off')
   })
 
-  it('lets the token cover switching it on, and names the change in a dialog', async () => {
+  it('does not count switching it on as loosening, and names the change in a dialog', async () => {
     repo(settings(), settings({ enabled: true }))
     batch()
-    expect((await requestCommitHandler({ project_root: project, message: 'chore: settings' }, {})).status, 'mutation: switching on refused under the token').toBe('committed')
+    const refused = await requestCommitHandler({ project_root: project, message: 'chore: settings' }, {})
+    expect(refused.reject_kind, 'mutation: switching on counted as loosening').toBe('auditor_unreviewed')
+    expect(await dialog()).toContain('This commit changes the auditor settings in .rsct.json')
     writeFileSync(join(project, '.rsct.json'), settings({ enabled: true, tiers: ['trivial', 'small', 'standard', 'complex'] }))
     git(project, 'add', '-A')
     expect(await dialog()).toContain('This commit changes the auditor settings in .rsct.json')

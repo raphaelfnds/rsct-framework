@@ -4,12 +4,13 @@ import { join } from 'node:path'
 import { approvedAuditorConfig, auditorMachineState } from './auditor-approval.js'
 import { changeManifest, planArtifactHash, readPlanArtifact, type ChangeEntry, type PlanPart } from './auditor-hash.js'
 import { buildAuditPackage, buildSelfReviewPackage, expectedRoadmapItem, type PackageInput, type SelfReviewPackage } from './auditor-package.js'
-import { effectiveTier, planFolder, readFrozenPlan } from './auditor-plan.js'
+import { effectiveTier, isolateFrozenPlan, planFolder, readFrozenPlan } from './auditor-plan.js'
 import { effectiveAuditor, type AuditorTier, type EffectiveAuditor } from './auditor-project.js'
 import { auditorFailureMessage, createAuditorProvider, requestVerdict, type AuditorRole, type AuditorVerdict } from './auditor-provider.js'
-import { appendAuditorRecord, ensureAuditorStateDir, makeFolder, projectIdentity, readAuditorRecords, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { appendAuditorRecord, ensureAuditorStateDir, lastIndexOf, makeFolder, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { loadAuditorState, noteTampered } from './auditor-state.js'
 import type { SourceDeps } from './auditor-sources.js'
-import { addAuditorNotice, auditorHome, takeDailyCall } from './auditor-store.js'
+import { addAuditorNotice, anchorRejection, auditorHome, takeDailyCall, type AnchoredRejection } from './auditor-store.js'
 import { checkVerdict, previousBlocks, ruleIndex, type PreviousBlock } from './auditor-verdict.js'
 import { openSweepRepo, readHeadFile, type SweepRepo } from './comment-sweep/git-reads.js'
 import type { GovernanceGit } from './governance-source.js'
@@ -41,7 +42,7 @@ const DETAIL_SHOWN = 500
 const EXCERPT_SHOWN = 300
 export const MAX_REVIEW_CHARS = 20_000
 
-interface Target {
+export interface Target {
   role: AuditorRole
   specSlug: string
   tier: AuditorTier
@@ -51,11 +52,13 @@ interface Target {
   change: ChangeEntry[] | null
   repo: SweepRepo
   records: AuditorRecord[]
+  rejections: AnchoredRejection[]
+  frozenAt: number
   auditor: EffectiveAuditor
   runAlone: boolean
 }
 
-export type Unavailable = { status: 'off' | 'no_role' | 'not_required' | 'unreadable'; message: string }
+export type Unavailable = { status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'plan_changed'; message: string }
 
 export interface ShownFinding {
   severity: 'block' | 'note'
@@ -72,7 +75,7 @@ export type RunOutcome =
   | { status: 'fallback'; role: AuditorRole; artifact_hash: string; level: 3; causes: Array<{ level: number; cause: string; detail: string }>; message: string }
   | { status: 'record_failed'; message: string }
 
-function recordDeps(deps: AuditorRunDeps): AuditorDeps {
+export function recordDeps(deps: AuditorRunDeps): AuditorDeps {
   return { ...(deps.home !== undefined && { home: deps.home }), ...(deps.now !== undefined && { now: deps.now() }) }
 }
 
@@ -80,7 +83,7 @@ function nowOf(deps: AuditorRunDeps): Date {
   return deps.now?.() ?? new Date()
 }
 
-function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: true; t: Target } | ({ ok: false } & Unavailable) {
+export function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: true; t: Target } | ({ ok: false } & Unavailable) {
   const auditor = effectiveAuditor(projectRoot)
   if (!auditor.enabled) return { ok: false, status: 'off', message: 'The auditor is off in this project ("auditor": {"enabled": true} in .rsct.json turns it on). Nothing was read or sent.' }
   const state = readPhaseState(projectRoot).state
@@ -91,7 +94,7 @@ function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: true; t
   }
   const repo = openSweepRepo(projectRoot)
   if (repo === null) return { ok: false, status: 'unreadable', message: 'git could not open the repository, so RSCT cannot tell what to audit.' }
-  const read = readAuditorRecords(projectRoot, recordDeps(deps))
+  const read = loadAuditorState(projectRoot, recordDeps(deps))
   if (read.unreadable !== null) return { ok: false, status: 'unreadable', message: `The auditor records could not be read (${read.unreadable}).` }
   const runAlone = readRunAlone(state)?.active === true
   if (role === 'pm') {
@@ -101,20 +104,52 @@ function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: true; t
     const artifact = readPlanArtifact(projectRoot, state.verification?.plan_slug ?? null, specSlug)
     return {
       ok: true,
-      t: { role, specSlug, tier, artifactHash: artifact?.hash ?? planArtifactHash(null, null), plan: { plan: artifact?.plan ?? null, spec: artifact?.spec ?? null }, planMissing: artifact === null, change: null, repo, records: read.records, auditor, runAlone },
+      t: { role, specSlug, tier, artifactHash: artifact?.hash ?? planArtifactHash(null, null), plan: { plan: artifact?.plan ?? null, spec: artifact?.spec ?? null }, planMissing: artifact === null, change: null, repo, records: read.records, rejections: read.rejections, frozenAt: -1, auditor, runAlone },
     }
   }
   const folder = planFolder(projectRoot)
-  const frozen = read.records.filter((r) => r.type === 'plan_frozen' && r.spec_slug === specSlug && r.folder === folder).at(-1)
-  const tier = effectiveTier(typeof frozen?.tier === 'string' ? frozen.tier : null)
+  const frozenAt = lastIndexOf(read.records, (r) => r.type === 'plan_frozen' && r.spec_slug === specSlug && r.folder === folder)
+  const frozen = frozenAt < 0 ? undefined : read.records[frozenAt]!
+  const redo = 'Start the code phase again (rsct_phase_code_start freezes the plan); when it asks for the pm, run the V again first.'
+  if (frozen === undefined) {
+    return { ok: false, status: 'plan_changed', message: `No frozen plan for '${specSlug}' in the auditor records: the code phase started with the auditor off, or the records lost it. ${redo}` }
+  }
+  const tier = effectiveTier(typeof frozen.tier === 'string' ? frozen.tier : null)
   if (!auditor.tiers.includes(tier)) return { ok: false, status: 'not_required', message: `The auditor does not cover ${tier} tasks in this project.` }
-  const planHash = typeof frozen?.plan_hash === 'string' ? frozen.plan_hash : null
-  const copy = planHash === null ? null : readFrozenPlan(projectRoot, planHash)
+  const planHash = typeof frozen.plan_hash === 'string' ? frozen.plan_hash : null
+  let plan: { plan: PlanPart | null; spec: PlanPart | null } = { plan: null, spec: null }
+  if (planHash !== null) {
+    const copy = readFrozenPlan(projectRoot, planHash)
+    if (copy.state === 'unreadable') {
+      return { ok: false, status: 'unreadable', message: `The frozen copy of the plan of '${specSlug}' could not be read (${copy.reason}); nothing was set aside. Try again when it can be read.` }
+    }
+    if (copy.state === 'mismatch') {
+      const aside = isolateFrozenPlan(projectRoot, planHash, recordDeps(deps))
+      if (aside === null) {
+        return { ok: false, status: 'unreadable', message: `The frozen copy of the plan of '${specSlug}' is not the text it was frozen with, and it could not be set aside. Try again when it can be moved.` }
+      }
+      appendAuditorRecord(projectRoot, 'tampered', specSlug, { what: 'frozen_plan', path: `plans/${planHash}.json`, isolated_to: aside }, recordDeps(deps))
+      noteTampered(projectRoot, 'frozen_plan', specSlug, recordDeps(deps))
+    }
+    if (copy.state !== 'present') {
+      return { ok: false, status: 'plan_changed', message: `The frozen copy of the plan of '${specSlug}' is ${copy.state === 'missing' ? 'gone' : 'not the text it was frozen with, and was set aside'}. ${redo}` }
+    }
+    plan = { plan: copy.plan, spec: copy.spec }
+  }
+  const planSlug = typeof frozen.plan_slug === 'string' ? frozen.plan_slug : null
+  const live = readPlanArtifact(projectRoot, planSlug, specSlug)?.hash ?? null
+  if (live !== planHash) {
+    return {
+      ok: false,
+      status: 'plan_changed',
+      message: `The plan of '${specSlug}' changed after the code phase started (frozen ${planHash === null ? 'with no plan file' : `sha256 ${planHash.slice(0, 12)}`}, now ${live === null ? 'no plan file' : `sha256 ${live.slice(0, 12)}`}). The auditor checks the work against the plan the V approved: put the plan back, or run the V again and start the code phase again.`,
+    }
+  }
   const manifest = changeManifest(projectRoot, planHash)
   if (!manifest.ok) return { ok: false, status: 'unreadable', message: `RSCT could not read the change to audit: ${manifest.reason}.` }
   return {
     ok: true,
-    t: { role, specSlug, tier, artifactHash: manifest.hash, plan: copy ?? { plan: null, spec: null }, planMissing: frozen === undefined || (planHash !== null && copy === null), change: manifest.entries, repo, records: read.records, auditor, runAlone },
+    t: { role, specSlug, tier, artifactHash: manifest.hash, plan, planMissing: false, change: manifest.entries, repo, records: read.records, rejections: read.rejections, frozenAt, auditor, runAlone },
   }
 }
 
@@ -280,6 +315,10 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
   const target = resolveTarget(projectRoot, deps)
   if (!target.ok) return { status: target.status, message: target.message }
   const t = target.t
+  const anchored = t.rejections.find((a) => a.spec_slug === t.specSlug && a.role === t.role && a.artifact_hash === t.artifactHash)
+  if (anchored !== undefined) {
+    return { status: 'already_audited', role: t.role, artifact_hash: t.artifactHash, decision: 'reject', at: String(anchored.at), message: `This change was already rejected for the ${t.role} role. A valid verdict is final for the same change: fix the blocks to audit it again, or ask the developer to release the rejection (rsct_auditor_release).` }
+  }
   const mine = t.records.map((r, i) => ({ r, i })).filter(({ r }) => sameTarget(r, t))
   const done = mine.filter(({ r }) => r.type === 'verdict').at(-1)
   if (done !== undefined) {
@@ -295,6 +334,7 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
   if (one.ok) {
     const recorded = appendAuditorRecord(projectRoot, 'verdict', t.specSlug, one.body, recordDeps(deps))
     if (!recorded.ok) return { status: 'record_failed', message: `The verdict came back but could not be recorded (${recorded.reason}). Call rsct_auditor_run again.` }
+    const kept = one.verdict.decision === 'reject' ? anchorRejection(projectIdentity(projectRoot), recorded.record, deps.home ?? auditorHome()) : { ok: true as const }
     const report = writeReport(projectRoot, `auditor-${stamp(nowOf(deps))}-${t.role}.md`, verdictReport(t, one.body, one.verdict, one.masked))
     const { list, leftOut } = shown(one.verdict.findings)
     const rejected = one.verdict.decision === 'reject'
@@ -309,7 +349,7 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
       previous_blocks: one.body.previous_blocks as Array<{ title: string; resolved: boolean }> | null,
       report,
       message: rejected
-        ? `The auditor (${one.model}) rejected this ${t.role} step: fix each block, then call rsct_auditor_run again; the next audit checks whether each block was resolved. Only the developer can release a rejection.`
+        ? `The auditor (${one.model}) rejected this ${t.role} step: fix each block, then call rsct_auditor_run again; the next audit checks whether each block was resolved. Only the developer can release a rejection (rsct_auditor_release).${kept.ok ? '' : ` ⚠ The rejection could not be kept in the key folder (${kept.reason}): tell the developer, since deleting the auditor records would now allow a new audit of this change.`}`
         : `The auditor (${one.model}) approved this ${t.role} step.`,
     }
   }

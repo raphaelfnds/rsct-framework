@@ -17,6 +17,8 @@ import {
   type FabricationSignal,
 } from '../lib/dev-approval.js'
 import { appendAuditEntry, auditFields } from '../lib/audit-log.js'
+import { markNoticesShown, pendingNotices, phaseLock, windowShown, type AuditorLockKind } from '../lib/auditor-locks.js'
+import type { AuditorRunDeps } from '../lib/auditor-run.js'
 import {
   FINDING_ACTIONS as ACTION_VALUES,
   checkFindingsGate,
@@ -98,6 +100,7 @@ export type PhaseVerificationCompleteRejectKind =
   | FindingsGateRejectKind
   | 'block_actions_present'
   | 'spec_ref_mismatch'
+  | AuditorLockKind
 
 export type { ActionsSummary }
 
@@ -126,6 +129,7 @@ export interface PhaseVerificationCompleteInternal {
   now?: Date
   auditWriter?: typeof appendAuditEntry
   approvalRecorder?: typeof recordConsumedApproval
+  auditorDeps?: AuditorRunDeps
 }
 
 export const phaseVerificationCompleteTool: Tool = {
@@ -348,6 +352,40 @@ export async function phaseVerificationCompleteHandler(
     }
   }
 
+  const lock = phaseLock(projectRoot, internal.auditorDeps)
+  if (lock !== null) {
+    const audit = appendAudit(
+      projectRoot,
+      {
+        event: 'verification.complete.rejected',
+        tool: 'rsct_phase_verification_complete',
+        spec_ref: input.spec_ref,
+        reject_kind: lock.reject_kind,
+      },
+      config?.audit,
+    )
+    const fields = auditFields(audit)
+    return {
+      status: 'rejected',
+      channel: null,
+      reject_kind: lock.reject_kind,
+      reason: lock.reason,
+      fabrication_signals: [],
+      spec_ref: input.spec_ref,
+      cleared_verification: false,
+      cleared_phase: false,
+      actions_summary: summary,
+      evidence_mix,
+      head_stale: staleness.head_stale,
+      audit_path: fields.audit_path,
+      audit_error: fields.audit_error,
+      anti_replay_persisted: null,
+      anti_replay_error: null,
+      hints: [lock.reason],
+    }
+  }
+
+  const notices = pendingNotices(projectRoot, internal.auditorDeps)
   const titles = new Map((baseline ?? []).map((f) => [f.id, f.title]))
   const listed = findingActionLines(projectRoot, 'verification', input.findings_actions, (id) => titles.get(id))
   const gate = await gateRequest({
@@ -358,6 +396,7 @@ export async function phaseVerificationCompleteHandler(
       message:
         `Complete V phase?\n\n${input.findings_actions.length} action(s): ${summary['address-now']} address-now, ${summary['capture-as-issue']} capture, ${summary.defer} defer, ${summary.accept} accept\n\nEvidence: ${describeEvidenceMix(evidence_mix)}` +
         (listed.facts.length > 0 ? `\n\n${listed.facts.join('\n')}` : '') +
+        (notices.text.length > 0 ? `\n\n${notices.text}` : '') +
         gateDialogFooter(projectRoot) +
         `\nSpec: '${specLabel(input.spec_ref, DIALOG_UNCUT)}'` +
         (listed.agent.length > 0 ? `\n\n${listed.agent.join('\n')}` : ''),
@@ -370,6 +409,10 @@ export async function phaseVerificationCompleteHandler(
     promptFn,
     now,
   })
+
+  if (gate.status === 'approved' ? windowShown(true, gate.channel, null) : windowShown(false, null, gate.reject_kind)) {
+    markNoticesShown(projectRoot, notices.shown, internal.auditorDeps)
+  }
 
   if (gate.status === 'rejected') {
     const audit = appendAudit(

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changeManifest } from '../../src/lib/auditor-hash.js'
 import { freezePlan } from '../../src/lib/auditor-plan.js'
 import { appendAuditorRecord, auditorStateDir, projectIdentity, readAuditorRecords } from '../../src/lib/auditor-records.js'
-import { auditorApprovalHash, readAuditorNotices, recordAuditorApproval, writeAuditorConfig, type AuditorConfig } from '../../src/lib/auditor-store.js'
+import { auditorApprovalHash, readAnchoredRejections, readAuditorNotices, recordAuditorApproval, writeAuditorConfig, type AuditorConfig } from '../../src/lib/auditor-store.js'
 import type { AuditorRunDeps } from '../../src/lib/auditor-run.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
@@ -187,6 +187,42 @@ describe('level 1: the auditor approved on this machine', () => {
     expect(again.calls).toHaveLength(0)
   })
 
+  it('keeps each rejection in the key folder, so deleting the records does not buy a new draw', async () => {
+    approve()
+    testing()
+    await auditorRunHandler({ project_root: root }, deps([verdict({ findings: [BLOCK], decision: 'reject' })]).deps)
+    const kept = readAnchoredRejections(projectIdentity(root), home)
+    expect(kept, 'mutation: the rejection not kept in the key folder').toHaveLength(1)
+    expect(kept[0]).toMatchObject({ type: 'verdict', role: 'qa', decision: 'reject' })
+    writeFileSync(join(auditorStateDir(root), 'records.jsonl'), readFileSync(join(auditorStateDir(root), 'records.jsonl'), 'utf8').split('\n').filter((l) => !l.includes('"decision":"reject"')).join('\n'), 'utf8')
+    const again = deps([verdict()])
+    expect(await auditorRunHandler({ project_root: root }, again.deps), 'mutation: a deleted rejection drawn again').toMatchObject({ status: 'already_audited', decision: 'reject' })
+    expect(again.calls).toHaveLength(0)
+    expect(records('verdict').filter((r) => r.decision === 'reject'), 'mutation: the deleted rejection not written back').toHaveLength(1)
+    expect(records('tampered'), 'mutation: the restored rejection not recorded').toMatchObject([{ what: 'rejection' }])
+  })
+
+  it('does not hold a change with a rejection kept for another task', async () => {
+    approve()
+    testing()
+    await auditorRunHandler({ project_root: root }, deps([verdict({ findings: [BLOCK], decision: 'reject' })]).deps)
+    const keys = join(home, '.rsct', 'keys', 'auditor', 'rejections.json')
+    writeFileSync(keys, readFileSync(keys, 'utf8').replace('"spec_slug":"feat"', '"spec_slug":"other"'), 'utf8')
+    writeFileSync(join(auditorStateDir(root), 'records.jsonl'), readFileSync(join(auditorStateDir(root), 'records.jsonl'), 'utf8').split('\n').filter((l) => !l.includes('"decision":"reject"') && !l.includes('"type":"run_started"')).join('\n'), 'utf8')
+    const again = deps([verdict()])
+    expect(await auditorRunHandler({ project_root: root }, again.deps), 'mutation: a rejection of another task held this one').toMatchObject({ status: 'approved' })
+    expect(again.calls).toHaveLength(1)
+  })
+
+  it('tells the agent when the rejection could not be kept in the key folder', async () => {
+    approve()
+    testing()
+    mkdirSync(join(home, '.rsct', 'keys', 'auditor', 'rejections.json'), { recursive: true })
+    const out = await auditorRunHandler({ project_root: root }, deps([verdict({ findings: [BLOCK], decision: 'reject' })]).deps)
+    expect(out).toMatchObject({ status: 'rejected' })
+    expect((out as { message: string }).message, 'mutation: a rejection not kept said nothing').toContain('could not be kept in the key folder')
+  })
+
   it('turns an invented quote into a note and approves', async () => {
     approve()
     testing()
@@ -349,11 +385,15 @@ describe('the fall to the next level never stops the work', () => {
     expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: require_eval ignored').toMatchObject({ causes: [{ cause: 'not_measured' }, {}] })
   })
 
-  it('a qa without a frozen plan falls with source_missing', async () => {
+  it('a qa without a frozen plan is not audited: the code phase has to start again', async () => {
     approve()
     phase('test')
     put('src/clock.ts', 'x\n')
-    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: a missing frozen plan audited anyway').toMatchObject({ causes: [{ cause: 'source_missing' }, {}] })
+    const run = deps([verdict()])
+    const out = await auditorRunHandler({ project_root: root }, run.deps)
+    expect(out, 'mutation: a missing frozen plan audited anyway').toMatchObject({ status: 'plan_changed' })
+    expect((out as { message: string }).message).toContain('No frozen plan')
+    expect(run.calls, 'mutation: the auditor called with no frozen plan').toHaveLength(0)
   })
 
   it('tells the agent to tell the developer when the notice cannot be written', async () => {

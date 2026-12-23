@@ -673,6 +673,38 @@ The commit switches the auditor off or loosens it in a `.rsct.json` (takes a tie
 The auditor is on, and the V of this `spec_ref` named another master plan than the `plan_slug` you passed.
 Pass the `plan_slug` the message names, or run the V again with the other plan.
 
+## A phase is refused with `auditor_verdict_missing`
+
+The auditor is on and covers the task's tier, and the role of this phase has no record for the plan or change
+as it is now (`pm` at the end of V, `qa` at the end of T, `reviewer` and the `qa` of the change the REVIEW
+started from at the end of REVIEW; the `pm` again at the code start). Call `rsct_auditor_run`; when it answers
+`fallback`, do the role with `rsct_auditor_self_review`. A record covers exact bytes: a file changed after the
+audit needs a new one. "The code changed after the T" means the REVIEW started from code the `qa` never saw:
+run the T again with its audit, then start the REVIEW again.
+
+## A phase is refused with `auditor_rejected`
+
+The auditor rejected the role with blocks that quote the project's rules. Fix each block and call
+`rsct_auditor_run` again; the next audit says whether each was resolved. If the developer decides to go on with
+a block open, `rsct_auditor_release` asks them in a dialog; with no desktop dialog there is no release. In the
+REVIEW, a rejected `qa` of the change it started from is settled in the T: discard the REVIEW
+(`rsct_phase_abandon`), run the T again, then start the REVIEW again.
+
+## A phase is refused with `auditor_plan_changed`
+
+The plan changed after the code start, or its frozen copy is gone or no longer matches (then it was set aside
+and `rsct_load_context` says so). The auditor checks the work against the plan the V approved: put the plan
+back, or run the V again and start the code phase again. The `Status` and `Last update` rows and the
+`## Approval` section can change freely.
+
+## A plan-token commit is refused with `auditor_unreviewed`
+
+With the auditor on, a batch authorization covers a commit only when each file it carries, at those exact bytes,
+is in a change of the task in `.rsct/phase-state.json`, since its last code start, that the reviewer role
+approved or the developer released. Its qa or reviewer done by the agent itself, a file changed after the
+verdict, a submodule pointer, a file mode or a new executable file makes the commit need a per-action
+`dev_approval`, whose dialog the developer answers.
+
 ## `rsct_auditor_run` answers `fallback`
 
 The auditor could not do the role, and the work goes on with your own review (`rsct_auditor_self_review`).

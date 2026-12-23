@@ -58,7 +58,7 @@ describe('comment-sweep git reads', () => {
     ])
     expect(readHeadContent(r, 'a.ts')).toBeNull()
     git(root, 'add', 'a.ts')
-    expect(readStagedEntries(r)).toEqual([{ path: 'a.ts', status: 'added', headBlob: null, symlink: false }])
+    expect(readStagedEntries(r)).toEqual([{ path: 'a.ts', status: 'added', headBlob: null, stagedBlob: expect.stringMatching(/^[0-9a-f]{40,64}$/), symlink: false }])
   })
 
   it('returns null outside a git repo', () => {
@@ -157,7 +157,7 @@ describe('comment-sweep git reads', () => {
     symlinkSync('a.ts', join(root, 'link.ts'))
     git(root, 'add', 'link.ts')
     const r = openSweepRepo(root)!
-    expect(readStagedEntries(r)).toEqual([{ path: 'link.ts', status: 'added', headBlob: null, symlink: true }])
+    expect(readStagedEntries(r)).toEqual([{ path: 'link.ts', status: 'added', headBlob: null, stagedBlob: expect.stringMatching(/^[0-9a-f]{40,64}$/), symlink: true }])
   })
 
   it('detects a filter attribute and a staged deletion', () => {

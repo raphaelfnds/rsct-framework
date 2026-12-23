@@ -27,6 +27,7 @@ export interface StagedEntry {
   path: string
   status: TouchedStatus
   headBlob: string | null
+  stagedBlob: string | null
   symlink: boolean
 }
 
@@ -66,6 +67,7 @@ interface RawEntry {
   oldMode: string
   newMode: string
   oldBlob: string
+  newBlob: string
 }
 
 function readRaw(repo: SweepRepo, args: string[]): RawEntry[] | null {
@@ -81,6 +83,7 @@ function readRaw(repo: SweepRepo, args: string[]): RawEntry[] | null {
       oldMode: header[0] ?? '',
       newMode: header[1] ?? '',
       oldBlob: header[2] ?? '',
+      newBlob: header[3] ?? '',
     })
   }
   return out
@@ -113,14 +116,30 @@ export function readTouchedPaths(repo: SweepRepo): TouchedPath[] | null {
   return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 }
 
-export function readStagedEntries(repo: SweepRepo, tree: string | null = null): StagedEntry[] | null {
+function readStagedRaw(repo: SweepRepo, tree: string | null): RawEntry[] | null {
   const base = repo.headCommit ?? emptyTree(repo) ?? ''
-  const entries = readRaw(repo, tree !== null ? [base, tree] : ['--cached', ...(repo.headCommit ? [] : [base])])
+  return readRaw(repo, tree !== null ? [base, tree] : ['--cached', ...(repo.headCommit ? [] : [base])])
+}
+
+export interface StagedMode {
+  path: string
+  oldMode: string
+  newMode: string
+}
+
+export function readStagedModes(repo: SweepRepo, tree: string | null = null): StagedMode[] | null {
+  const entries = readStagedRaw(repo, tree)
+  return entries === null ? null : entries.map((e) => ({ path: e.path, oldMode: e.oldMode, newMode: e.newMode }))
+}
+
+export function readStagedEntries(repo: SweepRepo, tree: string | null = null): StagedEntry[] | null {
+  const entries = readStagedRaw(repo, tree)
   if (entries === null) return null
   return entries.filter(hasContent).map((e) => ({
     path: e.path,
     status: e.oldMode === SYMLINK_MODE && e.newMode !== SYMLINK_MODE && e.status !== 'deleted' ? 'modified' : e.status,
     headBlob: /^0+$/.test(e.oldBlob) ? null : e.oldBlob,
+    stagedBlob: /^0+$/.test(e.newBlob) ? null : e.newBlob,
     symlink: isSymlink(e),
   }))
 }

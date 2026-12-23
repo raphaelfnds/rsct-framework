@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readAuditorRecords } from '../../src/lib/auditor-records.js'
+import { planArtifactHash, readPlanArtifact } from '../../src/lib/auditor-hash.js'
+import { appendAuditorRecord, readAuditorRecords } from '../../src/lib/auditor-records.js'
 import { writeAuditorConfig } from '../../src/lib/auditor-store.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
@@ -49,12 +51,20 @@ function verified(planSlug: string | null): void {
 
 const yes = async (_o: DialogOptions): Promise<DialogResult> => ({ response: 'yes', channel: 'windows' })
 
+function approvePm(specSlug: string, planSlug: string | null): void {
+  const hash = readPlanArtifact(root, planSlug, specSlug)?.hash ?? planArtifactHash(null, null)
+  const out = appendAuditorRecord(root, 'verdict', specSlug, { role: 'pm', level: 1, decision: 'approve', artifact_hash: hash, findings: [] }, { home, now: NOW })
+  expect(out.ok).toBe(true)
+}
+
 beforeEach(() => {
   base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rsct-auditor-phases-')))
   root = join(base, 'proj')
   home = join(base, 'home')
   mkdirSync(root, { recursive: true })
   mkdirSync(home, { recursive: true })
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
   clearAnchorCache()
 })
 
@@ -66,13 +76,17 @@ afterEach(() => {
 describe('the V carries the master plan', () => {
   it('records plan_slug at the start and keeps it when the V completes', async () => {
     settings({ enabled: true })
+    execFileSync('git', ['init', '-q'], { cwd: root })
     await phaseVerificationStartHandler({ project_root: root, spec_ref: 'feat', spec_tier: 'complex', plan_slug: 'master' })
     expect((state().verification as Record<string, unknown>).plan_slug).toBe('master')
+    put('plan_master.md', '# Plan master\n')
+    put('spec_feat.md', '# Spec\n')
+    approvePm('feat', 'master')
     const done = await phaseVerificationCompleteHandler(
       { project_root: root, spec_ref: 'feat', findings_run_id: (state().verification as Record<string, string>).findings_run_id, findings_actions: [], dev_approval: { timestamp: '2026-12-22T09:59:50.000Z', action_scope: 'verification_complete:feat', reason: 'V reviewed with the developer' } },
-      { promptFn: yes, now: NOW },
+      { promptFn: yes, now: NOW, auditorDeps: { home, now: () => NOW } },
     )
-    expect(done.status).toBe('completed')
+    expect(done.status, String(done.reason)).toBe("completed")
     expect((state().verification as Record<string, unknown>).plan_slug, 'mutation: the completed block drops plan_slug').toBe('master')
   })
 })
@@ -105,11 +119,12 @@ describe('the code start with the auditor on', () => {
   it('freezes the plan with the higher tier of the V and the code start', async () => {
     settings({ enabled: true })
     verified('master')
+    approvePm('feat', 'master')
     const out = await phaseCodeStartHandler({ project_root: root, spec_ref: 'feat', spec_slug: 'feat', spec_tier: 'standard', plan_slug: 'master' }, { auditorDeps: { home, now: NOW } })
     expect(out.status).toBe('started')
     if (out.status !== 'started') return
     expect(out.hints.some((h) => h.startsWith('Auditor: this task\'s plan is frozen'))).toBe(true)
-    const records = readAuditorRecords(root, { home, now: NOW }).records
+    const records = readAuditorRecords(root, { home, now: NOW }).records.filter((r) => r.type === 'plan_frozen')
     expect(records, 'mutation: the plan not frozen at the code start').toHaveLength(1)
     expect(records[0]).toMatchObject({ type: 'plan_frozen', spec_slug: 'feat', plan_slug: 'master', folder: '.', tier: 'complex', files: { plan: 'plan_master.md', spec: 'spec_feat.md' } })
   })
@@ -129,6 +144,7 @@ describe('the plan the auditor cannot find', () => {
   it('warns at a tier with a plan when no plan or spec file is there', async () => {
     settings({ enabled: true })
     put('.rsct/phase-state.json', JSON.stringify({ verification: { spec_ref: 'ghost', spec_tier: 'standard', completed_at: '2026-12-22T09:30:00.000Z' } }))
+    approvePm('ghost', null)
     const out = await phaseCodeStartHandler(
       { project_root: root, spec_ref: 'ghost', spec_tier: 'standard', override_plan_tracking: true, dev_approval: { timestamp: '2026-12-22T09:59:50.000Z', action_scope: 'code_start:bypass', reason: 'dev chose to bypass the phase for this task' } },
       { promptFn: yes, now: NOW, auditorDeps: { home, now: NOW } },

@@ -101,14 +101,15 @@ describe('the signed auditor records', () => {
     expect(read.records).toHaveLength(1)
   })
 
-  it('writes the next record on a line of its own after a cut one', () => {
+  it('drops a cut last line before it writes the next record', () => {
     appendAuditorRecord(project, 'shown', null, {}, deps())
     const text = readFileSync(recordsFile(project), 'utf8')
     writeFileSync(recordsFile(project), `${text}{"v":1,"type":"sh`, 'utf8')
     appendAuditorRecord(project, 'released', null, {}, deps())
     const read = readAuditorRecords(project, deps())
     expect(read.records.map((r) => r.type), 'mutation: the record glued to the cut line').toEqual(['shown', 'released'])
-    expect(read.invalid).toEqual([{ line: 2, why: 'shape' }])
+    expect(read.invalid, 'mutation: the cut line left in the middle of the file').toEqual([])
+    expect(readFileSync(recordsFile(project), 'utf8').startsWith(text), 'mutation: a complete line cut with the partial one').toBe(true)
   })
 
   it('refuses a field that belongs to the envelope, and a folder that is busy', () => {
@@ -128,6 +129,17 @@ describe('the signed auditor records', () => {
     expect(out.ok, 'mutation: the link followed').toBe(false)
     expect(out.ok ? '' : out.reason, 'mutation: the link reported as some other folder').toContain('is a link')
     expect(existsSync(join(target, 'records.jsonl'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')('never writes or cuts through a records file that is a link', () => {
+    appendAuditorRecord(project, 'shown', null, {}, deps())
+    const outside = join(base, 'outside.txt')
+    writeFileSync(outside, 'keep\nlast line with no break', 'utf8')
+    rmSync(recordsFile(project))
+    symlinkSync(outside, recordsFile(project))
+    const out = appendAuditorRecord(project, 'released', null, {}, deps())
+    expect(out.ok, 'mutation: a record written through the link').toBe(false)
+    expect(readFileSync(outside, 'utf8'), 'mutation: the file behind the link cut or written').toBe('keep\nlast line with no break')
   })
 
   it('writes the records of a linked worktree in the main worktree', () => {
@@ -200,13 +212,14 @@ describe('the frozen plan', () => {
     const frozen = freezePlan(project, { planSlug: 'feat', specSlug: 'feat', tier: 'complex' }, deps())
     expect(frozen.ok).toBe(true)
     if (!frozen.ok || frozen.hash === null) return
-    expect(readFrozenPlan(project, frozen.hash)?.plan).toEqual({ name: 'plan_feat.md', text: '# Plan\n' })
+    expect(readFrozenPlan(project, frozen.hash)).toMatchObject({ state: 'present', plan: { name: 'plan_feat.md', text: '# Plan\n' } })
     const record = readAuditorRecords(project, deps()).records[0]
     expect(record).toMatchObject({ type: 'plan_frozen', spec_slug: 'feat', plan_hash: frozen.hash, plan_slug: 'feat', tier: 'complex' })
     const copy = join(auditorStateDir(project), 'plans', `${frozen.hash}.json`)
     writeFileSync(copy, readFileSync(copy, 'utf8').replace('# Plan', '# Other'), 'utf8')
-    expect(readFrozenPlan(project, frozen.hash), 'mutation: a changed copy trusted').toBeNull()
-    expect(readFrozenPlan(project, '../x')).toBeNull()
+    expect(readFrozenPlan(project, frozen.hash), 'mutation: a changed copy trusted').toEqual({ state: 'mismatch' })
+    expect(readFrozenPlan(project, '../x')).toEqual({ state: 'mismatch' })
+    expect(readFrozenPlan(project, 'a'.repeat(64)), 'mutation: a copy that is gone read as changed').toEqual({ state: 'missing' })
   })
 
   it('records a task with no plan file, with no hash', () => {
