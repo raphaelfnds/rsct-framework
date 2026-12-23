@@ -1,3 +1,4 @@
+import http from 'node:http'
 import https from 'node:https'
 import tls from 'node:tls'
 
@@ -5,7 +6,7 @@ export const NOTION_HOST = 'api.notion.com'
 export const NOTION_VERSION = '2026-12-01'
 
 const REQUEST_TIMEOUT_MS = 15_000
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 const MAX_RETRY_AFTER_S = 10
 const MAX_RETRIES = 2
 const QUERY_INTERVAL_MS = 350
@@ -90,7 +91,7 @@ function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
   return upper !== undefined && upper.trim() !== '' ? upper.trim() : undefined
 }
 
-export function bypassesProxy(noProxy: string | undefined, host: string = NOTION_HOST): boolean {
+export function bypassesProxy(noProxy: string | undefined, host: string = NOTION_HOST, targetPort = 443): boolean {
   if (noProxy === undefined) return false
   for (const raw of noProxy.split(/[,\s]+/)) {
     let entry = raw.trim().toLowerCase()
@@ -98,7 +99,7 @@ export function bypassesProxy(noProxy: string | undefined, host: string = NOTION
     if (entry === '*') return true
     const port = /:(\d+)$/.exec(entry)
     if (port !== null) {
-      if (port[1] !== '443') continue
+      if (port[1] !== String(targetPort)) continue
       entry = entry.slice(0, -port[0].length)
     }
     entry = entry.replace(/^\*?\./, '')
@@ -107,10 +108,10 @@ export function bypassesProxy(noProxy: string | undefined, host: string = NOTION
   return false
 }
 
-export function proxyPlan(env: NodeJS.ProcessEnv, nodeVersion: string): ProxyPlan {
+export function proxyPlan(env: NodeJS.ProcessEnv, nodeVersion: string, host: string = NOTION_HOST, port = 443): ProxyPlan {
   const value = envValue(env, 'HTTPS_PROXY') ?? envValue(env, 'ALL_PROXY')
   if (value === undefined) return { kind: 'direct' }
-  if (bypassesProxy(envValue(env, 'NO_PROXY'))) return { kind: 'direct' }
+  if (bypassesProxy(envValue(env, 'NO_PROXY'), host, port)) return { kind: 'direct' }
   let url: URL | null = null
   try {
     url = new URL(value)
@@ -143,16 +144,31 @@ function tagged(code: string): Error {
   return Object.assign(new Error(code), { code })
 }
 
+export interface TransportTarget {
+  protocol: 'https:' | 'http:'
+  host: string
+  port: number
+}
+
 export function httpsTransport(plan: ProxyPlan): NotionTransport {
-  let agent: https.Agent | undefined
+  return nodeTransport({ protocol: 'https:', host: NOTION_HOST, port: 443 }, plan)
+}
+
+export function nodeTransport(target: TransportTarget, plan: ProxyPlan): NotionTransport {
+  if (target.protocol === 'http:' && plan.kind === 'proxy') throw new Error('a plain http target is never sent through a proxy')
+  const client = target.protocol === 'http:' ? http : https
+  let agent: http.Agent | undefined
   return (req) =>
     new Promise<RawResponse>((resolve, reject) => {
-      agent ??= new https.Agent({
-        keepAlive: true,
-        rejectUnauthorized: true,
-        ca: caBundle(),
-        ...(plan.kind === 'proxy' ? { proxyEnv: { HTTPS_PROXY: plan.url } } : {}),
-      } as https.AgentOptions)
+      agent ??=
+        target.protocol === 'http:'
+          ? new http.Agent({ keepAlive: true })
+          : new https.Agent({
+              keepAlive: true,
+              rejectUnauthorized: true,
+              ca: caBundle(),
+              ...(plan.kind === 'proxy' ? { proxyEnv: { HTTPS_PROXY: plan.url } } : {}),
+            } as https.AgentOptions)
       let settled = false
       const settle = (done: () => void): void => {
         if (settled) return
@@ -166,8 +182,8 @@ export function httpsTransport(plan: ProxyPlan): NotionTransport {
         settle(() => reject(err))
       }
       const onAbort = (): void => fail(tagged('ABORT_ERR'))
-      const r = https.request(
-        { host: NOTION_HOST, port: 443, method: req.method, path: req.path, headers: req.headers, agent },
+      const r = client.request(
+        { host: target.host, port: target.port, method: req.method, path: req.path, headers: req.headers, agent },
         (res) => {
           const chunks: Buffer[] = []
           let size = 0
@@ -217,12 +233,12 @@ export function transportFailure(err: unknown, plan: ProxyPlan, deadlineHit: boo
   return 'network'
 }
 
-function header(headers: RawResponse['headers'], name: string): string | undefined {
+export function header(headers: RawResponse['headers'], name: string): string | undefined {
   const v = headers[name]
   return Array.isArray(v) ? v[0] : v
 }
 
-function parseObject(body: Buffer): Record<string, unknown> | null {
+export function parseObject(body: Buffer): Record<string, unknown> | null {
   try {
     const v = JSON.parse(body.toString('utf8')) as unknown
     return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null

@@ -67,6 +67,8 @@ import { validateDevApproval } from '../lib/dev-approval.js'
 import { inferRejectKind, type GateRejectKind } from '../lib/request-gate.js'
 import { approvePendingPhases, closeRunAlone } from '../lib/run-alone.js'
 import { gateDialogFooter } from '../lib/gate-dialog.js'
+import { markNoticesShown, pendingNotices, phaseLock, windowShown, type AuditorLockKind } from '../lib/auditor-locks.js'
+import type { AuditorRunDeps } from '../lib/auditor-run.js'
 import { DIALOG_UNCUT, dialogList, specLabel } from '../lib/dialog-text.js'
 import { DIALOG_LIST_SHOWN, findingActionLines, shownLimit, writeListReport } from '../lib/gate-exceptions.js'
 import { readClassifyEvidence } from '../lib/ceremony-gate.js'
@@ -161,6 +163,7 @@ export type PhaseReviewCompleteRejectKind =
   | 'run_alone_state_write_failed'
   | 'run_alone_pending'
   | PhaseReviewSweepRejectKind
+  | AuditorLockKind
 
 export interface CommentSweepSummary {
   files: Array<{
@@ -413,7 +416,7 @@ function reject(args: RejectArgs): PhaseReviewCompleteOutput {
 
 export async function phaseReviewCompleteHandler(
   rawInput: unknown,
-  internal: CompletePhaseInternal = {},
+  internal: CompletePhaseInternal & { auditorDeps?: AuditorRunDeps } = {},
 ): Promise<PhaseReviewCompleteOutput> {
   const input = phaseReviewCompleteInputSchema.parse(rawInput ?? {})
   const resolution = resolveProjectRoot(input.project_root)
@@ -587,6 +590,11 @@ export async function phaseReviewCompleteHandler(
   summary.migrated = dispositionCheck.migrated
   summary.discarded = dispositionCheck.discarded
 
+  const lock = phaseLock(projectRoot, internal.auditorDeps)
+  if (lock !== null) {
+    return reject({ ...base, rejectKind: lock.reject_kind, reason: lock.reason, hints: [lock.reason], comment_sweep: summary })
+  }
+
   const storedKeepKeys = new Set(storedKeeps.map((k) => deadCodeKeepKey(k.path, k.name, k.declaration_sha256)))
   const grantedNotes = new Map(grantedKeeps.map((k) => [deadCodeKeepKey(k.path, k.name, k.declaration_sha256), k.note]))
   const newlyKept = deadCheck.kept
@@ -739,6 +747,8 @@ export async function phaseReviewCompleteHandler(
       : []),
     ...(coverage?.facts ?? []),
   ]
+  const notices = pendingNotices(projectRoot, internal.auditorDeps)
+  if (notices.text.length > 0) factParts.push(notices.text)
   detailParts.push(...listed.agent, ...(coverage?.agent ?? []))
   const forceReason = mustForce
     ? commentForce
@@ -765,6 +775,8 @@ export async function phaseReviewCompleteHandler(
       }),
     },
   )
+
+  if (windowShown(result.status !== 'rejected', result.channel, result.reject_kind)) markNoticesShown(projectRoot, notices.shown, internal.auditorDeps)
 
   const output: PhaseReviewCompleteOutput = {
     ...result,

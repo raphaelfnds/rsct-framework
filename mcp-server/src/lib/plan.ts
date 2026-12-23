@@ -112,6 +112,14 @@ function scanProgressCheckboxes(body: string): { open: number; closed: number } 
   return { open, closed }
 }
 
+export function progressOpenCount(folder: string, slug: string): number | null {
+  try {
+    return scanProgressCheckboxes(readFileSync(join(folder, `progress_${slug}.md`), 'utf8')).open
+  } catch {
+    return null
+  }
+}
+
 export function progressHasOpenItems(projectRoot: string, slug: string): boolean {
   const path = join(projectRoot, `progress_${slug}.md`)
   let body: string

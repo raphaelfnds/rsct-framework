@@ -266,14 +266,16 @@ interface Indexed {
   length: number
 }
 
-function indexPieces(pieces: readonly MemoryPiece[]): (words: readonly string[]) => number[] {
+export type RankedPiece = Pick<MemoryPiece, 'text' | 'heading'> & Partial<Pick<MemoryPiece, 'source' | 'under' | 'path'>>
+
+export function indexPieces(pieces: readonly RankedPiece[]): (words: readonly string[]) => number[] {
   const indexed: Indexed[] = pieces.map((piece) => {
     const words = searchWords(piece.text)
     const counts = new Map<string, number>()
     const add = (word: string, weight: number): unknown => counts.set(word, (counts.get(word) ?? 0) + weight)
     for (const word of words) add(word, 1)
     for (const word of searchWords(piece.heading)) add(word, HEADING_WEIGHT)
-    if (piece.source === 'knowledge') for (const word of searchWords(`${piece.under} ${piece.path.slice(KNOWLEDGE_DIR.length).replace(/\.md$/i, '')}`)) add(word, 1)
+    if (piece.source === 'knowledge') for (const word of searchWords(`${piece.under ?? ''} ${(piece.path ?? '').slice(KNOWLEDGE_DIR.length).replace(/\.md$/i, '')}`)) add(word, 1)
     return { counts, length: words.length }
   })
   const holders = new Map<string, number>()
@@ -306,7 +308,7 @@ function names(text: string, file: string): boolean {
   return false
 }
 
-function rankByFiles(pieces: readonly MemoryPiece[], files: readonly string[]): number[] {
+export function rankByFiles(pieces: readonly RankedPiece[], files: readonly string[]): number[] {
   const scores = pieces.map(() => 0)
   for (const file of new Set(files.map((path) => path.replace(/\\/g, '/').split('/').pop()!).filter((name) => name !== ''))) {
     const naming = pieces.flatMap((piece, i) => (names(piece.text, file) || names(piece.heading, file) ? [i] : []))
@@ -320,7 +322,7 @@ interface ChangeRead extends Omit<SearchedChange, 'files'> {
   lines: string
 }
 
-function changedLines(diff: string): string {
+export function changedLines(diff: string): string {
   const kept: string[] = []
   let total = 0
   let ofFile = 0
@@ -396,6 +398,17 @@ function clip(text: string): string {
   return text.slice(0, [line, space].find((at) => at > MAX_PIECE_CHARS / 2) ?? MAX_PIECE_CHARS)
 }
 
+export function fuseOrders<S extends string>(rankings: ReadonlyArray<{ signal: S; order: readonly number[] }>): Array<{ i: number; signals: S[] }> {
+  const fused = new Map<number, { score: number; signals: S[] }>()
+  for (const { signal, order } of rankings) {
+    for (const [place, i] of order.entries()) {
+      const held = fused.get(i) ?? { score: 0, signals: [] }
+      fused.set(i, { score: held.score + 1 / (FUSION + place), signals: [...held.signals, signal] })
+    }
+  }
+  return [...fused].sort(([a, x], [b, y]) => y.score - x.score || a - b).map(([i, { signals }]) => ({ i, signals }))
+}
+
 export function searchMemory(request: MemorySearchRequest): MemorySearch {
   const executor = request.executor ?? defaultGitExecutor
   const { pieces, files, notRead } = readCorpus(request.projectRoot, request.factsOnly === true, executor)
@@ -407,18 +420,12 @@ export function searchMemory(request: MemorySearchRequest): MemorySearch {
     { signal: 'files', order: rankByFiles(pieces, mentioned) },
     { signal: 'change', order: change === null ? [] : rank(searchWords(`${change.files.join(' ')}\n${change.lines}`)).slice(0, CHANGE_PIECES) },
   ]
-  const fused = new Map<number, { score: number; signals: Signal[] }>()
-  for (const { signal, order } of rankings) {
-    for (const [place, i] of order.entries()) {
-      const held = fused.get(i) ?? { score: 0, signals: [] }
-      fused.set(i, { score: held.score + 1 / (FUSION + place), signals: [...held.signals, signal] })
-    }
-  }
+  const fused = fuseOrders(rankings)
 
   const results: FoundPiece[] = []
   const leftOut: MemorySearch['left_out'] = []
   let room = (request.maxChars ?? DEFAULT_SEARCH_CHARS) - LEFT_OUT_CHARS
-  for (const [i, { signals }] of [...fused].sort(([a, x], [b, y]) => y.score - x.score || a - b)) {
+  for (const { i, signals } of fused) {
     const piece = pieces[i]!
     const text = clip(piece.text)
     const found = { ...piece, text, signals, chars: piece.text.length, cut: text.length < piece.text.length }
@@ -436,7 +443,7 @@ export function searchMemory(request: MemorySearchRequest): MemorySearch {
     results,
     left_out: listed,
     left_out_total: { pieces: leftOut.length, chars: leftOut.reduce((sum, { chars }) => sum + chars, 0) },
-    searched: { files, pieces: pieces.length, without_match: pieces.length - fused.size },
+    searched: { files, pieces: pieces.length, without_match: pieces.length - fused.length },
     not_read: notRead,
     change: change === null ? null : { base: change.base, files: change.files.length, notes: change.notes },
     always_whole: ALWAYS_WHOLE.filter((path) => existsSync(join(request.projectRoot, path))),

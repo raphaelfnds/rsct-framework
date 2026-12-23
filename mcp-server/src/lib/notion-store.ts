@@ -88,7 +88,7 @@ function checkedId(rootId: string): string {
   return rootId
 }
 
-function errorCode(err: unknown): string {
+export function errorCode(err: unknown): string {
   const code = (err as { code?: unknown } | null)?.code
   return typeof code === 'string' ? code : 'unknown error'
 }
@@ -97,7 +97,7 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-function readRegular(path: string, max: number): { kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'unreadable'; reason: string } | { kind: 'too_large' } {
+export function readRegular(path: string, max: number): { kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'unreadable'; reason: string } | { kind: 'too_large' } {
   let info
   try {
     info = lstatSync(path)
@@ -155,6 +155,10 @@ function ensurePrivateDir(path: string, tighten: boolean): void {
 }
 
 export function ensureNotionKeyDir(home: string = notionHome()): string {
+  return ensureKeyFolder('notion', home)
+}
+
+export function ensureKeyFolder(name: string, home: string = notionHome()): string {
   const rsct = join(home, '.rsct')
   try {
     if (!statSync(rsct).isDirectory()) throw new Error(`${rsct} is not a folder`)
@@ -164,7 +168,7 @@ export function ensureNotionKeyDir(home: string = notionHome()): string {
   }
   const keys = join(rsct, 'keys')
   ensurePrivateDir(keys, true)
-  const dir = join(keys, 'notion')
+  const dir = join(keys, name)
   ensurePrivateDir(dir, true)
   return dir
 }
@@ -182,7 +186,7 @@ export function renameWithRetry(from: string, to: string): void {
   }
 }
 
-function writePrivateFile(dir: string, name: string, text: string): string {
+export function writePrivateFile(dir: string, name: string, text: string): string {
   const final = join(dir, name)
   const temp = join(dir, `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
   writeFileSync(temp, text, { mode: 0o600, flag: 'wx' })
@@ -231,7 +235,7 @@ function parseStoredIds(text: string, rootId: string): StoredIds | null {
   return { format: 1, root: rootId, ids, last_complete_walk: last, digest: r.digest as string | null, root_parents: parents as string[], updated_at: updated }
 }
 
-function moveAside(path: string): string | null {
+export function moveAside(path: string): string | null {
   const aside = `${path}.corrupt-${Date.now()}-${randomBytes(3).toString('hex')}`
   try {
     renameWithRetry(path, aside)
@@ -253,7 +257,7 @@ export function readStoredIds(rootId: string, home: string = notionHome(), moveC
   return { kind: 'corrupt', path, movedTo: moveAside(path) }
 }
 
-function takeLock(lock: string): boolean {
+export function takeLock(lock: string): boolean {
   const until = Date.now() + LOCK_WAIT_MS
   for (;;) {
     try {

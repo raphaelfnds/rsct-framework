@@ -43,6 +43,7 @@ export interface NotionReadRequest {
   scope: 'governance' | 'index' | 'all'
   doc?: string
   query?: string
+  wholeText?: boolean
 }
 
 export interface NotionSection {
@@ -430,7 +431,7 @@ export async function readNotionGovernance(req: NotionReadRequest, deps: NotionR
     }
   }
 
-  const walk = await walkGovernance(client, target ?? req.rootId, target !== null ? { maxDepth: 0, rootKind: targetKind } : req.scope === 'index' ? {} : { textLimit: TEXT_LIMIT })
+  const walk = await walkGovernance(client, target ?? req.rootId, target !== null ? { maxDepth: 0, rootKind: targetKind } : req.scope === 'index' || req.wholeText === true ? {} : { textLimit: TEXT_LIMIT })
   view.requests = walk.requests
   view.not_read = notReadView(walk)
   if (walk.rootFailure !== null) {

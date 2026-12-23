@@ -126,10 +126,10 @@ describe('the lists the uninstall shares with setup and the server agree', () =>
     for (const id of ids) expect(existsSync(join(ROOT, 'rules', fileOf(id))), id).toBe(true)
   })
 
-  it('the .gitignore block of setup ignores the state files the server writes, except the temporary file of the store and the scripts folder', () => {
+  it('the .gitignore block of setup ignores the state files the server writes, the auditor folder included, except the temporary file of the store and the scripts folder', () => {
     const install = loadPromptBlocks(ROOT).find((b) => b.source === '01-setup.md' && b.code.includes('CHECKPOINT: Phase 4.4b executing canonical .gitignore RSCT block install'))!
     const ignored = [...install.code.matchAll(/^\.rsct\/(\S+)$/gm)].map((m) => m[1]).sort()
-    const expected = [...SHARED_ANCHORS, ...LOCAL_ANCHORS].filter((n) => n !== 'approvals-seen.json.tmp' && n !== 'scripts').sort()
+    const expected = [...SHARED_ANCHORS, ...LOCAL_ANCHORS, 'auditor/'].filter((n) => n !== 'approvals-seen.json.tmp' && n !== 'scripts').sort()
     expect(ignored).toEqual(expected)
   })
 

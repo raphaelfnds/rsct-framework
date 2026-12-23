@@ -1,9 +1,13 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 
+import { appendAuditEntry, auditFields } from '../lib/audit-log.js'
+import { markNoticesShown, pendingNotices, phaseLock, windowShown } from '../lib/auditor-locks.js'
+import type { AuditorRunDeps } from '../lib/auditor-run.js'
 import { resolveProjectRoot } from '../lib/project-root.js'
 import {
   gatePhaseComplete,
+  precheckPhaseComplete,
   type CompletePhaseInternal,
   type CompletePhaseResult,
 } from '../lib/phase-machine.js'
@@ -40,7 +44,7 @@ export const phaseTestCompleteTool: Tool = {
 
 export async function phaseTestCompleteHandler(
   rawInput: unknown,
-  internal: CompletePhaseInternal = {},
+  internal: CompletePhaseInternal & { auditorDeps?: AuditorRunDeps } = {},
 ): Promise<PhaseTestCompleteOutput> {
   const input = phaseTestCompleteInputSchema.parse(rawInput ?? {})
   const resolution = resolveProjectRoot(input.project_root)
@@ -50,5 +54,38 @@ export async function phaseTestCompleteHandler(
     specRef: input.spec_ref,
     devApproval: input.dev_approval,
   }
-  return deferPhaseComplete(args, resolution.config, internal) ?? gatePhaseComplete(args, resolution.config, internal)
+  const precheck = precheckPhaseComplete(args, resolution.config, internal)
+  if (precheck) return precheck
+  const lock = phaseLock(resolution.root, internal.auditorDeps)
+  if (lock !== null) {
+    const audit = (internal.auditWriter ?? appendAuditEntry)(
+      resolution.root,
+      { event: 'test.complete.rejected', tool: 'rsct_phase_test_complete', spec_ref: input.spec_ref, reject_kind: lock.reject_kind },
+      resolution.config?.audit,
+    )
+    const fields = auditFields(audit)
+    return {
+      status: 'rejected',
+      phase: 'test',
+      channel: null,
+      reject_kind: lock.reject_kind,
+      reason: lock.reason,
+      fabrication_signals: [],
+      spec_ref: input.spec_ref,
+      cleared: false,
+      next_recommended_phase: null,
+      audit_path: fields.audit_path,
+      audit_error: fields.audit_error,
+      anti_replay_persisted: null,
+      anti_replay_error: null,
+      hints: [lock.reason],
+    }
+  }
+  const deferred = deferPhaseComplete(args, resolution.config, internal)
+  if (deferred !== null) return deferred
+  const notices = pendingNotices(resolution.root, internal.auditorDeps)
+  const facts = [internal.dialogFacts, notices.text].filter((t): t is string => t !== undefined && t.length > 0).join('\n\n')
+  const result = await gatePhaseComplete(args, resolution.config, facts.length > 0 ? { ...internal, dialogFacts: facts } : internal)
+  if (windowShown(result.status !== 'rejected', result.channel, result.reject_kind)) markNoticesShown(resolution.root, notices.shown, internal.auditorDeps)
+  return result
 }

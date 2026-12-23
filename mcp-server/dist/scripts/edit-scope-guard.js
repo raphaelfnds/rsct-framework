@@ -5248,6 +5248,69 @@ function readTail(path, maxBytes) {
     closeSync(fd);
   }
 }
+function canonicalNotionId(value) {
+  const v = value.trim();
+  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
+  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
+  return null;
+}
+function notionAnchors(universe) {
+  if (universe === null || typeof universe !== "object" || Array.isArray(universe)) return { roots: [], broken: false };
+  const u = universe;
+  if (!Object.prototype.hasOwnProperty.call(u, "notion_roots")) return { roots: [], broken: false };
+  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true };
+  const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
+  return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
+}
+
+// src/lib/universe.ts
+process.platform === "win32" || process.platform === "darwin";
+
+// src/lib/contract-facts.ts
+process.platform === "win32" || process.platform === "darwin";
+
+// src/lib/auditor-project.ts
+var AUDITOR_TIERS = ["trivial", "small", "standard", "complex"];
+var DEFAULT_AUDITOR_TIERS = ["small", "standard", "complex"];
+var FIELDS = ["enabled", "tiers", "local_only", "require_eval"];
+function isTier(value) {
+  return typeof value === "string" && AUDITOR_TIERS.includes(value);
+}
+function readAuditorBlock(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { enabled: false, tiers: [...DEFAULT_AUDITOR_TIERS], local_only: false, require_eval: false, warnings: ['"auditor" is not a JSON object, so the auditor is off'] };
+  }
+  const block = raw;
+  const warnings = [];
+  for (const key of Object.keys(block)) if (!FIELDS.includes(key)) warnings.push(`"auditor.${key}" is not a known field and is ignored`);
+  if (block.enabled !== void 0 && typeof block.enabled !== "boolean") warnings.push('"auditor.enabled" is not true or false, so the auditor is off');
+  const flag = (name) => {
+    const value = block[name];
+    if (value === void 0 || typeof value === "boolean") return value === true;
+    warnings.push(`"auditor.${name}" is not true or false and counts as false`);
+    return false;
+  };
+  let tiers = [...DEFAULT_AUDITOR_TIERS];
+  if (block.tiers !== void 0) {
+    const listed = block.tiers;
+    if (Array.isArray(listed) && listed.length > 0 && listed.every(isTier)) tiers = AUDITOR_TIERS.filter((t) => listed.includes(t));
+    else warnings.push('"auditor.tiers" is not a list of trivial, small, standard and complex, so the default (small, standard, complex) applies');
+  }
+  return { enabled: block.enabled === true, tiers, local_only: flag("local_only"), require_eval: flag("require_eval"), warnings };
+}
+function blockOf(json) {
+  return json !== null && Object.prototype.hasOwnProperty.call(json, "auditor") ? readAuditorBlock(json.auditor) : null;
+}
+function auditorLoosening(before, after) {
+  const was = blockOf(before);
+  const now = blockOf(after);
+  if (was?.enabled === true && now?.enabled !== true) return "switch the auditor off";
+  if (was?.enabled === true && now?.enabled === true && was.tiers.some((t) => !now.tiers.includes(t))) return "take a tier out of the auditor";
+  const inUse = was?.enabled === true || now?.enabled === true;
+  const flags = (b) => `${b?.local_only === true}/${b?.require_eval === true}`;
+  if (inUse && flags(was) !== flags(now)) return "change local_only or require_eval of the auditor";
+  return null;
+}
 var KEY_READ_RULE = "Read(~/.rsct/keys/**)";
 var GREP_LONG = /* @__PURE__ */ new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "--group-separator"]);
 var SEARCH_LONG = /* @__PURE__ */ new Set([
@@ -5291,20 +5354,6 @@ var SEARCH_LONG = /* @__PURE__ */ new Set([
 new Set([...SEARCH_LONG, "--color", "--maxdepth", "--generate"].filter((f) => f !== "--ignore"));
 var COUNTED_LONG = /* @__PURE__ */ new Set(["--after", "--before", "--context", "--proximate"]);
 new Set([...SEARCH_LONG].filter((f) => !COUNTED_LONG.has(f)));
-function canonicalNotionId(value) {
-  const v = value.trim();
-  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
-  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
-  return null;
-}
-function notionAnchors(universe) {
-  if (universe === null || typeof universe !== "object" || Array.isArray(universe)) return { roots: [], broken: false };
-  const u = universe;
-  if (!Object.prototype.hasOwnProperty.call(u, "notion_roots")) return { roots: [], broken: false };
-  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true };
-  const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
-  return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
-}
 var DB_CLIENTS = /* @__PURE__ */ new Map([
   ["psql", { mode: "sql", sqlFlags: /^(-[^dhpUFPoTRLvw]*c|--command)$/, attachedSql: /^(?:-c|--command=)([\s\S]+)$/, unreadable: /^(-[A-Za-z]*f|--file|--file=.*)$/ }],
   ["mysql", { mode: "sql", sqlFlags: /^(-[^uphPSD]*e|--execute|--init-command)$/, attachedSql: /^(?:-e|--execute=|--init-command=)([\s\S]+)$/ }],
@@ -5758,6 +5807,10 @@ function judgeRsctConfigWrite(toolName, input, filePath, read = readOrNull) {
   }
   if (remembers2(beforeJson) && !remembers2(afterJson)) {
     return { block: true, reason: `this write would switch the project memory off ("memory" in .rsct.json); that is the developer's own edit` };
+  }
+  const loosening = auditorLoosening(beforeJson, afterJson);
+  if (loosening !== null) {
+    return { block: true, reason: `this write would ${loosening} ("auditor" in .rsct.json); that is the developer's own edit` };
   }
   if (afterJson !== null && beforeJson !== null) {
     const before = notionAnchors(beforeJson.universe);

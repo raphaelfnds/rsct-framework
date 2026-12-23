@@ -1,3 +1,4 @@
+import { effectiveAuditor } from './auditor-project.js'
 import { appendAuditEntry, auditFields } from './audit-log.js'
 import { recordConsumedApproval, validateDevApproval } from './dev-approval.js'
 import { gateDialogFooter } from './gate-dialog.js'
@@ -221,7 +222,7 @@ export function deferPhaseComplete(
     hints.push(
       `${input.phase} closed with no dialog (run alone): the developer approves it in its own dialog when back, before any commit. Next: rsct_phase_${recommended}_start.`,
     )
-    if (input.phase === 'test') hints.push(stopPointHint())
+    if (input.phase === 'test') hints.push(stopPointHint(effectiveAuditor(input.projectRoot).enabled))
   } else if (writeResult.reason === 'locked') {
     hints.push(`⚠ another session is editing phase-state.json (locked ${writeResult.lock_age_ms}ms ago). Nothing was closed; retry.`)
   } else {
@@ -250,8 +251,11 @@ export function deferPhaseComplete(
   }
 }
 
-export function stopPointHint(): string {
-  return 'Run alone: when the review work is done, STOP and tell the developer. Do not call rsct_phase_review_complete before the developer says they are back — its dialogs block every RSCT tool until they are answered, and it first asks for each phase closed on its own.'
+export function stopPointHint(auditorOn: boolean): string {
+  const done = auditorOn
+    ? 'when the review work is done (comments and dead code cleaned from the touched files, and rsct_auditor_run done for the reviewer role, which the REVIEW needs to close)'
+    : 'when the review work is done'
+  return `Run alone: ${done}, STOP and tell the developer. Do not call rsct_phase_review_complete before the developer says they are back — its dialogs block every RSCT tool until they are answered, and it first asks for each phase closed on its own.`
 }
 
 type PendingApprovalRejectKind = GateRejectKind | 'run_alone_rejected' | 'run_alone_state_write_failed' | 'run_alone_pending'

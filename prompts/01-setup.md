@@ -2378,7 +2378,11 @@ folder of the repository (the main worktree, or the repository root), which this
 project-relative block does not reach. Since 2.20.0 the server writes a
 `.rsct/.gitignore` there the first time it writes one of those files. It lists exactly
 those files and the ignore file itself, never `*`, so nothing else in that folder is
-hidden from git. Setup writes nothing there. Files that an older version left
+hidden from git. The auditor's records and frozen plans (#166) live in `.rsct/auditor/`
+of that same repository; the server writes a `.gitignore` holding `*` inside that
+folder before its first file, and this block lists it too for a project at the root of
+its repository. Setup writes
+nothing there. Files that an older version left
 committed in that repository stay tracked until you run `git rm --cached` on them (the
 2.20.0 migration note in `CHANGELOG.md` has the command).
 
@@ -2411,6 +2415,7 @@ spec_*.md
 .rsct/phase-state.json
 .rsct/phase-state.lock
 .rsct/reports/
+.rsct/auditor/
 
 # RSCT framework source clone — if the framework repo is cloned INTO the
 # project (a top-level "rsct-framework" dir) to invoke its prompts, ignore it
@@ -2678,6 +2683,22 @@ if [ "$HAS_NEW_BLOCK" = "yes" ]; then
       echo "  #73 backfill: added .claude/settings.local.json to existing RSCT .gitignore block"
     else
       echo "  ⚠ #73 backfill: .claude/settings.local.json insertion did not land — inspect $GITIGNORE manually" >&2
+    fi
+  fi
+  if ! tr -d '\r' < "$GITIGNORE" \
+       | awk '$0==".rsct/auditor/"{f=1} END{exit f?0:1}'; then
+    tr -d '\r' < "$GITIGNORE" > "${GITIGNORE}.lf"
+    awk -v b="$BEGIN_MARKER" -v e="$END_MARKER" \
+        'NR==FNR { if ($0==b) inblk=1; if ($0==e) inblk=0; if (inblk && substr($0,1,6)==".rsct/") last=FNR; next }
+         { print } FNR==last { print ".rsct/auditor/" }' "${GITIGNORE}.lf" "${GITIGNORE}.lf" \
+      > "${GITIGNORE}.tmp" && mv "${GITIGNORE}.tmp" "$GITIGNORE"
+    rm -f "${GITIGNORE}.lf"
+    if tr -d '\r' < "$GITIGNORE" \
+       | awk -v b="$BEGIN_MARKER" -v e="$END_MARKER" \
+           '$0==b{inblk=1} inblk && $0==".rsct/auditor/"{f=1} $0==e{inblk=0} END{exit f?0:1}'; then
+      echo "  #166 backfill: added .rsct/auditor/ to existing RSCT .gitignore block"
+    else
+      echo "  ⚠ #166 backfill: .rsct/auditor/ insertion did not land — inspect $GITIGNORE manually" >&2
     fi
   fi
 elif [ "$HAS_LEGACY_BLOCK" = "yes" ]; then

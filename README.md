@@ -858,7 +858,7 @@ quiet for good.
   accepted alias of `plan_<slug>.md` (same gitignore rule, same template)
   when the dev prefers the M3 "spec" wording
 - **`rsct-mcp` companion MCP server** (in [`mcp-server/`](mcp-server/README.md)) —
-  the mechanical recall + enforcement layer: **43 tools + 5 resources** spanning
+  the mechanical recall + enforcement layer: **46 tools + 5 resources** spanning
   Recall (M1), Enforcement (M2: §C-gated commit/push/merge + the SessionStart
   sanitizer hook + the `.rsct/audit.log` trail, whose routine entries are kept 10 days), the
   **R→S→V→C→T→REVIEW** phase machine + 6 personas + Tutor (M3 + DX-4), multi-repo
@@ -912,8 +912,8 @@ walk the surface end-to-end:
   the PreToolUse edit-scope, terminal and Notion governance guards + cross-platform OS dialog + audit log.
 - **M3 — Phase machine + V phase + personas + Tutor + issue capture:**
   17 tools across the RSCT cycle.
-- **Post-M3 — multi-repo, onboarding, REVIEW, plan-lifecycle-v2 (T1c/T2/T3 + DX) & project memory:**
-  12 more — `rsct_get_universe`, `rsct_universe_sync`, `rsct_get_topology`, `rsct_detect_onboarding`,
+- **Post-M3 — multi-repo, onboarding, REVIEW, plan-lifecycle-v2 (T1c/T2/T3 + DX), project memory & the auditor:**
+  15 more — `rsct_get_universe`, `rsct_universe_sync`, `rsct_get_topology`, `rsct_detect_onboarding`,
   `rsct_plan_authorize`/`_revoke`, `rsct_phase_review_start`/`_complete`,
   `rsct_plan_dispose` (keep|delete disposition for a plan's artifacts),
   `rsct_session_record` (a short record of the work, saved on this machine only after your
@@ -922,9 +922,13 @@ walk the surface end-to-end:
   what `documentation/knowledge/` and those records already say; read-only, off with the memory), and `rsct_audit` (a report that never gates: install drift, mechanical-layer health,
   open-phase age, and every plan at the project root; it writes only what the shared
   loaders do — the log line of a rejected `.rsct.json`, and the one-time copy
-  of an old audit log to the repository).
+  of an old audit log to the repository), `rsct_auditor_run` (a second model, set up by the developer
+  on this machine, checks the work of the current phase against the project's rules; off until the
+  project turns the auditor on), `rsct_auditor_self_review` (the agent does that role itself, the last
+  resort when the auditor fails; recorded as such, never as a verdict) and `rsct_auditor_release` (asks
+  the developer, in a dialog, to release a rejection of the auditor).
 
-That's **7 + 7 + 17 + 12 = 43 tools**. Smoke: ask Claude to call
+That's **7 + 7 + 17 + 15 = 46 tools**. Smoke: ask Claude to call
 `rsct_classify_task` with any task description and confirm the returned tier +
 `recommended_phases[]` is sensible.
 

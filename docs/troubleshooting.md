@@ -662,6 +662,100 @@ authorization never covers. Commit it with a per-action `dev_approval`; its dial
 token keeps its actions for the other commits. If you turned the memory off by hand, it counts as on until
 the commit that carries that change to `.rsct.json`.
 
+## A plan-token commit is refused with `auditor_changed`
+
+The commit switches the auditor off or loosens it in a `.rsct.json` (takes a tier out, or changes
+`local_only` or `require_eval`), which a batch authorization never covers. Commit it with a per-action
+`dev_approval`; its dialog names the change.
+
+## `rsct_phase_code_start` is refused with `auditor_plan_changed`
+
+The auditor is on, and the V of this `spec_ref` named another master plan than the `plan_slug` you passed.
+Pass the `plan_slug` the message names, or run the V again with the other plan.
+
+## A phase is refused with `auditor_verdict_missing`
+
+The auditor is on and covers the task's tier, and the role of this phase has no record for the plan or change
+as it is now (`pm` at the end of V, `qa` at the end of T, `reviewer` and the `qa` of the change the REVIEW
+started from at the end of REVIEW; the `pm` again at the code start). Call `rsct_auditor_run`; when it answers
+`fallback`, do the role with `rsct_auditor_self_review`. A record covers exact bytes: a file changed after the
+audit needs a new one. "The code changed after the T" means the REVIEW started from code the `qa` never saw:
+run the T again with its audit, then start the REVIEW again.
+
+## A phase is refused with `auditor_rejected`
+
+The auditor rejected the role with blocks that quote the project's rules. Fix each block and call
+`rsct_auditor_run` again; the next audit says whether each was resolved. If the developer decides to go on with
+a block open, `rsct_auditor_release` asks them in a dialog; with no desktop dialog there is no release. In the
+REVIEW, a rejected `qa` of the change it started from is settled in the T: discard the REVIEW
+(`rsct_phase_abandon`), run the T again, then start the REVIEW again.
+
+## A phase is refused with `auditor_plan_changed`
+
+The plan changed after the code start, or its frozen copy is gone or no longer matches (then it was set aside
+and `rsct_load_context` says so). The auditor checks the work against the plan the V approved: put the plan
+back, or run the V again and start the code phase again. The `Status` and `Last update` rows and the
+`## Approval` section can change freely.
+
+## A plan-token commit is refused with `auditor_unreviewed`
+
+With the auditor on, a batch authorization covers a commit only when each file it carries, at those exact bytes,
+is in a change of the task in `.rsct/phase-state.json`, since its last code start, that the reviewer role
+approved or the developer released. Its qa or reviewer done by the agent itself, a file changed after the
+verdict, a submodule pointer, a file mode or a new executable file makes the commit need a per-action
+`dev_approval`, whose dialog the developer answers.
+
+## `rsct_auditor_run` answers `fallback`
+
+The auditor could not do the role, and the work goes on with your own review (`rsct_auditor_self_review`).
+`causes[0].cause` says why:
+
+- `unconfigured`, `invalid_config`, `key_unreadable`: run `rsct-mcp auditor set` (or `show`, to see what is
+  wrong) in your own terminal.
+- `not_approved`: answer Yes in the approval window; in run alone no window opens, so approve it in a normal
+  session first.
+- `local_only`: the project allows only an auditor on this machine, and the one configured is not.
+- `not_measured`: the project sets `require_eval`, and no evaluation of a model exists yet.
+- `source_missing`: a source of the project's rules could not be read: the universe the project links to,
+  the Notion governance (no key saved, or part of it not read), or the frozen copy of the plan.
+- `change_moved`: a file of the change changed while RSCT read it. Call `rsct_auditor_run` again once nothing
+  is writing to the files.
+- `too_large_body`: the project's rules alone do not fit the model's context; choose a model with a larger
+  context. `too_large_change`: the change does not fit; the message names its largest files.
+- Any other cause is the server's (address, key, limit, time, invalid answers); `rsct-mcp auditor test`
+  shows it.
+
+`rsct_load_context` lists the roles the auditor did not do, so the fall is never silent.
+
+## `rsct_auditor_self_review` answers `not_yet`
+
+Your own review is taken only after `rsct_auditor_run` recorded that the auditor and the subagent failed for
+the change as it is now. Call `rsct_auditor_run` first; if you changed files since, call it again.
+
+## A commit is refused with `plan_trailer_in_message`
+
+With the auditor on, RSCT writes the `RSCT-Plan: sha256:<hash>` line itself, at the end of the message, and
+only for a task whose frozen plan has a hash (a plan or spec file) and a tier the auditor covers. Take the line out of the
+message, whatever its case or separator, and commit again: the dialog shows the message as git will record it.
+If the hints say the line did not land, a `commit-msg` hook removed it; the link to the plan stays on this
+machine only, so keep the hook from touching that line.
+
+## A merge, push or rebase is refused with `auditor_acceptance_missing`
+
+The integration brings commits linked to a plan (by their `RSCT-Plan` line or a link recorded on this machine)
+whose acceptance for this tip has no verdict. Call `rsct_auditor_run` with `role: 'acceptance'` and the
+`source` the refusal names; one call audits one plan, so call it again while the refusal names another. A new
+commit on the source needs a new acceptance. When the auditor cannot do the role, `rsct_auditor_self_review`
+with the same pair does it, and that counts. The override never covers a missing verdict.
+
+## A merge, push or rebase is refused with `auditor_acceptance_rejected`
+
+The auditor found that the delivery does not meet the plan. Fix each block, commit, and run the acceptance
+again. If the developer decides to integrate with the blocks open, retry with `override_auditor_acceptance:
+{ reason }` in the `dev_approval`: the dialog shows the blocks and your reason, and Yes records the override for
+this tree. `auditor_verdict_missing` instead means RSCT could not read what the acceptance needs (the
+repository, the commits, the auditor records or the frozen plan); the message says which.
+
 ## `/rsct-setup` or `/rsct-uninstall` is refused for naming Claude Code's memory folder
 
 With the project memory on, the terminal guard asks you before a command that names that folder, and refuses

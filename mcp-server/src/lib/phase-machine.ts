@@ -1,3 +1,4 @@
+import type { AuditorLockKind } from './auditor-locks.js'
 import { type RsctConfig } from './project-root.js'
 import { type FindingsGateRejectKind } from './findings.js'
 import { type RoadmapAnchorRejectKind } from './roadmap-anchor.js'
@@ -312,6 +313,7 @@ export type CompletePhaseRejectKind =
   | 'run_alone_pending'
   | RoadmapAnchorRejectKind
   | FindingsGateRejectKind
+  | AuditorLockKind
 
 export interface CompletePhaseResult {
   status: CompletePhaseStatus

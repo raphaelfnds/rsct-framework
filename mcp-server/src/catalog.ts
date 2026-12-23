@@ -130,6 +130,9 @@ import { tutorStepTool, tutorStepHandler } from './tools/tutor-step.js'
 import { sessionRecordTool, sessionRecordHandler } from './tools/session-record.js'
 import { memorySearchTool, memorySearchHandler } from './tools/memory-search.js'
 import { auditTool, auditHandler } from './tools/audit.js'
+import { auditorRunTool, auditorRunHandler } from './tools/auditor-run.js'
+import { auditorSelfReviewTool, auditorSelfReviewHandler } from './tools/auditor-self-review.js'
+import { auditorReleaseTool, auditorReleaseHandler } from './tools/auditor-release.js'
 
 type ToolHandler = (args: unknown) => Promise<unknown>
 
@@ -177,6 +180,9 @@ export const TOOLS: Tool[] = [
   auditTool,
   sessionRecordTool,
   memorySearchTool,
+  auditorRunTool,
+  auditorSelfReviewTool,
+  auditorReleaseTool,
 ]
 
 export const HANDLERS: Record<string, ToolHandler> = {
@@ -223,4 +229,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
   rsct_audit: auditHandler,
   rsct_session_record: sessionRecordHandler,
   rsct_memory_search: memorySearchHandler,
+  rsct_auditor_run: auditorRunHandler,
+  rsct_auditor_self_review: auditorSelfReviewHandler,
+  rsct_auditor_release: auditorReleaseHandler,
 }
