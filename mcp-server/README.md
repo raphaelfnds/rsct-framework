@@ -1108,8 +1108,14 @@ The `dev_approval` shape (validated by `lib/dev-approval.ts`):
   override_protected_branch?: { reason: string }  // INV-9 override path, audit-logged
   override_secrets_check?:     { reason: string }
   override_contract_surface?:  { reason: string }
+  override_auditor_acceptance?: { reason: string }  // push, merge and rebase only, with the auditor on (#166)
 }
 ```
+
+`override_auditor_acceptance` is accepted only by `rsct_request_push`, `rsct_request_merge` and
+`rsct_request_rebase`, and only while the auditor is on; anywhere else, or with the auditor off, the
+payload is refused as an unknown key. It overrides a recorded rejection of the acceptance, never a missing
+one (see [the acceptance](#the-acceptance-before-an-integration-166)).
 
 #### `rsct_request_commit`
 
@@ -1180,8 +1186,16 @@ Since 2.23.0 (ADR-039, ADR-040):
 - A list that cannot be written to its report is shown whole in the dialog (a dialog over its size
   limit is refused).
 
+- With the auditor on, a task whose frozen plan has a hash (a plan or spec file) and whose tier the auditor covers gets the
+  line `RSCT-Plan: sha256:<plan hash>` at the end of the commit message, joined to the last paragraph when
+  that is already a block of trailers. RSCT writes it, the dialog shows the message as git records it, and a
+  message that brings a line of its own with that key (any case, any separator) is refused
+  (`plan_trailer_in_message`). After the commit RSCT reads the message back and records `commit_bound`
+  (commit, tree, plan); a line a `commit-msg` hook removed is recorded as `tampered`, the hints say so, and
+  the link stays on this machine only.
+
 - Input: `project_root?`, `message`, `dev_approval?` (OPTIONAL — omit to use a plan token). The MCP surface has NO diff override — the secrets scan ALWAYS reads the real staged diff (the test-only diff seam is a function arg, not an MCP input).
-- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`, `'memory_changed'`, `'auditor_changed'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
+- Output: `status: 'committed' | 'committed_with_drift' | 'rejected' | 'mutation_failed'`, `authorized_via: 'dev_approval' | 'plan_token' | null`, `channel` (gate channel or `'plan_token'`), `sha_before`, `sha_after?`, `reject_kind?` (incl. `'protected_branch'`, `'secrets'`, `'run_alone_pending'`, `'plan_token_invalid'`, `'contract_surface'`, `'message_too_long'`, `'review_missing'`, `'comments_present'`, `'migration_reverted'`, `'review_drift'`, `'review_unreadable'`, `'dead_code_staged'`, `'secrets_unreadable'`, `'staged_paths_unreadable'`, `'staged_state_unreadable'`, `'staged_changed'`, `'programs_unreadable'`, `'programs_changed'`, `'programs_moved'`, `'universe_changed'`, `'memory_changed'`, `'auditor_changed'`, `'plan_trailer_in_message'`), `branch_check`, `secrets_check`, `contract_check`, `bootstrap_marker`, `plan_token?` (budget summary on token commits), `audit_path: string | null`, `audit_error: string | null`, `anti_replay_persisted: boolean | null`, `anti_replay_error: string | null`, `hints: string[]`
 - `hints[]` also carries **advisories** — reports that never gate, prepended ahead of the routine tail and present on rejected returns too. Two of them today:
   1. **Security-tier install drift** — an enforcement script under `.rsct/scripts/` is absent, is present with no hook entry pointing at it or with a guard entry in another form than `/rsct-setup` writes, or is an edit guard from a build that cannot block (2.2.0 to 2.12.3); or `"disableAllHooks": true` in the local, project or user settings switches every hook off. In each case what it enforces is not running. A script that merely *differs* from the shipped copy stays at the normal tier and is NOT an advisory. Carried by `rsct_request_commit`, `rsct_request_push`, `rsct_request_merge`, `rsct_request_rebase` and `rsct_plan_authorize`, and each of them also adds one line to its OS dialog — the one channel the agent cannot summarize away. A commit authorized by an active batch token lands with no dialog; the line was in the dialog that minted the token.
   2. **`.claude/settings.json` drift** (`rsct_request_commit` only) — the versioned settings file diverged from the baseline the SessionStart hook recorded and is not staged. Lists the new `permissions.allow[]` entries verbatim and offers three resolutions (stage / relocate to `settings.local.json` / discard). Report-only: it never stages, edits or discards, and it says nothing about a file you already staged.
@@ -1210,8 +1224,8 @@ attempt needs a fresh one. `rsct_request_push`, `rsct_request_merge` and
 Pushes the current branch if `dev_approval` is valid + branch is not
 protected (or `override_protected_branch` is set with reason).
 
-- Input: `project_root?`, `remote?` (default `origin` — must be a **configured remote name**; see below), `branch?` (default HEAD), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack?` (PH-5 — required only when the target branch is protected; rejects in chat if absent/incomplete, no OS dialog)
-- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved' | 'universe_push' | 'universe_not_synced' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Input: `project_root?`, `remote?` (default `origin` — must be a **configured remote name**; see below), `branch?` (default HEAD), `dev_approval` (`override_protected_branch`, `override_secrets_check` and `override_auditor_acceptance` when needed), `pre_merge_ack?` (PH-5 — required only when the target branch is protected; rejects in chat if absent/incomplete, no OS dialog)
+- Output: `status: 'pushed' | 'rejected' | 'mutation_failed'`, `branch`, `remote`, `push_urls` (credentials masked), `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'unsafe_push_target' | 'unknown_remote' | 'no_branch' | 'review_drift' | 'review_unreadable' | 'push_url_unreadable' | 'push_options_unreadable' | 'push_url_changed' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_changed' | 'programs_moved' | 'universe_push' | 'universe_not_synced' | 'roadmap_not_updated' | 'roadmap_line_invalid' | 'auditor_acceptance_missing' | 'auditor_acceptance_rejected' | 'auditor_verdict_missing'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
 
 **The universe (since 2.30.0, ADR-055).** In a multi-repo project the push fetches the linked universe
 before the dialog, and is refused (`universe_not_synced`) when that fails or was never approved: run
@@ -1275,8 +1289,8 @@ is refused (`hygiene_range_unreadable`), as merge and rebase are (ADR-036).
 Merges `source_branch` into the current branch (extra-strict — refuses
 force-pushy patterns by default).
 
-- Input: `project_root?`, `source_branch`, `no_ff?` (default true), `dev_approval` (`override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (PH-5 — REQUIRED; the pre-integration hygiene checklist; rejects in chat if absent/incomplete, no OS dialog), `allow_unrelated_histories?` (default false). There is no `target_branch` input: the target is the branch HEAD is on.
-- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'universe_not_synced' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
+- Input: `project_root?`, `source_branch`, `no_ff?` (default true), `dev_approval` (`override_protected_branch`, `override_secrets_check` and `override_auditor_acceptance` when needed), `pre_merge_ack` (PH-5 — REQUIRED; the pre-integration hygiene checklist; rejects in chat if absent/incomplete, no OS dialog), `allow_unrelated_histories?` (default false). There is no `target_branch` input: the target is the branch HEAD is on.
+- Output: `status: 'merged' | 'rejected' | 'mutation_failed'`, `source_branch`, `source_sha`, `target_branch`, `sha_before`, `sha_after?`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_merge`), `reject_kind?` (incl. `'protected_branch' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'detached_head' | 'same_branch' | 'unrelated_histories_without_override' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'universe_not_synced' | 'roadmap_not_updated' | 'roadmap_line_invalid' | 'auditor_acceptance_missing' | 'auditor_acceptance_rejected' | 'auditor_verdict_missing'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints` — same post-mutation failure surface as `rsct_request_commit`.
 
 In a multi-repo project the merge fetches the linked universe before the dialog, as a push does, and is
 refused (`universe_not_synced`) when that fails; the dialog lists the contract surfaces the merged
@@ -1308,8 +1322,8 @@ without committing it — commit it afterwards through `rsct_request_commit`.
 it always requires a `pre_merge_ack`. Runs INV-5 on the CURRENT branch, since
 rewriting a protected branch's history needs `override_protected_branch`.
 
-- Input: `project_root?`, `mode?` (`'rebase' | 'squash'`, default `'rebase'`), `ref`, `dev_approval` (`action_scope` starting with `rebase:` or `squash:`; `override_protected_branch` and `override_secrets_check` when needed), `pre_merge_ack` (REQUIRED)
-- Output: `status: 'rebased' | 'squashed' | 'rejected' | 'mutation_failed'`, `mode`, `ref`, `ref_sha`, `current_branch`, `sha_before`, `sha_after`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_rebase`), `reject_kind?` (incl. `'protected_branch' | 'detached_head' | 'same_ref' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`
+- Input: `project_root?`, `mode?` (`'rebase' | 'squash'`, default `'rebase'`), `ref`, `dev_approval` (`action_scope` starting with `rebase:` or `squash:`; `override_protected_branch`, `override_secrets_check` and `override_auditor_acceptance` when needed), `pre_merge_ack` (REQUIRED)
+- Output: `status: 'rebased' | 'squashed' | 'rejected' | 'mutation_failed'`, `mode`, `ref`, `ref_sha`, `current_branch`, `sha_before`, `sha_after`, `secrets_check` (`commits_scanned`, `findings_count`, `findings`, `override_used`, `after_rebase`), `reject_kind?` (incl. `'protected_branch' | 'detached_head' | 'same_ref' | 'pre_merge_ack_missing' | 'pre_merge_ack_incomplete' | 'hygiene_range_unreadable' | 'review_drift' | 'review_unreadable' | 'source_unreadable' | 'source_moved' | 'target_moved' | 'secrets' | 'secrets_unreadable' | 'programs_unreadable' | 'programs_moved' | 'roadmap_not_updated' | 'roadmap_line_invalid' | 'auditor_acceptance_missing' | 'auditor_acceptance_rejected' | 'auditor_verdict_missing'`), `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`
 
 Conflicts surface as `mutation_failed` carrying git's stderr; the working tree is
 left as git leaves it and nothing is force-pushed. `ref` is refused before git
@@ -1407,7 +1421,9 @@ agent: `pm` at the end of V (standard and complex tasks, on the plan named by th
 `reviewer` at the end of REVIEW (both on the frozen plan and the change: every file changed against HEAD, new
 files included, ignored files and `.rsct/` left out, hashed by path, status and blob).
 
-- Input: `project_root?`.
+- Input: `project_root?`, `role?` (only `'acceptance'`, and only with `source`), `source?` (the branch or commit
+  a merge, push or rebase integrates, up to 256 characters; only with `role`). Without them the role comes from
+  the phase.
 - Output: `status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'plan_changed' | 'approved' | 'rejected' | 'already_audited' | 'in_progress' | 'fallback' | 'record_failed'`, `role`, `artifact_hash`, `level`, `model`, `findings`, `findings_left_out`, `previous_blocks`, `report`, `causes`, `until`, `message`.
 - RSCT builds the package itself and the agent never sees it: the required body read at HEAD (the decisions,
   anti-decisions, business rules, roadmap, requirements, architecture and conventions), with the changes to
@@ -1446,7 +1462,8 @@ files included, ignored files and `.rsct/` left out, hashed by path, status and 
 The last resort: accepted only when `rsct_auditor_run` recorded that the auditor and the subagent both failed
 for the current change (`not_yet` otherwise, also when the change moved since then).
 
-- Input: `project_root?`, `review?`. The first call has no `review`; the second sends it (up to 20,000 characters).
+- Input: `project_root?`, `review?`, `role?`, `source?`. The first call has no `review`; the second sends it (up to
+  20,000 characters). `role` and `source` are the pair of `rsct_auditor_run`, for the acceptance.
 - Output: `status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'plan_changed' | 'already_audited' | 'not_yet' | 'package' | 'recorded' | 'record_failed'`, `role`, `artifact_hash`, `instructions`, `selection`, `left_out`, `left_out_total`, `change`, `change_left_out`, `previous_blocks`, `masked`, `notes`, `diff_file`, `how_to_submit`, `report`, `message`.
 - `selection` holds up to 30,000 characters of the rules, by section: the original request, the acceptance
   criteria and the roadmap item of the plan first, then the sections closest to the change (its words and the
@@ -1454,6 +1471,38 @@ for the current change (`not_yet` otherwise, also when the change moved since th
   RSCT wrote under `.rsct/auditor/self-review/` with the whole change, secrets masked.
 - The review goes to `.rsct/reports/` and is recorded as the agent's own (`self_review`): it never counts as
   a verdict.
+
+#### The acceptance before an integration (#166)
+
+With the auditor on, a merge, a push to a branch and a rebase or squash that rewrites a protected branch need
+the acceptance of each plan whose commits they bring: the auditor reads the frozen plan and what the
+integration brings, and says whether the delivery meets the plan.
+
+- **Which commits.** Those the source brings beyond what is already integrated: the default branch of the
+  reference remote (`origin`, else the only remote, else none) as `refs/remotes/<remote>/HEAD` says when it
+  names a protected branch, else the first protected branch it tracks (protected here means in the project's
+  working-copy `.rsct.json` and in every `.rsct.json` at HEAD from the project folder up, the defaults when there
+  is none); with no such ref, the whole history counts. A push also leaves out what the destination's tracking ref holds, only when the remote fetches from
+  where it pushes (the rule of its secrets scan). Every dialog names what counted as integrated, the remote ref
+  at its commit, even when that leaves nothing to audit. A commit belongs to a plan by
+  its `RSCT-Plan` line or by a `commit_bound` record on this machine. A plan whose tier the auditor does not
+  cover is left out; commits linked to no plan are not audited, and the dialog says how many there are.
+- **What the auditor gets.** The frozen plan; the change from where the work left the default branch (its
+  merge base, else a local protected branch other than the tip, else the whole tree) to the tip; the rules read
+  at the tip, with what this integration changes in them marked apart; and the list of commits, by plan. The
+  roadmap item has to be the one the plan names. A verdict is keyed by the tree of the tip and the plan, so any
+  new commit needs it again.
+- **Running it.** `rsct_auditor_run` with `role: 'acceptance'` and `source`, one plan per call, the newest with
+  no verdict first. When the auditor cannot do the role, the work goes on: `rsct_auditor_self_review` with the
+  same pair, and that review counts, said as such in the dialog.
+- **The gate.** With no verdict the integration is refused before any dialog (`auditor_acceptance_missing`);
+  a rejection refuses too (`auditor_acceptance_rejected`), and `override_auditor_acceptance` takes it to the
+  dialog, which shows the blocks and the agent's reason; Yes records `released` and `acceptance_overridden`.
+  The override never covers a missing verdict. Records that cannot be read refuse (`auditor_verdict_missing`)
+  whenever the integration brings a commit. The dialog also lists the auditor's notices not shown before.
+- **A push to a working branch** asks the acceptance only of a closed plan: one with open items in its
+  progress file is skipped, with a line in the dialog, and Yes records `acceptance_skipped`. A plan this
+  machine does not know counts as closed. A push to a protected branch, a merge and a rebase always ask.
 
 #### `rsct_auditor_release` (the developer releases a rejection, #166)
 

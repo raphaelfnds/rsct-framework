@@ -18,7 +18,7 @@ import {
   type GitState,
 } from '../lib/git.js'
 import { effectiveProtectedList, isProtectedBranch } from '../lib/branch-protection.js'
-import { DevApprovalSchema, recordConsumedApproval, type FabricationSignal } from '../lib/dev-approval.js'
+import { acceptanceOverride, approvalSchema, recordConsumedApproval, type FabricationSignal } from '../lib/dev-approval.js'
 import { appendAuditEntry, auditFields } from '../lib/audit-log.js'
 import { promptYesNo, type DialogOptions, type DialogResult } from '../lib/os-dialog.js'
 import { gateRequest, type GateChannel, type GateRejectKind } from '../lib/request-gate.js'
@@ -41,6 +41,9 @@ import { ackDialogLines, driftRefusal, readDriftLock, readHeadPosition, rescanLa
 import { checkRoadmap, type RoadmapCheckRejectKind } from '../lib/roadmap-check.js'
 import { scanCommits } from '../lib/staged-scan.js'
 import { compileExtraPatterns, type SecretFinding } from '../lib/secrets.js'
+import { acceptanceGate, type AcceptanceRejectKind } from '../lib/auditor-acceptance.js'
+import { effectiveAuditor } from '../lib/auditor-project.js'
+import type { AuditorRunDeps } from '../lib/auditor-run.js'
 
 export const requestRebaseInputSchema = z
   .object({
@@ -82,6 +85,7 @@ export type RequestRebaseRejectKind =
   | 'target_moved'
   | 'programs_unreadable'
   | 'programs_moved'
+  | AcceptanceRejectKind
   | RoadmapCheckRejectKind
 
 export interface RequestRebaseOutput {
@@ -113,6 +117,7 @@ export interface RequestRebaseOutput {
 }
 
 export interface RequestRebaseInternal {
+  auditorDeps?: AuditorRunDeps
   gitExecutor?: GitExecutor
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
   now?: Date
@@ -127,14 +132,14 @@ export interface RequestRebaseInternal {
 export const requestRebaseTool: Tool = {
   name: 'rsct_request_rebase',
   description:
-    "§C-gated rebase / squash — the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing — rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable).",
+    "§C-gated rebase / squash — the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing — rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). ACCEPTANCE (auditor on): the rebase or squash of a protected branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
   inputSchema: {
     type: 'object',
     properties: {
       project_root: { type: 'string', description: 'Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself — a subdirectory cannot present its own budget, lock or history for commits that land in the parent.' },
       mode: { type: 'string', enum: ['rebase', 'squash'], description: "'rebase' or 'squash' (default 'rebase')." },
       ref: { type: 'string', description: 'Upstream to rebase onto, or branch to squash-merge.' },
-      dev_approval: { type: 'object', description: 'dev_approval payload; action_scope starts with rebase: or squash:. override_protected_branch and override_secrets_check are listed in the dialog with their reasons.' },
+      dev_approval: { type: 'object', description: 'dev_approval payload; action_scope starts with rebase: or squash:. override_protected_branch, override_secrets_check and override_auditor_acceptance (auditor on) are listed in the dialog with their reasons.' },
       pre_merge_ack: preMergeAckJsonSchema,
     },
     required: ['ref', 'dev_approval'],
@@ -266,8 +271,9 @@ export async function requestRebaseHandler(
 
   const { list: protectedList } = effectiveProtectedList(config)
   const currentProtected = isProtectedBranch(currentBranch, protectedList)
-  const raw = DevApprovalSchema.safeParse(input.dev_approval)
-  const rawOverrides = raw.success ? { branch: raw.data.override_protected_branch, secrets: raw.data.override_secrets_check } : {}
+  const auditorOn = effectiveAuditor(projectRoot).enabled
+  const raw = approvalSchema(auditorOn).safeParse(input.dev_approval)
+  const rawOverrides = raw.success ? { branch: raw.data.override_protected_branch, secrets: raw.data.override_secrets_check, acceptance: auditorOn ? acceptanceOverride(input.dev_approval) : undefined } : {}
   if (raw.success && currentProtected && !rawOverrides.branch) {
     return reject('protected_branch', `branch '${currentLabel}' is protected — ${mode} rewrites its history; pass dev_approval.override_protected_branch: { reason } to proceed. No dialog was shown.`, { protected: true })
   }
@@ -320,6 +326,19 @@ export async function requestRebaseHandler(
     return reject('programs_unreadable', `${programs.reason}, so the hooks and programs git would run inside this ${mode} cannot be listed — nothing was changed and no dialog was shown.`, { protected: currentProtected })
   }
 
+  const acceptance = currentProtected
+    ? acceptanceGate(
+        projectRoot,
+        config ?? null,
+        { action: mode, source: input.ref, tip: pinned, exclude: [head], excludeLabel: `what ${currentBranch} already has`, mode: 'required', branch: currentBranch, override: rawOverrides.acceptance },
+        internal.auditorDeps,
+        gitExecutor,
+      )
+    : null
+  if (acceptance?.refusal) {
+    return reject(acceptance.refusal.reject_kind, acceptance.refusal.reason, { protected: currentProtected })
+  }
+
   const ack = ackDialogLines(input.pre_merge_ack)
   const facts = [
     `Approve ${mode} of '${specLabel(currentLabel, DIALOG_PATH_LIMIT)}' ${mode === 'rebase' ? 'onto' : 'from'} '${specLabel(input.ref, DIALOG_PATH_LIMIT)}'? (history-rewriting)`,
@@ -332,10 +351,13 @@ export async function requestRebaseHandler(
     ...programsDialogLines(projectRoot, 'rebase', mode, programs.read, programs.fresh),
     ...ack.facts,
     ...roadmap.facts,
+    ...(acceptance?.facts ?? []),
+    ...(acceptance !== null && acceptance.notices.text.length > 0 ? [acceptance.notices.text] : []),
   ]
   const reasons = [
     ...agentReasonLine('the protected branch', currentProtected ? rawOverrides.branch : undefined),
     ...agentReasonLine('the secret findings', findings.length > 0 ? rawOverrides.secrets : undefined),
+    ...(acceptance?.reasons ?? []),
     ...ack.note,
     ...roadmap.note,
   ]
@@ -354,7 +376,9 @@ export async function requestRebaseHandler(
     auditConfig: config?.audit,
     promptFn,
     now,
+    acceptAuditorOverride: auditorOn,
   })
+  acceptance?.afterDialog(gate.status === 'approved', gate.status === 'approved' ? gate.channel : null, gate.status === 'rejected' ? gate.reject_kind : null)
 
   if (gate.status === 'rejected') {
     return reject(gate.reject_kind, gate.reason, {

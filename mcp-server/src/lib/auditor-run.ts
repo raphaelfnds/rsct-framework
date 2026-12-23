@@ -42,9 +42,20 @@ const DETAIL_SHOWN = 500
 const EXCERPT_SHOWN = 300
 export const MAX_REVIEW_CHARS = 20_000
 
+export interface AcceptanceRange {
+  source: string
+  base: string | null
+  baseLabel: string
+  tip: string
+  tree: string
+  planHash: string
+  commits: { plan: string[]; other: string[]; unlinked: string[] }
+  subjects: ReadonlyMap<string, string>
+}
+
 export interface Target {
   role: AuditorRole
-  specSlug: string
+  specSlug: string | null
   tier: AuditorTier
   artifactHash: string
   plan: { plan: PlanPart | null; spec: PlanPart | null }
@@ -56,6 +67,7 @@ export interface Target {
   frozenAt: number
   auditor: EffectiveAuditor
   runAlone: boolean
+  range: AcceptanceRange | null
 }
 
 export type Unavailable = { status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'plan_changed'; message: string }
@@ -104,7 +116,7 @@ export function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: 
     const artifact = readPlanArtifact(projectRoot, state.verification?.plan_slug ?? null, specSlug)
     return {
       ok: true,
-      t: { role, specSlug, tier, artifactHash: artifact?.hash ?? planArtifactHash(null, null), plan: { plan: artifact?.plan ?? null, spec: artifact?.spec ?? null }, planMissing: artifact === null, change: null, repo, records: read.records, rejections: read.rejections, frozenAt: -1, auditor, runAlone },
+      t: { role, specSlug, tier, artifactHash: artifact?.hash ?? planArtifactHash(null, null), plan: { plan: artifact?.plan ?? null, spec: artifact?.spec ?? null }, planMissing: artifact === null, change: null, repo, records: read.records, rejections: read.rejections, frozenAt: -1, auditor, runAlone, range: null },
     }
   }
   const folder = planFolder(projectRoot)
@@ -149,12 +161,16 @@ export function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: 
   if (!manifest.ok) return { ok: false, status: 'unreadable', message: `RSCT could not read the change to audit: ${manifest.reason}.` }
   return {
     ok: true,
-    t: { role, specSlug, tier, artifactHash: manifest.hash, plan, planMissing: false, change: manifest.entries, repo, records: read.records, rejections: read.rejections, frozenAt, auditor, runAlone },
+    t: { role, specSlug, tier, artifactHash: manifest.hash, plan, planMissing: false, change: manifest.entries, repo, records: read.records, rejections: read.rejections, frozenAt, auditor, runAlone, range: null },
   }
 }
 
+export function sameSlug(recorded: unknown, t: Pick<Target, 'role' | 'specSlug'>): boolean {
+  return t.role === 'acceptance' || recorded === t.specSlug
+}
+
 function sameTarget(r: AuditorRecord, t: Target): boolean {
-  return r.spec_slug === t.specSlug && r.role === t.role && r.artifact_hash === t.artifactHash
+  return sameSlug(r.spec_slug, t) && r.role === t.role && r.artifact_hash === t.artifactHash
 }
 
 function committedConfig(repo: SweepRepo): RsctConfig | null {
@@ -184,6 +200,7 @@ function packageInput(projectRoot: string, config: RsctConfig | null, t: Target,
     extra: compileExtraPatterns([...(config?.secrets_extra_patterns ?? []), ...(committed?.secrets_extra_patterns ?? [])]).compiled,
     memory: memoryEnabled(config),
     sources,
+    range: t.range,
     ...(deps.random !== undefined && { random: deps.random }),
   }
 }
@@ -215,7 +232,7 @@ async function levelOne(projectRoot: string, config: RsctConfig | null, t: Targe
     ...(deps.nodeVersion !== undefined && { nodeVersion: deps.nodeVersion }),
     ...(deps.sleep !== undefined && { sleep: deps.sleep }),
   })
-  const check = checkVerdict({ role: t.role, rules: ruleIndex(built.pkg.rules), roadmapItem: t.role === 'pm' ? expectedRoadmapItem(t.plan) : null, previous })
+  const check = checkVerdict({ role: t.role, rules: ruleIndex(built.pkg.rules), roadmapItem: t.role === 'pm' || t.role === 'acceptance' ? expectedRoadmapItem(t.plan) : null, previous })
   const result = await requestVerdict(provider, { system: built.pkg.system, user: built.pkg.user }, () => takeDailyCall(approved.config.daily_limit, home, nowOf(deps)), check)
   if (!result.ok) return { ok: false, cause: result.failure, detail: auditorFailureMessage(result.failure), model }
   const body = {
@@ -234,7 +251,8 @@ async function levelOne(projectRoot: string, config: RsctConfig | null, t: Targe
     decision: result.verdict.decision,
     findings: result.verdict.findings,
     previous_blocks: previous.length === 0 ? null : previous.map((p) => ({ title: p.title, resolved: result.verdict.previous_blocks.find((b) => b.id === p.id)?.resolved === true })),
-    manifest: t.change === null ? null : writeManifest(projectRoot, t.change),
+    manifest: t.change === null || t.range !== null ? null : writeManifest(projectRoot, t.change),
+    ...(t.range !== null && { plan_hash: t.range.planHash, tree: t.range.tree }),
   }
   return { ok: true, verdict: result.verdict, body, model, masked: built.pkg.masked }
 }
@@ -281,7 +299,8 @@ function verdictReport(t: Target, body: Record<string, unknown>, verdict: Audito
   return [
     `# RSCT auditor — ${t.role}`,
     '',
-    `- Task: ${t.specSlug}`,
+    `- Task: ${t.specSlug ?? 'not known on this machine'}`,
+    ...(t.range !== null ? [`- Plan (sha256): ${t.range.planHash}`, `- Integrated: ${t.range.source} at ${t.range.tip} (tree ${t.range.tree}), from ${t.range.base ?? 'the whole tree'}`] : []),
     `- Change audited (sha256): ${t.artifactHash}`,
     `- Auditor: ${String(body.provider)} / ${String(body.model)} (level 1)`,
     `- Decision: ${verdict.decision}`,
@@ -311,13 +330,26 @@ function shown(findings: readonly ShownFinding[]): { list: ShownFinding[]; leftO
   return { list, leftOut: findings.length - list.length }
 }
 
-export async function runAuditor(projectRoot: string, config: RsctConfig | null, deps: AuditorRunDeps = {}): Promise<RunOutcome> {
-  const target = resolveTarget(projectRoot, deps)
-  if (!target.ok) return { status: target.status, message: target.message }
-  const t = target.t
-  const anchored = t.rejections.find((a) => a.spec_slug === t.specSlug && a.role === t.role && a.artifact_hash === t.artifactHash)
+export type ResolvedTarget = { ok: true; t: Target } | ({ ok: false } & Unavailable)
+
+function releaseHint(t: Target): string {
+  return t.role === 'acceptance'
+    ? 'Only the developer can override it, in the dialog of the merge, rebase or push (dev_approval.override_auditor_acceptance).'
+    : 'Only the developer can release a rejection (rsct_auditor_release).'
+}
+
+function fixHint(t: Target): string {
+  return t.role === 'acceptance'
+    ? 'fix each block in new commits (the acceptance is keyed by the tree), then call rsct_auditor_run with role "acceptance" again'
+    : 'fix each block, then call rsct_auditor_run again'
+}
+
+export async function runAuditor(projectRoot: string, config: RsctConfig | null, deps: AuditorRunDeps = {}, resolved: ResolvedTarget = resolveTarget(projectRoot, deps)): Promise<RunOutcome> {
+  if (!resolved.ok) return { status: resolved.status, message: resolved.message }
+  const t = resolved.t
+  const anchored = t.rejections.find((a) => sameSlug(a.spec_slug, t) && a.role === t.role && a.artifact_hash === t.artifactHash)
   if (anchored !== undefined) {
-    return { status: 'already_audited', role: t.role, artifact_hash: t.artifactHash, decision: 'reject', at: String(anchored.at), message: `This change was already rejected for the ${t.role} role. A valid verdict is final for the same change: fix the blocks to audit it again, or ask the developer to release the rejection (rsct_auditor_release).` }
+    return { status: 'already_audited', role: t.role, artifact_hash: t.artifactHash, decision: 'reject', at: String(anchored.at), message: `This change was already rejected for the ${t.role} role. A valid verdict is final for the same change: ${fixHint(t)}. ${releaseHint(t)}` }
   }
   const mine = t.records.map((r, i) => ({ r, i })).filter(({ r }) => sameTarget(r, t))
   const done = mine.filter(({ r }) => r.type === 'verdict').at(-1)
@@ -328,7 +360,7 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
   if (started !== undefined && typeof started.r.until === 'string' && Date.parse(started.r.until) > nowOf(deps).getTime() && !mine.some(({ r, i }) => i > started.i && r.type === 'fallback')) {
     return { status: 'in_progress', role: t.role, artifact_hash: t.artifactHash, until: started.r.until, message: `An audit of this change for the ${t.role} role is already running (until ${started.r.until} at the latest). Wait for it instead of calling again.` }
   }
-  const previous = previousBlocks(t.records, t.role, t.specSlug)
+  const previous = previousBlocks(t.records, t.role, t.specSlug, t.range?.planHash ?? null)
   const one = await levelOne(projectRoot, config, t, previous, deps)
   if ('recordFailed' in one) return { status: 'record_failed', message: `The auditor records could not be written (${one.recordFailed}), so nothing was sent.` }
   if (one.ok) {
@@ -349,7 +381,7 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
       previous_blocks: one.body.previous_blocks as Array<{ title: string; resolved: boolean }> | null,
       report,
       message: rejected
-        ? `The auditor (${one.model}) rejected this ${t.role} step: fix each block, then call rsct_auditor_run again; the next audit checks whether each block was resolved. Only the developer can release a rejection (rsct_auditor_release).${kept.ok ? '' : ` ⚠ The rejection could not be kept in the key folder (${kept.reason}): tell the developer, since deleting the auditor records would now allow a new audit of this change.`}`
+        ? `The auditor (${one.model}) rejected this ${t.role} step: ${fixHint(t)}; the next audit checks whether each block was resolved. ${releaseHint(t)}${kept.ok ? '' : ` ⚠ The rejection could not be kept in the key folder (${kept.reason}): tell the developer, since deleting the auditor records would now allow a new audit of this change.`}`
         : `The auditor (${one.model}) approved this ${t.role} step.`,
     }
   }
@@ -361,7 +393,7 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
     const fell = appendAuditorRecord(projectRoot, 'fallback', t.specSlug, { role: t.role, artifact_hash: t.artifactHash, from_level: i + 1, to_level: i + 2, cause: c.cause }, recordDeps(deps))
     if (!fell.ok) return { status: 'record_failed', message: `The fall to the next level could not be recorded (${fell.reason}). Call rsct_auditor_run again.` }
   }
-  const noticed = addAuditorNotice(projectIdentity(projectRoot), { at: nowOf(deps).toISOString(), spec_slug: t.specSlug, role: t.role, artifact_hash: t.artifactHash, cause: one.cause, model: one.model, level: 3 }, deps.home ?? auditorHome())
+  const noticed = addAuditorNotice(projectIdentity(projectRoot), { at: nowOf(deps).toISOString(), spec_slug: t.specSlug ?? '', role: t.role, artifact_hash: t.artifactHash, cause: one.cause, model: one.model, level: 3 }, deps.home ?? auditorHome())
   const told = noticed.ok ? 'This is recorded and the developer will see it.' : `This is recorded, but the notice for the developer could not be written (${noticed.reason}): tell the developer yourself.`
   return {
     status: 'fallback',
@@ -369,7 +401,7 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
     artifact_hash: t.artifactHash,
     level: 3,
     causes,
-    message: `The auditor could not do the ${t.role} role (${one.cause}: ${one.detail}). ${told} Do the role yourself now: call rsct_auditor_self_review to get the role instructions and the project context, review, then call it again with your review.`,
+    message: `The auditor could not do the ${t.role} role (${one.cause}: ${one.detail}). ${told} Do the role yourself now: call rsct_auditor_self_review${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''} to get the role instructions and the project context, review, then call it again with your review.`,
   }
 }
 
@@ -393,17 +425,16 @@ function writeDiffFile(projectRoot: string, t: Target, diff: string): string | n
   }
 }
 
-export async function selfReview(projectRoot: string, config: RsctConfig | null, review: string | undefined, deps: AuditorRunDeps = {}): Promise<SelfReviewOutcome> {
-  const target = resolveTarget(projectRoot, deps)
-  if (!target.ok) return { status: target.status, message: target.message }
-  const t = target.t
+export async function selfReview(projectRoot: string, config: RsctConfig | null, review: string | undefined, deps: AuditorRunDeps = {}, resolved: ResolvedTarget = resolveTarget(projectRoot, deps)): Promise<SelfReviewOutcome> {
+  if (!resolved.ok) return { status: resolved.status, message: resolved.message }
+  const t = resolved.t
   const mine = t.records.filter((r) => sameTarget(r, t))
   if (mine.some((r) => r.type === 'verdict')) return { status: 'already_audited', message: `This change already has a verdict for the ${t.role} role: rsct_auditor_run shows it.` }
   const fell = (from: number): boolean => mine.some((r) => r.type === 'fallback' && r.from_level === from)
   if (!fell(1) || !fell(2)) {
-    return { status: 'not_yet', message: `Call rsct_auditor_run first. Your own review is the last resort, taken only after the auditor and the subagent both failed for this exact change${mine.some((r) => r.type === 'fallback') ? '' : ' (the change may have moved since the last run)'}.` }
+    return { status: 'not_yet', message: `Call rsct_auditor_run${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''} first. Your own review is the last resort, taken only after the auditor and the subagent both failed for this exact change${mine.some((r) => r.type === 'fallback') ? '' : ' (the change may have moved since the last run)'}.` }
   }
-  const previous = previousBlocks(t.records, t.role, t.specSlug)
+  const previous = previousBlocks(t.records, t.role, t.specSlug, t.range?.planHash ?? null)
   if (review === undefined) {
     const pkg = await buildSelfReviewPackage(packageInput(projectRoot, config, t, previous, deps))
     const { diff, ...rest } = pkg
@@ -420,13 +451,13 @@ export async function selfReview(projectRoot: string, config: RsctConfig | null,
   const report = writeReport(
     projectRoot,
     `auditor-${stamp(nowOf(deps))}-${t.role}-self.md`,
-    [`# RSCT auditor — ${t.role}, reviewed by the agent itself`, '', `- Task: ${t.specSlug}`, `- Change reviewed (sha256): ${t.artifactHash}`, '- Without guarantee: the auditor and the subagent both failed for this change.', '', '## Review', '', text, ''].join('\n'),
+    [`# RSCT auditor — ${t.role}, reviewed by the agent itself`, '', `- Task: ${t.specSlug ?? 'not known on this machine'}`, `- Change reviewed (sha256): ${t.artifactHash}`, '- Without guarantee: the auditor and the subagent both failed for this change.', '', '## Review', '', text, ''].join('\n'),
   )
   const recorded = appendAuditorRecord(
     projectRoot,
     'self_review',
     t.specSlug,
-    { role: t.role, artifact_hash: t.artifactHash, text_sha256: createHash('sha256').update(text, 'utf8').digest('hex'), report },
+    { role: t.role, artifact_hash: t.artifactHash, text_sha256: createHash('sha256').update(text, 'utf8').digest('hex'), report, ...(t.range !== null && { plan_hash: t.range.planHash }) },
     recordDeps(deps),
   )
   if (!recorded.ok) return { status: 'record_failed', message: `Your review could not be recorded (${recorded.reason}).` }

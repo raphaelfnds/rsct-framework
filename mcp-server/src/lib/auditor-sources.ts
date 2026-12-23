@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PlanPart } from './auditor-hash.js'
-import { readHeadFile, readWorkingDiff, type SweepRepo } from './comment-sweep/git-reads.js'
+import { readHeadFile, readRangeDiff, readWorkingDiff, type SweepRepo } from './comment-sweep/git-reads.js'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
 import { defaultGovernanceGit, getGovernedUniverse, governanceCeiling, nearestGitDir, parseBatch, type GovernanceGit } from './governance-source.js'
 import { ALWAYS_WHOLE } from './memory-search.js'
@@ -122,21 +122,29 @@ async function readGovernance(projectRoot: string, deps: SourceDeps, rules: Rule
   return null
 }
 
-export async function readRuleSources(projectRoot: string, repo: SweepRepo, plan: { plan: PlanPart | null; spec: PlanPart | null }, deps: SourceDeps): Promise<SourcesRead> {
+export interface RuleRange {
+  base: string | null
+  tip: string
+}
+
+export async function readRuleSources(projectRoot: string, repo: SweepRepo, plan: { plan: PlanPart | null; spec: PlanPart | null }, deps: SourceDeps, range: RuleRange | null = null): Promise<SourcesRead> {
   const rules: RuleSource[] = []
   const notes: string[] = []
   const done = (missing: string | null, uncommitted = ''): SourcesRead => ({ rules, uncommitted, missing, notes })
+  const at: SweepRepo = range === null ? repo : { ...repo, headCommit: range.tip }
+  const where = range === null ? 'HEAD' : 'the commit being integrated'
   const bodyPaths: string[] = []
   for (const rel of ALWAYS_WHOLE) {
     const path = `${repo.prefix}${rel}`
-    const head = readHeadFile(repo, path)
-    if (head.state === 'failed') return done(`git could not read ${rel} at HEAD`)
-    if (head.state === 'present') rules.push(rule(rel, 'body', head.text, repo.headCommit))
-    if (head.state === 'present' || existsSync(join(repo.toplevel, path))) bodyPaths.push(path)
+    const head = readHeadFile(at, path)
+    if (head.state === 'failed') return done(`git could not read ${rel} at ${where}`)
+    if (head.state === 'present') rules.push(rule(rel, 'body', head.text, at.headCommit))
+    if (range !== null || head.state === 'present' || existsSync(join(repo.toplevel, path))) bodyPaths.push(path)
   }
-  const working = readWorkingDiff(repo, bodyPaths)
-  if (working === null || working.failed.length > 0) return done('git could not compare the rule files with HEAD')
+  const working = range === null ? readWorkingDiff(repo, bodyPaths) : null
+  const changes = range === null ? (working === null || working.failed.length > 0 ? null : working) : readRangeDiff(repo, range.base, range.tip, bodyPaths)
+  if (changes === null) return done(`git could not compare the rule files with ${range === null ? 'HEAD' : 'where the work left the default branch'}`)
   for (const part of [plan.plan, plan.spec]) if (part !== null) rules.push(rule(part.name, 'plan', part.text, null))
   const missing = await readGovernance(projectRoot, deps, rules, notes)
-  return done(missing, lf(working.diff))
+  return done(missing, lf(changes.diff))
 }

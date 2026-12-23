@@ -71,13 +71,15 @@ function findingsOf(record: AuditorRecord): Finding[] {
   return Array.isArray(record.findings) ? (record.findings as Finding[]) : []
 }
 
-export function previousBlocks(records: readonly AuditorRecord[], role: AuditorRole, specSlug: string): PreviousBlock[] {
+export function previousBlocks(records: readonly AuditorRecord[], role: AuditorRole, specSlug: string | null, planHash: string | null = null): PreviousBlock[] {
   let start = 0
-  records.forEach((r, i) => {
-    if (r.type === 'plan_frozen' && r.spec_slug === specSlug) start = i + 1
-  })
+  if (role !== 'acceptance') {
+    records.forEach((r, i) => {
+      if (r.type === 'plan_frozen' && r.spec_slug === specSlug) start = i + 1
+    })
+  }
   const scoped = records.slice(start)
-  const last = scoped.filter((r) => r.type === 'verdict' && r.spec_slug === specSlug && r.role === role).at(-1)
+  const last = scoped.filter((r) => r.type === 'verdict' && r.role === role && (role === 'acceptance' ? r.plan_hash === planHash : r.spec_slug === specSlug)).at(-1)
   if (last === undefined || last.decision !== 'reject') return []
   if (scoped.some((r) => r.type === 'released' && r.verdict_sig === last.sig)) return []
   return findingsOf(last)

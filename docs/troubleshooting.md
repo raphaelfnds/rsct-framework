@@ -732,6 +732,30 @@ The auditor could not do the role, and the work goes on with your own review (`r
 Your own review is taken only after `rsct_auditor_run` recorded that the auditor and the subagent failed for
 the change as it is now. Call `rsct_auditor_run` first; if you changed files since, call it again.
 
+## A commit is refused with `plan_trailer_in_message`
+
+With the auditor on, RSCT writes the `RSCT-Plan: sha256:<hash>` line itself, at the end of the message, and
+only for a task whose frozen plan has a hash (a plan or spec file) and a tier the auditor covers. Take the line out of the
+message, whatever its case or separator, and commit again: the dialog shows the message as git will record it.
+If the hints say the line did not land, a `commit-msg` hook removed it; the link to the plan stays on this
+machine only, so keep the hook from touching that line.
+
+## A merge, push or rebase is refused with `auditor_acceptance_missing`
+
+The integration brings commits linked to a plan (by their `RSCT-Plan` line or a link recorded on this machine)
+whose acceptance for this tip has no verdict. Call `rsct_auditor_run` with `role: 'acceptance'` and the
+`source` the refusal names; one call audits one plan, so call it again while the refusal names another. A new
+commit on the source needs a new acceptance. When the auditor cannot do the role, `rsct_auditor_self_review`
+with the same pair does it, and that counts. The override never covers a missing verdict.
+
+## A merge, push or rebase is refused with `auditor_acceptance_rejected`
+
+The auditor found that the delivery does not meet the plan. Fix each block, commit, and run the acceptance
+again. If the developer decides to integrate with the blocks open, retry with `override_auditor_acceptance:
+{ reason }` in the `dev_approval`: the dialog shows the blocks and your reason, and Yes records the override for
+this tree. `auditor_verdict_missing` instead means RSCT could not read what the acceptance needs (the
+repository, the commits, the auditor records or the frozen plan); the message says which.
+
 ## `/rsct-setup` or `/rsct-uninstall` is refused for naming Claude Code's memory folder
 
 With the project memory on, the terminal guard asks you before a command that names that folder, and refuses

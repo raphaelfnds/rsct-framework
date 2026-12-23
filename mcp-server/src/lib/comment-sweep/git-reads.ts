@@ -286,6 +286,27 @@ function keepSections(diff: string, keep: ReadonlySet<string>): string {
 
 const DIFF_CONFIG = ['-c', 'core.quotePath=false', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.relative=false', '-c', 'color.ui=never']
 
+function batchedDiff(git: (args: string[]) => Buffer | null, diffArgs: (batch: readonly string[], extra: readonly string[]) => string[], paths: readonly string[]): { diff: string; binary: string[] } | null {
+  const listed = [...paths].sort()
+  const binary: string[] = []
+  const parts: string[] = []
+  for (let i = 0; i < listed.length; i += ADD_BATCH) {
+    const batch = listed.slice(i, i + ADD_BATCH)
+    const stats = nulList(git(diffArgs(batch, ['--numstat', '-z'])))
+    if (stats === null) return null
+    const inBatch = new Set(batch)
+    const statPaths = stats.map((r) => r.split('\t').slice(2).join('\t'))
+    const isBinary = new Set(stats.filter((r) => r.startsWith('-\t-\t')).map((r) => r.slice(4)))
+    binary.push(...batch.filter((p) => isBinary.has(p)))
+    const textual = batch.filter((p) => !isBinary.has(p))
+    if (textual.length === 0) continue
+    const out = text(git(diffArgs(textual, ['--text', '-U3'])))
+    if (out === null) return null
+    parts.push(statPaths.every((p) => inBatch.has(p)) ? out : keepSections(out, new Set(textual)))
+  }
+  return { diff: parts.join(''), binary }
+}
+
 export function readWorkingDiff(repo: SweepRepo, paths: readonly string[], removed: readonly string[] = []): WorkingDiff | null {
   if (paths.length === 0 && removed.length === 0) return { diff: '', binary: [], failed: [], blobs: new Map<string, string>() }
   const base = repo.headCommit ?? emptyTree(repo)
@@ -295,27 +316,49 @@ export function readWorkingDiff(repo: SweepRepo, paths: readonly string[], remov
       ...DIFF_CONFIG, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', ...extra, base, '--', ...batch,
     ]
     const readable = paths.filter((p) => !failed.includes(p))
-    const listed = [...readable, ...removed.filter((p) => !failed.includes(p))].sort()
-    const binary: string[] = []
-    const parts: string[] = []
-    for (let i = 0; i < listed.length; i += ADD_BATCH) {
-      const batch = listed.slice(i, i + ADD_BATCH)
-      const stats = nulList(git(diffArgs(batch, ['--numstat', '-z'])))
-      if (stats === null) return null
-      const inBatch = new Set(batch)
-      const statPaths = stats.map((r) => r.split('\t').slice(2).join('\t'))
-      const isBinary = new Set(stats.filter((r) => r.startsWith('-\t-\t')).map((r) => r.slice(4)))
-      binary.push(...batch.filter((p) => isBinary.has(p)))
-      const textual = batch.filter((p) => !isBinary.has(p))
-      if (textual.length === 0) continue
-      const out = text(git(diffArgs(textual, ['--text', '-U3'])))
-      if (out === null) return null
-      parts.push(statPaths.every((p) => inBatch.has(p)) ? out : keepSections(out, new Set(textual)))
-    }
+    const done = batchedDiff(git, diffArgs, [...readable, ...removed.filter((p) => !failed.includes(p))])
+    if (done === null) return null
     const blobs = indexBlobs(git, readable)
     if (blobs === null) return null
-    return { diff: parts.join(''), binary, failed: [...failed], blobs }
+    return { diff: done.diff, binary: done.binary, failed: [...failed], blobs }
   }, removed)
+}
+
+export interface RangeEntry {
+  path: string
+  status: TouchedStatus
+  blob: string
+  gitlink: boolean
+}
+
+const RAW_STATUS: Readonly<Record<string, TouchedStatus>> = { A: 'added', M: 'modified', T: 'modified', D: 'deleted' }
+
+export function readRangeEntries(repo: SweepRepo, base: string | null, tip: string): RangeEntry[] | null {
+  const from = base ?? emptyTree(repo)
+  if (!from) return null
+  const fields = nulList(safeGitBuffer(repo.toplevel, ['--no-replace-objects', 'diff-tree', '-r', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', from, tip]))
+  if (fields === null) return null
+  const entries: RangeEntry[] = []
+  for (let i = 0; i < fields.length; i += 2) {
+    const meta = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([AMTD])$/.exec(fields[i]!)
+    const path = fields[i + 1]
+    if (meta === null || path === undefined) return null
+    const status = RAW_STATUS[meta[5]!]!
+    const deleted = status === 'deleted'
+    entries.push({ path, status, blob: deleted ? meta[3]! : meta[4]!, gitlink: (deleted ? meta[1] : meta[2]) === GITLINK_MODE })
+  }
+  return entries
+}
+
+export function readRangeDiff(repo: SweepRepo, base: string | null, tip: string, paths: readonly string[]): { diff: string; binary: string[] } | null {
+  if (paths.length === 0) return { diff: '', binary: [] }
+  const from = base ?? emptyTree(repo)
+  if (!from) return null
+  const git = (args: string[]): Buffer | null => safeGitBuffer(repo.toplevel, ['--no-replace-objects', '--literal-pathspecs', ...args])
+  const diffArgs = (batch: readonly string[], extra: readonly string[]): string[] => [
+    ...DIFF_CONFIG, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', ...extra, from, tip, '--', ...batch,
+  ]
+  return batchedDiff(git, diffArgs, paths)
 }
 
 function verifyObject(repo: SweepRepo, spec: string): string | null {

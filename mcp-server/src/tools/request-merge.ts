@@ -22,7 +22,8 @@ import {
   isProtectedBranch,
 } from '../lib/branch-protection.js'
 import {
-  DevApprovalSchema,
+  acceptanceOverride,
+  approvalSchema,
   recordConsumedApproval,
   type FabricationSignal,
 } from '../lib/dev-approval.js'
@@ -73,6 +74,9 @@ import {
 import { checkRoadmap, type RoadmapCheckRejectKind } from '../lib/roadmap-check.js'
 import { scanCommits } from '../lib/staged-scan.js'
 import { compileExtraPatterns, type SecretFinding } from '../lib/secrets.js'
+import { acceptanceGate, type AcceptanceRejectKind } from '../lib/auditor-acceptance.js'
+import { effectiveAuditor } from '../lib/auditor-project.js'
+import type { AuditorRunDeps } from '../lib/auditor-run.js'
 
 export const requestMergeInputSchema = z
   .object({
@@ -133,6 +137,7 @@ export type RequestMergeRejectKind =
   | 'programs_unreadable'
   | 'programs_moved'
   | 'universe_not_synced'
+  | AcceptanceRejectKind
   | RoadmapCheckRejectKind
 
 export interface RequestMergeOutput {
@@ -166,6 +171,7 @@ export interface RequestMergeOutput {
 }
 
 export interface RequestMergeInternal {
+  auditorDeps?: AuditorRunDeps
   gitExecutor?: GitExecutor
   universeFetcher?: UniverseFetcher
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
@@ -181,7 +187,7 @@ export interface RequestMergeInternal {
 export const requestMergeTool: Tool = {
   name: 'rsct_request_merge',
   description:
-    "§C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). In a multi-repo project the linked universe is fetched before the dialog and the merge is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the merged commits touch.",
+    "§C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). In a multi-repo project the linked universe is fetched before the dialog and the merge is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the merged commits touch. ACCEPTANCE (auditor on): the merge needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
   inputSchema: {
     type: 'object',
     properties: {
@@ -204,7 +210,7 @@ export const requestMergeTool: Tool = {
       },
       dev_approval: {
         type: 'object',
-        description: 'dev_approval payload. override_protected_branch and override_secrets_check are listed in the dialog with their reasons.',
+        description: 'dev_approval payload. override_protected_branch, override_secrets_check and override_auditor_acceptance (auditor on) are listed in the dialog with their reasons.',
       },
       pre_merge_ack: preMergeAckJsonSchema,
     },
@@ -340,8 +346,9 @@ export async function requestMergeHandler(
 
   const { list: protectedList } = effectiveProtectedList(config)
   const targetProtected = isProtectedBranch(targetBranch, protectedList)
-  const raw = DevApprovalSchema.safeParse(input.dev_approval)
-  const rawOverrides = raw.success ? { branch: raw.data.override_protected_branch, secrets: raw.data.override_secrets_check } : {}
+  const auditorOn = effectiveAuditor(projectRoot).enabled
+  const raw = approvalSchema(auditorOn).safeParse(input.dev_approval)
+  const rawOverrides = raw.success ? { branch: raw.data.override_protected_branch, secrets: raw.data.override_secrets_check, acceptance: auditorOn ? acceptanceOverride(input.dev_approval) : undefined } : {}
   if (raw.success && allow_unrelated_histories && !rawOverrides.branch) {
     return reject('unrelated_histories_without_override', '--allow-unrelated-histories is force-like and requires dev_approval.override_protected_branch: { reason }. No dialog was shown.')
   }
@@ -401,6 +408,17 @@ export async function requestMergeHandler(
     return reject('programs_unreadable', `${programs.reason}, so the hooks and programs git would run inside this merge cannot be listed — nothing was merged and no dialog was shown.`, { protected: targetProtected })
   }
 
+  const acceptance = acceptanceGate(
+    projectRoot,
+    config ?? null,
+    { action: 'merge', source: input.source_branch, tip: pinned, exclude: [head], excludeLabel: `what ${targetBranch} already has`, mode: 'required', branch: targetBranch, override: rawOverrides.acceptance },
+    internal.auditorDeps,
+    gitExecutor,
+  )
+  if (acceptance?.refusal) {
+    return reject(acceptance.refusal.reject_kind, acceptance.refusal.reason, { protected: targetProtected })
+  }
+
   const ack = ackDialogLines(input.pre_merge_ack)
   const facts = [
     `Approve merge of '${specLabel(input.source_branch, DIALOG_PATH_LIMIT)}' into '${specLabel(targetLabel, DIALOG_PATH_LIMIT)}'${no_ff ? ' (--no-ff)' : ''}${allow_unrelated_histories ? ' (--allow-unrelated-histories)' : ''}?`,
@@ -415,10 +433,13 @@ export async function requestMergeHandler(
     ...programsDialogLines(projectRoot, 'merge', 'merge', programs.read, programs.fresh),
     ...ack.facts,
     ...roadmap.facts,
+    ...(acceptance?.facts ?? []),
+    ...(acceptance !== null && acceptance.notices.text.length > 0 ? [acceptance.notices.text] : []),
   ]
   const reasons = [
     ...agentReasonLine(allow_unrelated_histories && !targetProtected ? 'the unrelated histories' : 'the protected branch', targetProtected || allow_unrelated_histories ? rawOverrides.branch : undefined),
     ...agentReasonLine('the secret findings', findings.length > 0 ? rawOverrides.secrets : undefined),
+    ...(acceptance?.reasons ?? []),
     ...ack.note,
     ...roadmap.note,
   ]
@@ -437,7 +458,9 @@ export async function requestMergeHandler(
     auditConfig: config?.audit,
     promptFn,
     now,
+    acceptAuditorOverride: auditorOn,
   })
+  acceptance?.afterDialog(gate.status === 'approved', gate.status === 'approved' ? gate.channel : null, gate.status === 'rejected' ? gate.reject_kind : null)
 
   if (gate.status === 'rejected') {
     return reject(gate.reject_kind, gate.reason, {

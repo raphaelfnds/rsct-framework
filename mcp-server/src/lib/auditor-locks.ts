@@ -54,10 +54,11 @@ function subject(role: AuditorRole): string {
   return role === 'pm' ? 'plan' : 'change'
 }
 
-export function roleStanding(ledger: Ledger, specSlug: string, role: AuditorRole, hash: string): Standing {
-  const mine = ledger.records.filter((r) => r.spec_slug === specSlug && r.role === role && r.artifact_hash === hash)
+export function roleStanding(ledger: Ledger, specSlug: string | null, role: AuditorRole, hash: string): Standing {
+  const slugOk = (recorded: unknown): boolean => specSlug === null || recorded === specSlug
+  const mine = ledger.records.filter((r) => slugOk(r.spec_slug) && r.role === role && r.artifact_hash === hash)
   const rejections: Array<Record<string, unknown>> = [
-    ...ledger.rejections.filter((a) => a.spec_slug === specSlug && a.role === role && a.artifact_hash === hash),
+    ...ledger.rejections.filter((a) => slugOk(a.spec_slug) && a.role === role && a.artifact_hash === hash),
     ...mine.filter((r) => r.type === 'verdict' && r.decision === 'reject'),
   ]
   if (rejections.length > 0) {
@@ -310,7 +311,7 @@ export async function releaseRejection(projectRoot: string, reason: string, deps
   }
   if (standing.rejection === null) return { status: 'nothing_to_release', message: `${standing.reason} There is no rejection to release.` }
   const rejection = standing.rejection
-  const dialog = await (deps.promptFn ?? promptYesNo)({ title: 'RSCT — release an auditor rejection', message: releaseMessage(projectRoot, t.role, t.specSlug, t.artifactHash, rejection, reason) })
+  const dialog = await (deps.promptFn ?? promptYesNo)({ title: 'RSCT — release an auditor rejection', message: releaseMessage(projectRoot, t.role, t.specSlug ?? '', t.artifactHash, rejection, reason) })
   if (dialog.response === 'no') return { status: 'declined', message: 'The developer kept the rejection. Fix each block and call rsct_auditor_run again.' }
   if (dialog.response !== 'yes') {
     return { status: 'no_channel', message: `No desktop dialog answered (${dialog.response}${dialog.error !== undefined ? `: ${dialog.error}` : ''}). A rejection is released only by the developer in that dialog: fix each block and call rsct_auditor_run again.` }

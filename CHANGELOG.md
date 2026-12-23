@@ -46,6 +46,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   developer released, and neither its qa nor its reviewer was the agent's own (`auditor_unreviewed`). Records
   RSCT did not sign are set aside and stop letting a phase through, and rejections are kept in the key folder
   too. The falls and what was set aside appear in the next phase dialog. The catalog goes from 45 to 46 tools.
+- **An integration waits for the acceptance of its plan** (#166, ADR-063). With the auditor on, a commit of a
+  task with a frozen plan or spec gets the line `RSCT-Plan: sha256:<plan hash>`, written by RSCT (a message that brings
+  its own is refused: `plan_trailer_in_message`). A merge, a push to a branch and a rebase or squash of a
+  protected branch need the auditor's acceptance of each plan whose commits they bring beyond the remote default
+  branch: `rsct_auditor_run` with `role: 'acceptance'` and `source` audits the frozen plan against what the
+  integration delivers. With no verdict the integration is refused (`auditor_acceptance_missing`); a rejection
+  is refused too (`auditor_acceptance_rejected`) unless `override_auditor_acceptance` takes it to the developer's
+  dialog, which never covers a missing verdict. A push to a working branch skips a plan that is still open, and
+  says so in the dialog. When the auditor cannot run, the agent's own review counts, said as such.
 
 ## [2.32.0] - 2026-12-20
 

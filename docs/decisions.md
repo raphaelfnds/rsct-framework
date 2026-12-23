@@ -5268,7 +5268,7 @@ dialog of a project changes.
 `auditor-cli.test.ts`.
 
 ### ADR-063 — The auditor in a project: who turns it on, and what RSCT keeps of a task (#166)
-**Status**: active. Parts 1b-1, 1b-2 and 1b-3 of #166; the part that binds commits to the plan extends it.
+**Status**: active. Parts 1b-1, 1b-2, 1b-3 and 1b-4 of #166.
 **Tags**: auxiliary-ai, gates, phase-state, records
 
 **Context**: ADR-062 put the auditor's configuration on the machine. A project now has to say it wants the
@@ -5608,6 +5608,111 @@ cleared), `auditor-plan.ts` (`FrozenCopy`, isolation), `auditor-run.ts` (`plan_c
 `phase-test-complete.ts`, `phase-review-start.ts`, `phase-review-complete.ts`, `phase-code-start.ts`,
 `request-commit.ts`, `run-alone.ts` (`stopPointHint`), `phase-machine.ts`, `load-context.ts`, `catalog.ts`.
 Tests: `auditor-locks.test.ts`.
+
+**Part 1b-4 — the plan in the commits, and the acceptance.** The spec asks that an integration wait for the
+auditor's acceptance of the plan it delivers, linked through a line in each commit (D6, reinforced), that only
+the developer's dialog override a rejection, with the agent's reason labelled, and that a failure of the auditor
+never stop the work. The short R of the part (2026-12-23) found that `plan_frozen` names no branch, that every
+tier freezes a plan (with no hash when there is no plan file), that `update-ref` and `hash-object` are not
+blocked from a terminal, and that a release needs a recorded rejection.
+
+23. **The plan line.** With the auditor on, `rsct_request_commit` adds `RSCT-Plan: sha256:<hash>` when the phase
+    state names a task whose last `plan_frozen` in the project folder has a hash and a tier the auditor covers:
+    joined to the last paragraph when each of its lines is a trailer (`Key: value`), else after a blank line.
+    A blank message (only the spaces, tabs and newlines git counts as blank) gets no line and is left to git as
+    before (refused, unless `commit.cleanup=verbatim`); if git records it blank, it is bound with no `tampered`,
+    and if a hook wrote another message, it is bound and recorded as `tampered`. The dialog shows the message as git records
+    it. A message that brings a line starting with that key (after any whitespace, Unicode spaces included; any
+    case; `-`, `_`, spaces or nothing between the words; then any separator but a letter, digit, `_`, `.`, `/`
+    or `-`) is refused (`plan_trailer_in_message`), so the agent cannot link a commit to a plan of its choice. After the commit
+    RSCT reads it back (`--no-replace-objects`) and records `commit_bound` (commit, tree, plan hash); a message
+    with no line is recorded as `tampered` (`trailer`, the commit as path), goes to the notices and to the
+    hints, and the link holds on this machine through `commit_bound`. Records that cannot be read add a warning
+    line, and the commit goes on without the line.
+24. **What is already integrated.** The reference remote is `origin`, else the only remote, else none. What it
+    integrates is `refs/remotes/<remote>/HEAD` when it names a protected branch (`git remote set-head` to a
+    working branch counts for nothing), else the first protected branch it tracks, a protected branch being one
+    that the project's working-copy `.rsct.json` and every `.rsct.json` at HEAD from the project folder up (the
+    defaults when there is none) all protect: a branch added to the list only in the working copy, which the
+    edit guard allows because it protects more, would otherwise widen what counts as integrated,
+    else nothing, and then every commit the source reaches counts. Never every ref of the remote: a working
+    branch already pushed would hide its own commits. `rsct_auditor_run` and the gate use the same rule; the
+    gate also leaves out what the destination already has (HEAD for a merge or rebase; for a push, the
+    destination's tracking ref, only when the remote fetches from where it pushes, the rule of the push's secrets
+    scan), so the run sees every commit the action brings, and maybe more. Every dialog of the gate names what
+    counted as integrated, the remote ref at its commit and what the destination already has, also when that
+    leaves nothing to audit.
+25. **Which plans.** A commit the action brings (reached from the tip and not from the destination or the
+    integrated refs) belongs to a plan through the exact `RSCT-Plan: sha256:<64 hex>` lines of its last
+    paragraph, at the start of the line, read with `git log -z` in batches of 200 commits and checked against
+    the rev-list, or through a `commit_bound` record. A plan
+    whose recorded tier the auditor does not cover is left out; a plan this machine does not know counts as
+    covered and closed. The dialog says how many commits are linked to no plan.
+26. **The acceptance run.** `rsct_auditor_run` and `rsct_auditor_self_review` take `role: 'acceptance'` with
+    `source` (up to 256 characters), and refuse one without the other. One plan per call: in the order git
+    lists the commits, newest first, the first with no verdict, then the rejected ones. The package carries the
+    frozen plan (a missing copy falls, like any source that cannot be read); the change from the diff base (the
+    merge base with the integrated refs, else with the first local protected branch whose tip is not the tip,
+    else the whole tree) to the tip; the rules read at the tip, with what the range changes in them in a block
+    of its own (`rule-changes`, not rules); and the commits by plan (`commits`, up to 200 listed). The roadmap
+    item has to be the one the plan names. The verdict records `plan_hash` and `tree`, and its hash is the
+    sha256 of the tree and the plan hash: a new commit asks again, a rebase that keeps the tree keeps it. The
+    plan hash, not the task, scopes the acceptance and its earlier blocks.
+27. **The gate.** Before any dialog, `rsct_request_merge` always, `rsct_request_push` to a `refs/heads/` branch,
+    and `rsct_request_rebase` when it rewrites a protected branch. A plan with no standing refuses
+    (`auditor_acceptance_missing`, naming the source to pass); a rejection refuses (`auditor_acceptance_rejected`,
+    with up to five block titles) unless the dev_approval carries `override_auditor_acceptance`; remotes, commits,
+    a tree or a frozen copy that cannot be read refuse (`auditor_verdict_missing`), and so do unreadable records
+    whenever the action brings a commit, because a `commit_bound` link cannot be seen then. Standing is that of
+    item 15, keyed by the plan hash only: the auditor's approval, a release, or the agent's own review after both
+    falls, each said in the dialog. The push names its source as it resolved it (a branch before a tag of the
+    same name). The dialog also lists the notices of item 22 not shown before, and an answered dialog marks them
+    shown.
+28. **The override.** Only the three integration tools accept it, and only with the auditor on: everywhere
+    else, and with the auditor off, it is an unknown key, as before. It never covers a missing verdict. The
+    dialog lists each rejected plan with its block titles and the agent's reason, labelled. Yes records a
+    `released` for each plan (role `acceptance`, the signature and block titles of the rejection, the reason,
+    `reason_by: "agent"`, the plan hash) and one `acceptance_overridden` (tree, plans, reason, signatures,
+    action); No records nothing.
+29. **A backup push.** A push to a branch that is not protected asks only for closed plans: a plan with open
+    items in its progress file (in the plan folder recorded at the freeze, from the repository anchor, so a
+    linked worktree beside the main one counts) is skipped, the dialog says
+    `Acceptance did NOT run` with the count, and Yes records `acceptance_skipped` (plans, branch, count). A
+    progress file that cannot be found or read counts as closed, so deleting it buys nothing.
+
+**Alternatives considered (1b-4)**: - An override with no verdict: it would become a habit on every push, and
+the run with its fall to the agent's own review already keeps the work moving. - The D6 clause that a commit
+with no line, on a branch with a frozen plan, enters the acceptance: `plan_frozen` names no branch, so it cannot
+be computed; the maintainer dropped it (2026-12-23) for the dialog line. - The upstream of HEAD's branch as the
+reference: it changes between the run and the action. - Every ref of the remote as integrated: see item 24.
+
+**What is given up, by name (1b-4)**: - A remote-tracking ref can be moved from a terminal (`git update-ref`,
+`git fetch .`), which hides commits from the acceptance; so can a HEAD moved, with no dialog, to a commit whose
+`.rsct.json` protects a working branch (`git stash` then `git checkout stash@{0}` before a push, which reads HEAD
+of the working copy, not the destination); the dialog names the ref that counted, at its commit; those verbs are not blocked, the reach of the push's
+secrets scan. - A branch made only of commits with no line (plumbing the terminal guard does not block, such as
+`hash-object` with `update-ref`, or work from before this version) integrates with no acceptance; the dialog
+says how many such commits it brings. - The fork convention (`origin` is the fork, behind `upstream`): commits
+`upstream` already has count as not integrated and enter the range. - With no remote, or none of the refs of
+item 24, the whole history counts. - Unreadable records hold every integration that brings a commit, as they
+hold the phases, until they can be read or the auditor is switched off; a commit made while they could not be
+read has no line and no `commit_bound`, so it later integrates as linked to no plan (its dialog says so). - The
+link of a commit whose line a hook removed lives only on the machine that made it; anywhere else that commit is
+linked to no plan. - Under `commit.cleanup=strip`, a message made only of comment lines leaves git a commit whose
+message is the plan line alone, with no subject: it is recorded as `tampered`, and anywhere else it is linked to no
+plan; a `core.commentChar` that matches the line makes git drop it, the class of the hook above. - Commits with no line also come from porcelain the terminal guard allows (`git stash` then
+`git branch <name> stash@{0}`) and from a squash on a branch that is not protected followed by a commit of a task
+with no covered plan; the dialog counts them. - `git remote set-url` followed by a fetch moves the reference
+remote's refs (the class of `update-ref` above); the push's own tracking ref counts only under the rule of item
+24.
+
+**Consequences (1b-4)**: `src/lib/auditor-link.ts`, `src/lib/auditor-acceptance.ts`; `auditor-run.ts` (the
+range, `sameSlug`, the acceptance hints), `auditor-verdict.ts` (earlier blocks by plan), `auditor-locks.ts`
+(standing for any task), `auditor-package.ts` (the commits and rule-changes blocks), `auditor-sources.ts` (rules
+at the tip), `comment-sweep/git-reads.ts` (`readRangeEntries`, `readRangeDiff`), `plan.ts`
+(`progressOpenCount`), `dev-approval.ts` and `request-gate.ts` (`override_auditor_acceptance`),
+`request-commit.ts`, `request-push.ts`, `request-merge.ts`, `request-rebase.ts`, `tools/auditor-run.ts`,
+`tools/auditor-self-review.ts`. Tests: `auditor-acceptance.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 
