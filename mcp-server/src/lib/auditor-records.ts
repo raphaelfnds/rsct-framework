@@ -91,11 +91,14 @@ export function makeFolder(dir: string): void {
 }
 
 export function ensureAuditorStateDir(projectRoot: string): string {
-  const dir = auditorStateDir(projectRoot)
+  return ensureAuditorFolder(auditorStateDir(projectRoot))
+}
+
+export function ensureAuditorFolder(dir: string): string {
   mkdirSync(join(dir, '..'), { recursive: true })
   makeFolder(dir)
   const info = lstatSync(dir)
-  if (info.isSymbolicLink()) throw new Error(`${dir} is a link, so RSCT does not write the auditor records through it`)
+  if (info.isSymbolicLink()) throw new Error(`${dir} is a link, so RSCT does not write the auditor files through it`)
   if (!info.isDirectory()) throw new Error(`${dir} is not a folder`)
   try {
     writeFileSync(join(dir, '.gitignore'), '*\n', { encoding: 'utf8', flag: 'wx' })

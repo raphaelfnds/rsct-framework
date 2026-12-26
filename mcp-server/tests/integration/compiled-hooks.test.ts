@@ -78,8 +78,8 @@ function hookEnv(root: string): NodeJS.ProcessEnv {
   return env
 }
 
-function launch(name: string, root: string, input: string, home?: string): { status: number | null; stderr: string } {
-  const env = hookEnv(root)
+function launch(name: string, root: string, input: string, home?: string, extra: Record<string, string> = {}): { status: number | null; stderr: string } {
+  const env = { ...hookEnv(root), ...extra }
   if (home !== undefined) {
     env.HOME = home
     env.USERPROFILE = home
@@ -479,6 +479,36 @@ describe('compiled auditor hooks, launched as the installed hooks', () => {
     const read = readAuditorRecords(real, { home })
     expect(read.foreign, 'mutation: the hook signed its record for another project').toBe(0)
     expect(read.records.filter((x) => x.type === 'subagent_started'), 'mutation: the start not recorded for this project').toHaveLength(1)
+  })
+
+  it('refuses a message to the bound subagent when git fails in the hook only, in a project below the top of its repository', () => {
+    const top = realpathSync.native(mkdtempSync(join(tmpdir(), 'rsct-hooks-top-')))
+    created.push(top)
+    expect(spawnSync('git', ['init', '-q', top]).status).toBe(0)
+    const root = join(top, 'proj')
+    mkdirSync(join(root, '.rsct', 'scripts'), { recursive: true })
+    auditorOn(root)
+    writeFileSync(join(root, '.rsct', 'scripts', 'package.json'), '{ "type": "module" }\n')
+    writeFileSync(join(root, '.rsct', 'scripts', AGENT_GUARD), installedCopy(AGENT_GUARD))
+    const home = sandboxHome()
+    const now = new Date()
+    const until = new Date(now.getTime() + SUBAGENT_TTL_MS).toISOString()
+    const code = '0123456789abcdef0123456789abcdef'
+    const agent = 'A51C0ffee1234567'
+    const body = { role: 'qa', artifact_hash: 'b'.repeat(64), code_sha256: sha256(code) }
+    expect(ensureMachineSecret(home, now).ok).toBe(true)
+    const written = writePending(root, { format: 1, code, role: 'qa', artifact_hash: body.artifact_hash, spec_slug: 'feat', pages: ['page one'], rules: [], roadmap_item: null, previous: [], verdict_body: {}, report: { task: 'feat', plan_hash: null, range: null, masked: [] }, until })
+    if (!written.ok) throw new Error(written.reason)
+    for (const [type, extra] of [['subagent_pending', { package_sha256: written.sha, definition_sha256: EMBEDDED_DEFINITION_SHA256, pages: 1, until }], ['subagent_started', { definition_sha256: EMBEDDED_DEFINITION_SHA256, session_id: 's' }], ['subagent_bound', { agent_id: agent, session_id: 's' }]] as const) {
+      const out = appendAuditorRecord(root, type, 'feat', { ...body, ...extra }, { home, now })
+      if (!out.ok) throw new Error(out.reason)
+    }
+    expect(existsSync(join(top, '.rsct', 'auditor', 'pending', `${sha256(code)}.json`)), 'the package sits under the top of the repository').toBe(true)
+    const call = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SendMessage', session_id: 's', tool_input: { to: agent, message: 'm' } })
+    expect(launch(AGENT_GUARD, root, call, home).status, 'with git the hook finds the bound subagent').toBe(2)
+    const r = launch(AGENT_GUARD, root, call, home, { GIT_DIR: join(top, 'no-git') })
+    expect(r.status, `mutation: the hook lists only the anchor, so the message reaches the subagent (${r.stderr})`).toBe(2)
+    expect(r.stderr).toContain('no record of this project names')
   })
 
   it.skipIf(!bashAvailable())('refuses every Agent call and every call to the auditor\'s tools when node is missing from the PATH or fails', () => {

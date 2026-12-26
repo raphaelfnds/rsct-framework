@@ -78,10 +78,11 @@ function hookEntry(h: { matcher: string; command: string; onFailure: string }): 
   return { matcher: h.matcher, hooks: [{ type: 'command', command: h.command, onFailure: h.onFailure }] }
 }
 
-function subagentMode(parts: { hooks?: boolean; definition?: string | null } = {}): void {
+function subagentMode(parts: { hooks?: boolean; definition?: string | null; scripts?: readonly string[] } = {}): void {
   if (parts.hooks !== false) {
     put('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [hookEntry(AUDITOR_AGENT_HOOK), hookEntry(AUDITOR_CALLER_HOOK)], SubagentStart: [hookEntry(AUDITOR_START_HOOK)] } }))
   }
+  for (const name of parts.scripts ?? ['auditor-agent-guard.js', 'auditor-caller-guard.js', 'auditor-subagent-start.js']) put(`.rsct/scripts/${name}`, `#!/usr/bin/env node\n// rsct-mcp v=${RSCT_MCP_VERSION} — installed by /rsct-setup\nprocess.exit(0)\n`)
   const definition = parts.definition === undefined ? auditorDefinitionText(RSCT_MCP_VERSION) : parts.definition
   if (definition !== null) put('.claude/agents/rsct-auditor.md', definition)
   git('add', '-A')
@@ -1006,6 +1007,14 @@ describe('level 2 is skipped, each time with its own cause', () => {
     await fallsWith('hooks_missing')
   })
 
+  it('without a script of the subagent mode', async () => {
+    subagentMode({ scripts: ['auditor-agent-guard.js', 'auditor-subagent-start.js'] })
+    testing()
+    const out = await run({}, deps())
+    expect(out, 'mutation: a missing script lets level 2 hand out the code').toMatchObject({ status: 'fallback', causes: [{ level: 1 }, { level: 2, cause: 'hooks_missing', detail: expect.stringContaining('auditor-caller-guard.js is missing or unreadable') }] })
+    expect(records('subagent_pending'), 'mutation: a package written without the script').toEqual([])
+  })
+
   it('points a declaration after a fall of level 2 to the own review, without running level 1 again', async () => {
     subagentMode({ hooks: false })
     testing()
@@ -1081,5 +1090,14 @@ describe('level 2 is skipped, each time with its own cause', () => {
     mkdirSync(auditorStateDir(root), { recursive: true })
     writeFileSync(join(auditorStateDir(root), 'pending'), 'not a folder', 'utf8')
     await fallsWith('pending_unwritable')
+  })
+
+  it('when the marker of the code cannot be kept', async () => {
+    subagentMode()
+    testing()
+    mkdirSync(join(root, '.rsct', 'auditor'), { recursive: true })
+    writeFileSync(join(root, '.rsct', 'auditor', 'waiting'), 'not a folder', 'utf8')
+    await fallsWith('pending_unwritable')
+    expect(existsSync(join(auditorStateDir(root), 'pending')) ? readdirSync(join(auditorStateDir(root), 'pending')) : [], 'mutation: the package written without its marker').toEqual([])
   })
 })

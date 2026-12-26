@@ -720,6 +720,7 @@ describe('the acceptance at level 2', () => {
     const plan = frozen()!
     put('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK].map((h) => ({ matcher: h.matcher, hooks: [{ type: 'command', command: h.command, onFailure: h.onFailure }] })), SubagentStart: [{ matcher: AUDITOR_START_HOOK.matcher, hooks: [{ type: 'command', command: AUDITOR_START_HOOK.command, onFailure: AUDITOR_START_HOOK.onFailure }] }] } }))
     put('.claude/agents/rsct-auditor.md', auditorDefinitionText(RSCT_MCP_VERSION))
+    for (const name of ['auditor-agent-guard.js', 'auditor-caller-guard.js', 'auditor-subagent-start.js']) put(`.rsct/scripts/${name}`, `#!/usr/bin/env node\n// rsct-mcp v=${RSCT_MCP_VERSION} — installed by /rsct-setup\nprocess.exit(0)\n`)
     git('add', '-A')
     git('commit', '-q', '-m', 'subagent mode')
     git('checkout', '-q', '-b', 'feat/x')

@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { declaresAuditor, frontmatterText, SUBAGENT_NAME } from './auditor-frontmatter.js'
 import { AUDITOR_DEFINITION_BODY, auditorDefinitionText, definitionBodySha256, EMBEDDED_DEFINITION_SHA256 } from './auditor-definition.js'
-import { auditorStateDir, canonicalJson, ensureAuditorStateDir, makeFolder, type AuditorRecord, type MachineSecret } from './auditor-records.js'
+import { auditorStateDir, canonicalJson, ensureAuditorFolder, ensureAuditorStateDir, makeFolder, type AuditorRecord, type MachineSecret } from './auditor-records.js'
 import { errorCode, readRegular } from './notion-store.js'
 import { canonicalPath, worktreeTop } from './repo-anchor.js'
 
@@ -68,6 +68,7 @@ export interface PendingPackage {
 }
 
 const PENDING_BYTES_LIMIT = 64 * 1024 * 1024
+const WAITING_BYTES_LIMIT = 1024
 
 export function pendingDir(projectRoot: string): string {
   return join(auditorStateDir(projectRoot), 'pending')
@@ -81,17 +82,86 @@ export function packageSha(pages: readonly string[]): string {
   return sha256(pages.join('\u0000'))
 }
 
+export function markerHome(projectRoot: string): string {
+  return join(projectRoot, '.rsct', 'auditor')
+}
+
+export function waitingDir(projectRoot: string): string {
+  return join(markerHome(projectRoot), 'waiting')
+}
+
+function plainFolder(dir: string): void {
+  makeFolder(dir)
+  const info = lstatSync(dir)
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`${dir} is not a folder`)
+}
+
 export function writePending(projectRoot: string, pending: PendingPackage): { ok: true; sha: string } | { ok: false; reason: string } {
+  const codeSha256 = sha256(pending.code)
   try {
+    ensureAuditorFolder(markerHome(projectRoot))
+    const waiting = waitingDir(projectRoot)
+    plainFolder(waiting)
+    writeFileSync(join(waiting, codeSha256), `${JSON.stringify({ until: pending.until })}\n`, { encoding: 'utf8', mode: 0o600 })
     const dir = join(ensureAuditorStateDir(projectRoot), 'pending')
-    makeFolder(dir)
-    const info = lstatSync(dir)
-    if (info.isSymbolicLink() || !info.isDirectory()) return { ok: false, reason: `${dir} is not a folder` }
-    writeFileSync(join(dir, `${sha256(pending.code)}.json`), `${canonicalJson(pending)}\n`, { encoding: 'utf8', mode: 0o600 })
+    plainFolder(dir)
+    writeFileSync(join(dir, `${codeSha256}.json`), `${canonicalJson(pending)}\n`, { encoding: 'utf8', mode: 0o600 })
     return { ok: true, sha: pendingSha(pending) }
   } catch (err) {
+    removePending(projectRoot, codeSha256)
     return { ok: false, reason: err instanceof Error ? err.message : String(err) }
   }
+}
+
+export type WaitingState = boolean | 'unknown'
+
+function untilOf(text: string): number | null {
+  try {
+    const value: unknown = JSON.parse(text)
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+    const until = (value as Record<string, unknown>).until
+    const at = typeof until === 'string' ? Date.parse(until) : Number.NaN
+    return Number.isFinite(at) ? at : null
+  } catch {
+    return null
+  }
+}
+
+function waitingInTime(path: string, now: Date): WaitingState {
+  const read = readRegular(path, WAITING_BYTES_LIMIT)
+  if (read.kind === 'absent') return false
+  const until = read.kind === 'text' ? untilOf(read.text) : null
+  if (until !== null) return now.getTime() < until && until <= now.getTime() + SUBAGENT_TTL_MS + CALLER_SKEW_MS
+  try {
+    const written = lstatSync(path).mtimeMs
+    return written >= now.getTime() - SUBAGENT_TTL_MS - CALLER_SKEW_MS && written <= now.getTime() + CALLER_SKEW_MS
+  } catch (err) {
+    return errorCode(err) === 'ENOENT' ? false : 'unknown'
+  }
+}
+
+export function waitingNames(projectRoot: string, now: Date): string[] | null {
+  const dir = waitingDir(projectRoot)
+  try {
+    const info = lstatSync(dir)
+    if (!info.isDirectory()) return null
+  } catch (err) {
+    const code = errorCode(err)
+    return code === 'ENOENT' || code === 'ENOTDIR' ? [] : null
+  }
+  let names: string[]
+  try {
+    names = readdirSync(dir).filter((name) => SHA_SHAPE.test(name))
+  } catch {
+    return null
+  }
+  const found: string[] = []
+  for (const name of names) {
+    const state = waitingInTime(join(dir, name), now)
+    if (state === 'unknown') return null
+    if (state) found.push(name)
+  }
+  return found
 }
 
 export type PendingRead = { state: 'absent' } | { state: 'unreadable'; reason: string } | { state: 'present'; pending: PendingPackage; sha: string }
@@ -134,14 +204,29 @@ export function readPending(projectRoot: string, codeSha256: string): PendingRea
   return { state: 'present', pending: parsed, sha: pendingSha(parsed) }
 }
 
-export function sweepPending(projectRoot: string, records: readonly AuditorRecord[], now: Date): void {
-  let names: string[]
+function isPlainFolder(dir: string): boolean {
   try {
-    names = readdirSync(pendingDir(projectRoot))
+    return lstatSync(dir).isDirectory()
   } catch {
-    return
+    return false
   }
-  for (const name of names) {
+}
+
+function ownFolder(home: string, dir: string): boolean {
+  return isPlainFolder(home) && isPlainFolder(dir)
+}
+
+function listed(home: string, dir: string): string[] {
+  if (!ownFolder(home, dir)) return []
+  try {
+    return readdirSync(dir)
+  } catch {
+    return []
+  }
+}
+
+export function sweepPending(projectRoot: string, records: readonly AuditorRecord[], now: Date): void {
+  for (const name of listed(auditorStateDir(projectRoot), pendingDir(projectRoot))) {
     const m = /^([0-9a-f]{64})\.json$/.exec(name)
     if (m === null) continue
     const state = codeState(records, m[1]!, now).state
@@ -153,6 +238,11 @@ export function sweepPending(projectRoot: string, records: readonly AuditorRecor
     const read = readPending(projectRoot, m[1]!)
     if (read.state === 'present' && !(Date.parse(read.pending.until) > now.getTime())) removePending(projectRoot, m[1]!)
     else if (read.state === 'unreadable' && !pendingWrittenWithin(projectRoot, m[1]!, now)) removePending(projectRoot, m[1]!)
+  }
+  for (const name of listed(markerHome(projectRoot), waitingDir(projectRoot))) {
+    if (!SHA_SHAPE.test(name)) continue
+    const state = codeState(records, name, now).state
+    if (state === 'closed' || state === 'expired' || (state === 'none' && waitingInTime(join(waitingDir(projectRoot), name), now) === false)) removeWaiting(projectRoot, name)
   }
 }
 
@@ -177,13 +267,23 @@ export function runCallFor(role: unknown, failed = false): string {
   return runCallWith([...(role === 'acceptance' ? ['role "acceptance"', 'the same source'] : []), ...(failed ? ['subagent_failed'] : [])])
 }
 
-export function removePending(projectRoot: string, codeSha256: string): void {
-  if (!SHA_SHAPE.test(codeSha256)) return
+function removeIn(home: string, dir: string, name: string): void {
+  if (!ownFolder(home, dir)) return
   try {
-    rmSync(join(pendingDir(projectRoot), `${codeSha256}.json`), { force: true })
+    rmSync(join(dir, name), { force: true })
   } catch {
     return
   }
+}
+
+function removeWaiting(projectRoot: string, codeSha256: string): void {
+  removeIn(markerHome(projectRoot), waitingDir(projectRoot), codeSha256)
+}
+
+export function removePending(projectRoot: string, codeSha256: string): void {
+  if (!SHA_SHAPE.test(codeSha256)) return
+  removeIn(auditorStateDir(projectRoot), pendingDir(projectRoot), `${codeSha256}.json`)
+  removeWaiting(projectRoot, codeSha256)
 }
 
 export function pendingNames(projectRoot: string): string[] | null {

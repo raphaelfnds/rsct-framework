@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -303,21 +303,82 @@ export function readHooksDisabled(projectRoot: string, home: string = homedir())
 
 export type AuditorHooksState = { ok: true } | { ok: false; detail: string }
 
+type AuditorScriptState = 'ok' | 'stale' | 'absent' | 'unreadable'
+
+function auditorScriptState(projectRoot: string, name: string, shippedDir: string | null): AuditorScriptState {
+  const path = join(projectRoot, '.rsct', 'scripts', name)
+  try {
+    lstatSync(path)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'absent' : 'unreadable'
+  }
+  const installed = readNormalized(path)
+  if (installed === null) return 'unreadable'
+  const shipped = shippedDir === null ? null : readNormalized(join(shippedDir, name))
+  if (shipped === null) return 'ok'
+  const a = installedBody(installed)
+  const b = shippedBody(shipped)
+  return a.length > 0 && b.length > 0 && a === b ? 'ok' : 'stale'
+}
+
+function plural(names: readonly string[], one: string, many: string): string {
+  return names.length === 1 ? one : many
+}
+
+function missingScripts(projectRoot: string): string[] {
+  return [...AUDITOR_SCRIPTS.keys()].filter((name) => {
+    const state = auditorScriptState(projectRoot, name, null)
+    return state === 'absent' || state === 'unreadable'
+  })
+}
+
+function auditorInstallDetails(projectRoot: string): string[] {
+  const settings = readClaudeSettings(projectRoot)
+  const missing = [...AUDITOR_SCRIPTS.entries()].filter(([, script]) => readRegistration(settings, script) !== 'registered').map(([name]) => name)
+  const gone = missingScripts(projectRoot)
+  return [
+    ...(missing.length > 0 ? [`the hook${plural(missing, '', 's')} of ${missing.join(', ')} ${plural(missing, 'is', 'are')} not registered as RSCT writes ${plural(missing, 'it', 'them')}: run /rsct-setup`] : []),
+    ...(gone.length > 0 ? [`the script${plural(gone, '', 's')} ${gone.join(', ')} ${plural(gone, 'is', 'are')} missing or unreadable in .rsct/scripts: run /rsct-setup`] : []),
+  ]
+}
+
 export function auditorHooksState(projectRoot: string, home: string = homedir()): AuditorHooksState {
   const disabled = readHooksDisabled(projectRoot, home)
   if (disabled !== null) return { ok: false, detail: `disableAllHooks is on in ${disabled.file}` }
-  const settings = readClaudeSettings(projectRoot)
-  const missing = [...AUDITOR_SCRIPTS.entries()].filter(([, script]) => readRegistration(settings, script) !== 'registered').map(([name]) => name)
-  return missing.length === 0 ? { ok: true } : { ok: false, detail: `the hook${missing.length === 1 ? '' : 's'} of ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not registered as RSCT writes ${missing.length === 1 ? 'it' : 'them'}: run /rsct-setup` }
+  const details = auditorInstallDetails(projectRoot)
+  return details.length === 0 ? { ok: true } : { ok: false, detail: details.join('; ') }
 }
 
-export function auditorSetupHint(projectRoot: string, home: string = homedir()): string | null {
+const REFUSED_BY: ReadonlyMap<string, string> = new Map([
+  ['auditor-agent-guard.js', 'every Agent, Task and SendMessage call'],
+  ['auditor-caller-guard.js', 'every call of the two auditor tools'],
+])
+
+export function auditorSetupHint(projectRoot: string, home: string = homedir(), shippedDir: string | null = shippedScriptsDir()): string | null {
   if (typeof projectRoot !== 'string' || projectRoot.length === 0 || !effectiveAuditor(projectRoot).enabled) return null
-  const hooks = auditorHooksState(projectRoot, home)
+  const hooksOff = readHooksDisabled(projectRoot, home) !== null
+  const install = auditorInstallDetails(projectRoot)
   const definition = checkAuditorDefinition(projectRoot, home)
-  const missing = [hooks.ok ? null : hooks.detail, definition.ok ? null : definition.detail].filter((d): d is string => d !== null)
-  if (missing.length === 0) return null
-  return `The auditor is on in this project, but its subagent mode is not ready (${missing.join('; ')}): each role the machine auditor cannot do skips the rsct-auditor subagent and falls to the agent's own review. Run /rsct-setup to install it. (suggestion only)`
+  const missing = [install.length > 0 ? install.join('; ') : null, definition.ok ? null : definition.detail].filter((d): d is string => d !== null)
+  const settings = readClaudeSettings(projectRoot)
+  const refusing = (hooksOff ? [] : missingScripts(projectRoot)).flatMap((name) => {
+    const script = AUDITOR_SCRIPTS.get(name)
+    const what = REFUSED_BY.get(name)
+    if (script === undefined || what === undefined) return []
+    const registration = readRegistration(settings, script)
+    if (registration === 'registered') return [`the entry of ${name} is still registered without its script and refuses ${what}`]
+    if (registration === 'altered') return [`the entry of ${name}, edited from the form RSCT writes, may refuse ${what} or let it through`]
+    return []
+  })
+  const stale = [...AUDITOR_SCRIPTS.keys()].filter((name) => auditorScriptState(projectRoot, name, shippedDir) === 'stale')
+  const parts: string[] = []
+  if (missing.length > 0) {
+    const until = refusing.length > 0 ? ` Until then, ${refusing.join('; ')}.` : ''
+    parts.push(`The auditor is on in this project, but its subagent mode is not ready (${missing.join('; ')}): each role the machine auditor cannot do skips the rsct-auditor subagent and falls to the agent's own review. Run /rsct-setup to install it.${until} (suggestion only)`)
+  }
+  if (stale.length > 0) parts.push(`The auditor script${plural(stale, '', 's')} ${stale.join(', ')} ${plural(stale, 'is', 'are')} not the copy this rsct-mcp ships: run /rsct-setup. (suggestion only)`)
+  return parts.length > 0 ? parts.join(' ') : null
 }
 
 export function readScriptRegistration(projectRoot: string, name: string): RegistrationState {
@@ -488,6 +549,8 @@ export function getInstallDriftNotice(args: {
   const withoutOnFailure = affected_components.filter((c) => c.without_on_failure !== undefined)
 
   const m = mcpVersion.replace(/^v/, '')
+  const auditor = args.auditorHint === undefined ? auditorSetupHint(projectRoot) : args.auditorHint
+  const withAuditor = (hint: string): string => (auditor === null ? hint : `${hint} ${auditor}`)
 
   if (hooksDisabled) {
     const rest = notRunning.length > 0 ? `; ${notRunning.map(describeNotRunning).join('; ')}` : ''
@@ -496,11 +559,12 @@ export function getInstallDriftNotice(args: {
       severity: 'security',
       affected_components,
       hooks_disabled: hooksDisabled,
-      hint:
+      hint: withAuditor(
         `⚠ SECURITY: RSCT enforcement is not running in this project — every Claude Code hook is ` +
-        `switched off ("disableAllHooks": true in ${hooksDisabled.file})${rest}. ` +
-        `Remove that setting yourself${repair}, then restart the IDE. ` +
-        `See docs/troubleshooting.md. (never blocks)`,
+          `switched off ("disableAllHooks": true in ${hooksDisabled.file})${rest}. ` +
+          `Remove that setting yourself${repair}, then restart the IDE. ` +
+          `See docs/troubleshooting.md. (never blocks)`,
+      ),
     }
   }
 
@@ -508,11 +572,12 @@ export function getInstallDriftNotice(args: {
     return {
       severity: 'security',
       affected_components,
-      hint:
+      hint: withAuditor(
         `⚠ SECURITY: RSCT enforcement is not running in this project — ` +
-        `${notRunning.map(describeNotRunning).join('; ')}. ` +
-        `Run /rsct-setup to repair it, then restart the IDE. ` +
-        `See docs/troubleshooting.md. (never blocks)`,
+          `${notRunning.map(describeNotRunning).join('; ')}. ` +
+          `Run /rsct-setup to repair it, then restart the IDE. ` +
+          `See docs/troubleshooting.md. (never blocks)`,
+      ),
     }
   }
 
@@ -530,7 +595,6 @@ export function getInstallDriftNotice(args: {
     )
   }
   if (withoutOnFailure.length > 0) hints.push(describeWithoutOnFailure(withoutOnFailure))
-  const auditor = args.auditorHint === undefined ? auditorSetupHint(projectRoot) : args.auditorHint
   if (auditor !== null) hints.push(auditor)
 
   return { severity: 'normal', affected_components, hint: hints.length > 0 ? hints.join(' ') : null }

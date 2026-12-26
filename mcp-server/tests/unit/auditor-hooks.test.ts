@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,12 +26,13 @@ import {
   SUBAGENT_TTL_MS,
   VERDICT_TOOL,
   verifyCaller,
+  waitingDir,
   writePending,
   type PendingPackage,
   runCallFor,
 } from '../../src/lib/auditor-subagent.js'
 import { loadAuditorState } from '../../src/lib/auditor-state.js'
-import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { anchorFor, clearAnchorCache, sameDirectory } from '../../src/lib/repo-anchor.js'
 import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
 
 const NOW = new Date('2026-12-22T10:00:00.000Z')
@@ -90,12 +91,11 @@ function art(code: string): string {
   return `artifact-${code.slice(0, 6)}`
 }
 
-function opened(code: string = CODE, over: { definition?: string; role?: string } = {}): string {
-  secret()
-  const pkg: PendingPackage = {
+function pkgFor(code: string, role = 'qa'): PendingPackage {
+  return {
     format: 1,
     code,
-    role: over.role ?? 'qa',
+    role,
     artifact_hash: art(code),
     spec_slug: 'feat',
     pages: ['page one'],
@@ -106,23 +106,28 @@ function opened(code: string = CODE, over: { definition?: string; role?: string 
     report: { task: 'feat', plan_hash: null, range: null, masked: [] },
     until: UNTIL,
   }
-  const written = writePending(root, pkg)
+}
+
+function opened(code: string = CODE, over: { definition?: string; role?: string; at?: string } = {}): string {
+  const at = over.at ?? root
+  secret()
+  const written = writePending(at, pkgFor(code, over.role))
   if (!written.ok) throw new Error(written.reason)
-  record('subagent_pending', code, { package_sha256: written.sha, definition_sha256: over.definition ?? EMBEDDED_DEFINITION_SHA256, pages: 1, until: UNTIL, ...(over.role !== undefined && { role: over.role }) })
+  record('subagent_pending', code, { package_sha256: written.sha, definition_sha256: over.definition ?? EMBEDDED_DEFINITION_SHA256, pages: 1, until: UNTIL, ...(over.role !== undefined && { role: over.role }) }, at)
   return sha256(code)
 }
 
-function record(type: 'subagent_pending' | 'subagent_started' | 'subagent_bound' | 'verdict', code: string, body: Record<string, unknown>): void {
-  const out = appendAuditorRecord(root, type, 'feat', { role: 'qa', artifact_hash: art(code), code_sha256: sha256(code), ...body }, { home, now: NOW })
+function record(type: 'subagent_pending' | 'subagent_started' | 'subagent_bound' | 'verdict', code: string, body: Record<string, unknown>, at: string = root): void {
+  const out = appendAuditorRecord(at, type, 'feat', { role: 'qa', artifact_hash: art(code), code_sha256: sha256(code), ...body }, { home, now: NOW })
   if (!out.ok) throw new Error(out.reason)
 }
 
-function started(code: string = CODE, session: string | null = SESSION): void {
-  record('subagent_started', code, { definition_sha256: EMBEDDED_DEFINITION_SHA256, session_id: session })
+function started(code: string = CODE, session: string | null = SESSION, at: string = root): void {
+  record('subagent_started', code, { definition_sha256: EMBEDDED_DEFINITION_SHA256, session_id: session }, at)
 }
 
-function bound(code: string = CODE, agentId: string = AGENT, session: string | null = SESSION): void {
-  record('subagent_bound', code, { agent_id: agentId, session_id: session })
+function bound(code: string = CODE, agentId: string = AGENT, session: string | null = SESSION, at: string = root): void {
+  record('subagent_bound', code, { agent_id: agentId, session_id: session }, at)
 }
 
 function records(type?: string): Array<Record<string, unknown>> {
@@ -131,6 +136,34 @@ function records(type?: string): Array<Record<string, unknown>> {
 
 function pendingFile(code: string = CODE): string {
   return join(pendingDir(root), `${sha256(code)}.json`)
+}
+
+function markerFile(code: string = CODE, at: string = root): string {
+  return join(waitingDir(at), sha256(code))
+}
+
+function markerUntil(until: Date, code: string = CODE, at: string = root): void {
+  writeFileSync(markerFile(code, at), `${JSON.stringify({ until: until.toISOString() })}\n`)
+}
+
+const SWITCH = (enabled: boolean): string => JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, auditor: { enabled } })
+
+function below(): string {
+  const sub = join(root, 'sub')
+  mkdirSync(sub, { recursive: true })
+  writeFileSync(join(sub, '.rsct.json'), SWITCH(true))
+  return sub
+}
+
+function boundAt(at: string): void {
+  opened(CODE, { at })
+  started(CODE, SESSION, at)
+  bound(CODE, AGENT, SESSION, at)
+}
+
+function hookWithoutGit(): void {
+  vi.stubEnv('GIT_DIR', join(base, 'no-git'))
+  clearAnchorCache()
 }
 
 function agentCall(prompt: string, extra: Record<string, unknown> = {}, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -393,6 +426,52 @@ describe('decideAgentHook — starting the rsct-auditor subagent', () => {
     expect(records('subagent_started'), 'mutation: a start recorded with a changed definition').toEqual([])
   })
 
+  it('refuses a start, and keeps the code open, while the marker of the code is not in this project folder', () => {
+    opened()
+    rmSync(markerFile())
+    const out = decideAgentHook(agentCall(CODE), root, d())
+    expect(refused(out), 'mutation: the start does not check the marker').toBe(true)
+    expect(out.stderr).toContain(waitingDir(root))
+    expect(out.stderr, 'mutation: the way out of a subagent that cannot run here not given').toContain('call rsct_auditor_run with subagent_failed; the code is still open')
+    expect(out.stderr, 'mutation: a marker that is there but out of its time told as deleted only').toContain('or the marker was deleted or changed')
+    markerUntil(new Date(NOW.getTime() - 1_000))
+    expect(refused(decideAgentHook(agentCall(CODE), root, d())), 'mutation: a marker past its until taken for the code').toBe(true)
+    rmSync(waitingDir(root), { recursive: true })
+    writeFileSync(waitingDir(root), 'not a folder')
+    const unlisted = decideAgentHook(agentCall(CODE), root, d())
+    expect(refused(unlisted), 'mutation: a marker folder that cannot be listed lets the start through').toBe(true)
+    expect(unlisted.stderr, 'mutation: a folder that cannot be listed told as a missing marker').toContain('is a link or a file, cannot be listed, or holds an entry RSCT cannot check, so the marker of this code cannot be checked')
+    expect(unlisted.stderr, 'mutation: the start told to delete the folder that holds its marker').not.toContain('delete it')
+    expect(unlisted.stderr).toContain('rsct_auditor_run with subagent_failed. The code is still open.')
+    expect(records('subagent_started'), 'mutation: a start recorded without the marker').toEqual([])
+    expect(records('fallback'), 'mutation: a missing marker closes the code').toEqual([])
+    rmSync(waitingDir(root))
+    mkdirSync(waitingDir(root))
+    markerUntil(new Date(UNTIL))
+    expect(decideAgentHook(agentCall(CODE), root, d()), 'the start passes once the marker is back').toEqual({ exitCode: 0 })
+  })
+
+  it('refuses a start when the server wrote the code for another project folder of the same repository', () => {
+    const sub = below()
+    opened(CODE, { at: sub })
+    expect(sameDirectory(anchorFor(sub).root, root), 'both folders anchor to the same repository').toBe(true)
+    const out = decideAgentHook(agentCall(CODE), root, d())
+    expect(refused(out), 'mutation: the start does not check the marker in the project folder of the hook').toBe(true)
+    expect(out.stderr).toContain(waitingDir(root))
+    expect(records('fallback')).toEqual([])
+  })
+
+  it('refuses a start from a session opened in a subfolder of the project, and keeps the code open', () => {
+    opened()
+    const sub = join(root, 'src')
+    mkdirSync(sub, { recursive: true })
+    const out = decideAgentHook(agentCall(CODE), sub, d())
+    expect(refused(out), 'mutation: a start from a subfolder let through').toBe(true)
+    expect(out.stderr).toContain(waitingDir(sub))
+    expect(records('fallback'), 'mutation: the definition check runs before the marker and closes the code').toEqual([])
+    expect(decideAgentHook(agentCall(CODE), root, d()), 'the start from the project folder passes').toEqual({ exitCode: 0 })
+  })
+
   it('records the start and passes in the good case', () => {
     const codeSha = opened()
     expect(decideAgentStart(agentCall(CODE), root, d()), 'mutation: the good call refused').toEqual({ exitCode: 0 })
@@ -425,6 +504,7 @@ describe('decideAgentHook — SendMessage while an auditor code is open', () => 
     opened()
     started()
     rmSync(pendingFile())
+    rmSync(markerFile())
     expect(decideSendMessage(message({ to: 'anyone' }), root, d()), 'mutation: the empty pending folder no longer short-cuts, so the records decide').toEqual({ exitCode: 0 })
     withBrokenSecret(() => {
       expect(decideAgentHook(message({ to: AGENT }), root, d()), 'mutation: the secret read with nothing pending').toEqual({ exitCode: 0 })
@@ -511,6 +591,7 @@ describe('decideAgentHook — SendMessage while an auditor code is open', () => 
     expect(refused(out), 'mutation: a code no record names lets a message through').toBe(true)
     expect(out.stderr).toContain('no record of this project names')
     expect(out.stderr).toContain(pendingDir(root))
+    expect(out.stderr, 'mutation: the folder of the markers not named').toContain(waitingDir(root))
     expect(decideSendMessage(message({ to: 'team-lead' }), root, d(LATE)), 'mutation: an expired code no record names holds messages forever').toEqual({ exitCode: 0 })
     expect(out.stderr, 'mutation: the few seconds of a code being written not named').toContain('A code being written is named within seconds')
     expect(out.stderr, 'mutation: the refusal blames only git').toContain('the records file moved, deleted, emptied, edited or set aside, the machine secret created again, or the server stopped between writing the code and its record')
@@ -520,6 +601,7 @@ describe('decideAgentHook — SendMessage while an auditor code is open', () => 
     expect(out.stderr, 'mutation: the refusal leaves out a moved project').toContain('the project folder was moved or renamed')
     expect(out.stderr, 'mutation: the refusal leaves out the 30 minutes').toContain('stops counting 30 minutes after it was written')
     utimesSync(pendingFile(), NOW, new Date(NOW.getTime() - SUBAGENT_TTL_MS - 60_000))
+    writeFileSync(markerFile(), `${JSON.stringify({ until: new Date(NOW.getTime() - 60_000).toISOString() })}\n`)
     expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'mutation: a code no record names holds messages past 30 minutes from its writing').toEqual({ exitCode: 0 })
   })
 
@@ -587,11 +669,196 @@ describe('decideAgentHook — SendMessage while an auditor code is open', () => 
     opened()
     started()
     auditor(false)
-    expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'mutation: the auditor switch ignored for messages').toEqual({ exitCode: 0 })
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'mutation: the auditor switch ignored for messages, or every marker holds the switch off').toEqual({ exitCode: 0 })
+  })
+})
+
+describe('decideAgentHook — the markers in the project folder', () => {
+  it('refuses a message to the bound subagent when the hook cannot run git, in a project below the top of its repository', () => {
+    const sub = below()
+    boundAt(sub)
+    expect(existsSync(pendingFile()), 'the package sits under the top of the repository').toBe(true)
+    hookWithoutGit()
+    expect(sameDirectory(anchorFor(sub).root, sub), 'the hook reads the project folder as its anchor').toBe(true)
+    const out = decideAgentHook(message({ to: AGENT }), sub, d())
+    expect(refused(out), 'mutation: the hook lists only the anchor, so the message reaches the subagent').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+    expect(out.stderr, 'mutation: the folder of the markers not named').toContain(waitingDir(sub))
+    expect(refused(decideAgentHook(message({ to: 'team-lead' }), sub, d())), 'mutation: a marker no record names holds no message').toBe(true)
+    expect(decideAgentHook(message({ to: AGENT }), sub, d(LATE)), 'mutation: a marker past its until holds messages').toEqual({ exitCode: 0 })
+  })
+
+  it('refuses a message to the bound subagent when the hook cannot run git, in a linked worktree', () => {
+    const wt = join(base, 'wt')
+    git('worktree', 'add', '-q', wt)
+    writeFileSync(join(wt, '.rsct.json'), SWITCH(true))
+    clearAnchorCache()
+    boundAt(wt)
+    expect(existsSync(pendingFile()), 'the server anchors the worktree to the main one').toBe(true)
+    hookWithoutGit()
+    expect(sameDirectory(anchorFor(wt).root, wt)).toBe(true)
+    const out = decideAgentHook(message({ to: AGENT }), wt, d())
+    expect(refused(out), 'mutation: the hook lists only the anchor, so the message reaches the subagent').toBe(true)
+    expect(out.stderr).toContain(waitingDir(wt))
+  })
+
+  it('refuses a message to the bound subagent in a repository inside another, when the git of the hook names the outer one', () => {
+    const inner = join(root, 'inner')
+    mkdirSync(inner)
+    execFileSync('git', ['init', '-q'], { cwd: inner, stdio: 'pipe' })
+    writeFileSync(join(inner, '.rsct.json'), SWITCH(true))
+    clearAnchorCache()
+    boundAt(inner)
+    expect(existsSync(join(inner, '.rsct', 'auditor', 'pending', `${sha256(CODE)}.json`)), 'the server anchors the inner repository to itself').toBe(true)
+    vi.stubEnv('GIT_DIR', join(root, '.git'))
+    vi.stubEnv('GIT_WORK_TREE', root)
+    clearAnchorCache()
+    expect(sameDirectory(anchorFor(inner).root, root), 'the hook anchors to the outer repository').toBe(true)
+    const out = decideAgentHook(message({ to: AGENT }), inner, d())
+    expect(refused(out), 'mutation: the hook lists only the anchor, so the message reaches the subagent').toBe(true)
+    expect(out.stderr).toContain(waitingDir(inner))
+  })
+
+  it('refuses a message to the bound subagent when the hook cannot run git, in a project at the top of its repository', () => {
+    boundAt(root)
+    hookWithoutGit()
+    const out = decideAgentHook(message({ to: AGENT }), root, d())
+    expect(refused(out), 'mutation: a git failure reads the records as another project and lets the message through').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+  })
+
+  it('refuses when the switch is on only in the .rsct.json above a project that turns it off, and the hook cannot run git', () => {
+    const sub = below()
+    boundAt(sub)
+    writeFileSync(join(sub, '.rsct.json'), SWITCH(false))
+    hookWithoutGit()
+    const out = decideSendMessage(message({ to: AGENT }), sub, d())
+    expect(refused(out), 'mutation: the switch read off passes before the markers are looked at').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+  })
+
+  it('does not count a marker past its until or beyond the ceiling, in a project the anchor of the hook does not hold', () => {
+    const sub = below()
+    boundAt(sub)
+    hookWithoutGit()
+    markerUntil(new Date(NOW.getTime() + SUBAGENT_TTL_MS + 61_000), CODE, sub)
+    expect(decideAgentHook(message({ to: AGENT }), sub, d()), 'mutation: no ceiling on the until of a marker').toEqual({ exitCode: 0 })
+    markerUntil(new Date(NOW.getTime() - 1_000), CODE, sub)
+    utimesSync(markerFile(CODE, sub), NOW, NOW)
+    expect(decideAgentHook(message({ to: AGENT }), sub, d()), 'mutation: the time of writing read instead of the until').toEqual({ exitCode: 0 })
+  })
+
+  it('passes a message once the code of a forgotten marker is closed', () => {
+    opened()
+    started()
+    bound()
+    record('verdict', CODE, { decision: 'approve' })
+    rmSync(pendingFile())
+    expect(existsSync(markerFile())).toBe(true)
+    expect(decideAgentHook(message({ to: AGENT }), root, d()), 'mutation: every marker refuses').toEqual({ exitCode: 0 })
+  })
+
+  it('refuses while only a marker counts and the records cannot be read', () => {
+    opened()
+    started()
+    bound()
+    rmSync(pendingFile())
+    const out = withBrokenSecret(() => decideSendMessage(message({ to: 'team-lead' }), root, d()))
+    expect(refused(out), 'mutation: the branch of the unreadable records looks only at the anchor').toBe(true)
+    expect(out.stderr).toContain(waitingDir(root))
+  })
+
+  it('refuses on an error while only a marker counts', () => {
+    opened()
+    started()
+    bound()
+    rmSync(pendingFile())
+    const input = message({ to: 'team-lead' })
+    Object.defineProperty(input, 'session_id', { enumerable: true, get: () => { throw new Error('the session cannot be read') } })
+    const out = decideSendMessage(input, root, d())
+    expect(refused(out), 'mutation: the catch looks only at the anchor').toBe(true)
+    expect(out.stderr).toContain('the session cannot be read')
+    expect(out.stderr).toContain(waitingDir(root))
+  })
+
+  it('with the auditor off, refuses while a marker in its time cannot be checked against the records', () => {
+    opened()
+    started()
+    auditor(false)
+    const out = withBrokenSecret(() => decideSendMessage(message({ to: 'team-lead' }), root, d()))
+    expect(refused(out), 'mutation: the switch off passes a marker the records cannot name').toBe(true)
+    expect(out.stderr).toContain(waitingDir(root))
+    expect(withBrokenSecret(() => decideSendMessage(message({ to: 'team-lead' }), root, d(LATE))), 'mutation: a marker past its until holds messages with the auditor off').toEqual({ exitCode: 0 })
+  })
+
+  it('with the auditor off, refuses while a marker in its time is one no record names', () => {
+    opened()
+    started()
+    auditor(false)
+    writeFileSync(join(auditorStateDir(root), 'records.jsonl'), '')
+    expect(refused(decideSendMessage(message({ to: 'team-lead' }), root, d())), 'mutation: the switch off passes a marker no record names').toBe(true)
+  })
+
+  it('refuses when the marker folder cannot be listed, with the auditor on or off', () => {
+    put('.rsct/auditor/waiting', 'not a folder')
+    for (const enabled of [true, false]) {
+      auditor(enabled)
+      const out = decideSendMessage(message({ to: 'team-lead' }), root, d())
+      expect(refused(out), `mutation: a marker folder that cannot be listed passes with the auditor ${enabled ? 'on' : 'off'}`).toBe(true)
+      expect(out.stderr).toContain(waitingDir(root))
+      expect(out.stderr).toContain('Make it a plain folder RSCT can list and read, keeping the markers in it')
+      expect(out.stderr, 'mutation: the refusal tells the agent to delete the markers of every open code').not.toContain('delete it')
+    }
+    expect(refused(sendMessageOnError(root, NOW)), 'mutation: an error passes a marker folder that cannot be listed').toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses when the marker folder is a link', () => {
+    const target = join(base, 'elsewhere')
+    mkdirSync(target)
+    mkdirSync(join(root, '.rsct', 'auditor'), { recursive: true })
+    symlinkSync(target, waitingDir(root))
+    const out = decideSendMessage(message({ to: 'team-lead' }), root, d())
+    expect(refused(out), 'mutation: the link of the marker folder followed').toBe(true)
+    expect(out.stderr, 'mutation: the refusal of a linked marker folder does not say it is a link').toContain('is a link or a file, cannot be listed, or holds an entry RSCT cannot check')
+  })
+
+  it('passes when the folder of the markers would sit under a file, below the top of the repository', () => {
+    const sub = below()
+    writeFileSync(join(sub, '.rsct'), 'a file')
+    expect(decideSendMessage(message({ to: 'team-lead' }), sub, d()), 'mutation: a parent that is not a folder read as a folder that cannot be listed').toEqual({ exitCode: 0 })
+    expect(sendMessageOnError(sub, NOW)).toEqual({ exitCode: 0 })
+  })
+
+  it('passes once the obstacle that kept a code from being written is gone, with no marker left behind', () => {
+    secret()
+    mkdirSync(auditorStateDir(root), { recursive: true })
+    writeFileSync(pendingDir(root), 'not a folder')
+    expect(writePending(root, pkgFor(CODE)).ok).toBe(false)
+    expect(existsSync(markerFile()), 'mutation: the marker kept when the package fails').toBe(false)
+    expect(refused(decideSendMessage(message({ to: 'team-lead' }), root, d())), 'the pending path that is a file refuses by itself').toBe(true)
+    rmSync(pendingDir(root))
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'mutation: a marker left by the failed write holds messages').toEqual({ exitCode: 0 })
+    rmSync(waitingDir(root), { recursive: true })
+    writeFileSync(waitingDir(root), 'not a folder')
+    expect(writePending(root, pkgFor(CODE)).ok, 'mutation: a marker that cannot be written ignored').toBe(false)
+    expect(existsSync(pendingFile()), 'mutation: the package written without its marker').toBe(false)
+    expect(refused(decideSendMessage(message({ to: 'team-lead' }), root, d()))).toBe(true)
+    rmSync(waitingDir(root))
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d())).toEqual({ exitCode: 0 })
   })
 })
 
 describe('sendMessageOnError', () => {
+  it('refuses while a marker counts in a project folder the anchor of the hook does not hold', () => {
+    const sub = below()
+    opened(CODE, { at: sub })
+    hookWithoutGit()
+    const out = sendMessageOnError(sub, NOW)
+    expect(refused(out), 'mutation: sendMessageOnError lists only the anchor').toBe(true)
+    expect(out.stderr).toContain(waitingDir(sub))
+    expect(sendMessageOnError(sub, LATE), 'mutation: a marker past its until refuses on an error').toEqual({ exitCode: 0 })
+  })
+
   it('passes with nothing pending or only expired packages, and refuses otherwise', () => {
     expect(sendMessageOnError(root, NOW), 'mutation: nothing pending refuses').toEqual({ exitCode: 0 })
     opened()

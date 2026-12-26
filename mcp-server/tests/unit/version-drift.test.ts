@@ -740,11 +740,17 @@ describe('the subagent mode of the auditor: hooks and definition (#166)', () => 
   const hooksFile = (parts: { pre?: Array<Record<string, unknown>>; start?: Array<Record<string, unknown>>; extra?: Record<string, unknown> } = {}): string =>
     JSON.stringify({ ...parts.extra, hooks: { PreToolUse: parts.pre ?? [entry(AUDITOR_AGENT_HOOK), entry(AUDITOR_CALLER_HOOK)], SubagentStart: parts.start ?? [entry(AUDITOR_START_HOOK)] } }, null, 2) + '\n'
 
-  function sandbox(o: { settings?: string | null; local?: string; auditor?: boolean | null; definition?: string | null } = {}): { root: string; home: string } {
+  const AUDITOR_SCRIPT_NAMES = ['auditor-agent-guard.js', 'auditor-caller-guard.js', 'auditor-subagent-start.js']
+  const SCRIPT_BODY = "import { x } from 'y'\nconst a = 1\n"
+  const installedScript = (body = SCRIPT_BODY): string => `#!/usr/bin/env node\n// rsct-mcp v=${RSCT_MCP_VERSION} — installed by /rsct-setup\n${body}`
+
+  function sandbox(o: { settings?: string | null; local?: string; auditor?: boolean | null; definition?: string | null; scripts?: readonly string[] } = {}): { root: string; home: string } {
     const root = mkdtempSync(join(tmpdir(), 'rsct-drift-auditor-'))
     const home = mkdtempSync(join(tmpdir(), 'rsct-drift-claudehome-'))
     dirs.push(root, home)
     mkdirSync(join(root, '.claude', 'agents'), { recursive: true })
+    mkdirSync(join(root, '.rsct', 'scripts'), { recursive: true })
+    for (const name of o.scripts ?? AUDITOR_SCRIPT_NAMES) writeFileSync(join(root, '.rsct', 'scripts', name), installedScript())
     const settings = o.settings === undefined ? hooksFile() : o.settings
     if (settings !== null) writeFileSync(join(root, '.claude', 'settings.json'), settings)
     if (o.local !== undefined) writeFileSync(join(root, '.claude', 'settings.local.json'), o.local)
@@ -789,6 +795,28 @@ describe('the subagent mode of the auditor: hooks and definition (#166)', () => 
       for (const name of ['auditor-agent-guard.js', 'auditor-caller-guard.js', 'auditor-subagent-start.js']) expect(state.ok ? '' : state.detail).toContain(name)
     })
 
+    it('is not ok while an auditor script is missing or unreadable, and names that script only', () => {
+      for (const name of AUDITOR_SCRIPT_NAMES) {
+        const { root, home } = sandbox({ scripts: AUDITOR_SCRIPT_NAMES.filter((n) => n !== name) })
+        const state = auditorHooksState(root, home)
+        expect(state, `mutation: the script ${name} not required`).toEqual({ ok: false, detail: expect.stringContaining(`the script ${name} is missing or unreadable in .rsct/scripts: run /rsct-setup`) })
+        for (const other of AUDITOR_SCRIPT_NAMES.filter((n) => n !== name)) expect(state.ok ? '' : state.detail, `mutation: ${other} named while it is installed`).not.toContain(other)
+      }
+      const folder = sandbox()
+      rmSync(join(folder.root, '.rsct', 'scripts', 'auditor-caller-guard.js'))
+      mkdirSync(join(folder.root, '.rsct', 'scripts', 'auditor-caller-guard.js'))
+      expect(auditorHooksState(folder.root, folder.home), 'mutation: a script that cannot be read counted as installed').toEqual({ ok: false, detail: expect.stringContaining('auditor-caller-guard.js is missing or unreadable') })
+    })
+
+    it('names the entries and the scripts together when both are missing', () => {
+      const { root, home } = sandbox({ settings: hooksFile({ pre: [entry(AUDITOR_AGENT_HOOK)] }), scripts: [] })
+      const state = auditorHooksState(root, home)
+      expect(state.ok).toBe(false)
+      const detail = state.ok ? '' : state.detail
+      expect(detail, 'mutation: the entries dropped when a script is missing').toContain('the hook of auditor-caller-guard.js is not registered as RSCT writes it: run /rsct-setup; the scripts')
+      expect(detail, 'mutation: the scripts dropped when an entry is missing').toContain('the scripts auditor-agent-guard.js, auditor-caller-guard.js, auditor-subagent-start.js are missing or unreadable')
+    })
+
     it('is not ok with an entry in another form: a changed matcher, or the start hook under PreToolUse', () => {
       const widened = sandbox({ settings: hooksFile({ pre: [entry({ ...AUDITOR_AGENT_HOOK, matcher: '^Agent$' }), entry(AUDITOR_CALLER_HOOK)] }) })
       expect(auditorHooksState(widened.root, widened.home), 'mutation: the matcher of the agent guard not compared').toEqual({ ok: false, detail: expect.stringContaining('auditor-agent-guard.js') })
@@ -818,7 +846,7 @@ describe('the subagent mode of the auditor: hooks and definition (#166)', () => 
 
   describe('auditorSetupHint', () => {
     it('is null with the auditor off or not configured, whatever is installed', () => {
-      const off = sandbox({ auditor: false, settings: null, definition: null })
+      const off = sandbox({ auditor: false, settings: null, definition: null, scripts: [] })
       expect(auditorSetupHint(off.root, off.home), 'mutation: the hint shown with the auditor off').toBeNull()
       const none = sandbox({ auditor: null, settings: null, definition: null })
       expect(auditorSetupHint(none.root, none.home), 'mutation: the hint shown with no auditor block').toBeNull()
@@ -859,6 +887,47 @@ describe('the subagent mode of the auditor: hooks and definition (#166)', () => 
       expect(hint).toContain('auditor-subagent-start.js')
       expect(hint, 'mutation: only the first reason kept').toContain('rsct-auditor.md is missing')
     })
+
+    it('says which registered entry refuses every call it matches while its script is missing', () => {
+      const { root, home } = sandbox({ scripts: [] })
+      const hint = auditorSetupHint(root, home) ?? ''
+      expect(hint, 'mutation: the hint ignores the scripts').toContain('the scripts auditor-agent-guard.js, auditor-caller-guard.js, auditor-subagent-start.js are missing or unreadable')
+      expect(hint, 'mutation: the refusal of the agent guard not told').toContain('Until then, the entry of auditor-agent-guard.js is still registered without its script and refuses every Agent, Task and SendMessage call; the entry of auditor-caller-guard.js is still registered without its script and refuses every call of the two auditor tools.')
+      expect(hint, 'mutation: the start hook told to refuse').not.toContain('the entry of auditor-subagent-start.js')
+      expect(hint).toContain('(suggestion only)')
+      expect(hint.startsWith('⚠ SECURITY')).toBe(false)
+    })
+
+    it('says an entry edited from the form RSCT writes may refuse or let through while its script is missing', () => {
+      const { root, home } = sandbox({ settings: hooksFile({ pre: [entry({ ...AUDITOR_AGENT_HOOK, matcher: '^Agent$' }), entry(AUDITOR_CALLER_HOOK)] }), scripts: ['auditor-caller-guard.js', 'auditor-subagent-start.js'] })
+      const hint = auditorSetupHint(root, home) ?? ''
+      expect(hint, 'mutation: an edited entry told to refuse for sure').toContain('the entry of auditor-agent-guard.js, edited from the form RSCT writes, may refuse every Agent, Task and SendMessage call or let it through')
+      expect(hint).not.toContain('is still registered without its script')
+    })
+
+    it('tells nothing about a refusal when the entry of a missing script is not registered', () => {
+      const { root, home } = sandbox({ settings: hooksFile({ pre: [entry(AUDITOR_CALLER_HOOK)] }), scripts: ['auditor-caller-guard.js', 'auditor-subagent-start.js'] })
+      const hint = auditorSetupHint(root, home) ?? ''
+      expect(hint).toContain('auditor-agent-guard.js is missing or unreadable')
+      expect(hint, 'mutation: an entry that is not there told to refuse').not.toContain('Until then')
+    })
+
+    it('suggests /rsct-setup for a script that is not the copy this rsct-mcp ships, and judges none without that copy', () => {
+      const shipped = mkdtempSync(join(tmpdir(), 'rsct-drift-shipped-hint-'))
+      dirs.push(shipped)
+      for (const name of AUDITOR_SCRIPT_NAMES) writeFileSync(join(shipped, name), `#!/usr/bin/env node\n${SCRIPT_BODY}`)
+      const { root, home } = sandbox()
+      expect(auditorSetupHint(root, home, shipped), 'mutation: a script equal to the shipped copy judged stale').toBeNull()
+      writeFileSync(join(root, '.rsct', 'scripts', 'auditor-caller-guard.js'), installedScript('const a = 2\n'))
+      const hint = auditorSetupHint(root, home, shipped) ?? ''
+      expect(hint, 'mutation: a stale script not told').toBe('The auditor script auditor-caller-guard.js is not the copy this rsct-mcp ships: run /rsct-setup. (suggestion only)')
+      expect(auditorHooksState(root, home), 'mutation: a stale script drops the subagent mode').toEqual({ ok: true })
+      expect(auditorSetupHint(root, home, null), 'mutation: a script judged stale with no shipped copy').toBeNull()
+      expect(auditorSetupHint(root, home, join(shipped, 'missing')), 'mutation: a script judged stale against a copy that cannot be read').toBeNull()
+      const off = sandbox({ auditor: false })
+      writeFileSync(join(off.root, '.rsct', 'scripts', 'auditor-caller-guard.js'), installedScript('const a = 2\n'))
+      expect(auditorSetupHint(off.root, off.home, shipped), 'mutation: the stale script told with the auditor off').toBeNull()
+    })
   })
 
   describe('getInstallDriftNotice — the auditor hint', () => {
@@ -873,6 +942,47 @@ describe('the subagent mode of the auditor: hooks and definition (#166)', () => 
       const both = getInstallDriftNotice({ projectRoot: root, projectVersion: '2.0.0', mcpVersion: '2.3.0', evidence: NO_DRIFT_HERE, hooksDisabled: null }).hint ?? ''
       expect(both.startsWith('This project was set up with RSCT v2.0.0'), 'mutation: the auditor hint put before the version notice').toBe(true)
       expect(both.endsWith(expected!), 'mutation: the version notice drops the auditor hint').toBe(true)
+    })
+
+    it('carries the auditor hint after the security notices too', () => {
+      const { root } = sandbox()
+      const args = { projectRoot: root, projectVersion: '2.3.0', mcpVersion: '2.3.0', auditorHint: 'Given. (suggestion only)' }
+      const disabled = getInstallDriftNotice({ ...args, evidence: NO_DRIFT_HERE, hooksDisabled: { file: '.claude/settings.local.json' } })
+      expect(disabled.severity).toBe('security')
+      expect(disabled.hint?.startsWith('⚠ SECURITY')).toBe(true)
+      expect(disabled.hint?.endsWith('(never blocks) Given. (suggestion only)'), 'mutation: the switched-off hooks drop the auditor hint').toBe(true)
+      const unwired = getInstallDriftNotice({ ...args, evidence: [ev({ name: 'sanitize-permissions.js' }), ev({ name: 'edit-scope-guard.js', registration: 'unregistered' })], hooksDisabled: null })
+      expect(unwired.severity).toBe('security')
+      expect(unwired.hint?.endsWith('(never blocks) Given. (suggestion only)'), 'mutation: a guard that is not running drops the auditor hint').toBe(true)
+      expect(getInstallDriftNotice({ ...args, auditorHint: null, evidence: NO_DRIFT_HERE, hooksDisabled: { file: '.claude/settings.local.json' } }).hint?.endsWith('(never blocks)'), 'mutation: auditorHint null ignored in the security branch').toBe(true)
+    })
+
+    it('adds nothing to the notice of the switched-off hooks when only that setting is wrong', () => {
+      const { root, home } = sandbox({ local: '{"disableAllHooks": true}' })
+      expect(auditorSetupHint(root, home), 'mutation: the hint keeps the disableAllHooks reason').toBeNull()
+      const out = getInstallDriftNotice({ projectRoot: root, projectVersion: '2.3.0', mcpVersion: '2.3.0', evidence: NO_DRIFT_HERE, hooksDisabled: { file: '.claude/settings.local.json' } })
+      expect(out.severity).toBe('security')
+      expect(out.hint?.endsWith('then restart the IDE. See docs/troubleshooting.md. (never blocks)'), 'mutation: a hint that only repeats the setting appended').toBe(true)
+    })
+
+    it('with every hook switched off, names what setup repairs and claims no refusal', () => {
+      const { root, home } = sandbox({ local: '{"disableAllHooks": true}', scripts: [] })
+      expect(auditorHooksState(root, home), 'level 2 still falls on the switched-off hooks').toEqual({ ok: false, detail: 'disableAllHooks is on in .claude/settings.local.json' })
+      const hint = auditorSetupHint(root, home) ?? ''
+      expect(hint, 'mutation: the details dropped while the hooks are switched off').toContain('the scripts auditor-agent-guard.js, auditor-caller-guard.js, auditor-subagent-start.js are missing or unreadable in .rsct/scripts')
+      expect(hint, 'mutation: the hint keeps the disableAllHooks reason').not.toContain('disableAllHooks is on')
+      expect(hint, 'mutation: a refusal claimed while no hook runs').not.toContain('Until then')
+      const out = getInstallDriftNotice({ projectRoot: root, projectVersion: '2.3.0', mcpVersion: '2.3.0', evidence: NO_DRIFT_HERE, hooksDisabled: { file: '.claude/settings.local.json' } })
+      expect(out.hint?.endsWith(`(never blocks) ${auditorSetupHint(root)}`), 'mutation: the computed hint not carried after the switched-off hooks').toBe(true)
+    })
+
+    it('carries the computed hint after the notice of a guard that is not running', () => {
+      const { root } = sandbox({ scripts: [] })
+      const expected = auditorSetupHint(root) ?? ''
+      expect(expected).toContain('Until then, the entry of auditor-agent-guard.js is still registered without its script')
+      const out = getInstallDriftNotice({ projectRoot: root, projectVersion: '2.3.0', mcpVersion: '2.3.0', evidence: [ev({ name: 'sanitize-permissions.js' }), ev({ name: 'edit-scope-guard.js', registration: 'unregistered' })], hooksDisabled: null })
+      expect(out.severity).toBe('security')
+      expect(out.hint?.endsWith(`(never blocks) ${expected}`), 'mutation: a guard that is not running drops the computed hint').toBe(true)
     })
 
     it('leaves the hint out when auditorHint is null, and uses a given one as it is', () => {

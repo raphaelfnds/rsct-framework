@@ -5756,12 +5756,20 @@ live measurements (2026-12-25) shaped what follows.
   subagent with it; the auditor's definition without that line receives it, so the setting keeps it out, not
   the tool list. A subagent gets the index as it was when the session started: a line the main agent wrote to
   it during the session did not reach a subagent started after the write.
+- M16 (same version, 2026-12-26, `claude -p` with a throwaway home and temporary folder, a local fake API and a
+  stub `rsct` MCP server, `--setting-sources project,local`, `--strict-mcp-config`; the project set up by the
+  4.V.e3 block taken from `prompts/01-setup.md`): with the auditor on, the terminal guard (the control), hook 1
+  for an Agent call to `rsct-auditor` (no machine secret yet) and hook 2 for the main agent's call of the
+  package tool each refused with status 2. With the switch off in the working copy and at `HEAD` (off in the
+  copy alone, hook 1 still refused), hook 1 passed, the subagent started with the installed definition (its
+  system prompt carries the definition's text, and its tools are exactly the two auditor tools), SubagentStart
+  ran hook 3, and hook 2 ran inside the subagent. A reload in the middle of a session was not measured.
 
 **Decision**:
 
 1. Level 2 runs after level 1 fails. Its preconditions, each with its own cause and a fall to level 3: the
-   three hooks of the subagent mode registered as RSCT writes them and `disableAllHooks` off
-   (`hooks_missing`); `.claude/agents/rsct-auditor.md` a regular file whose body (LF, without its first plain
+   three hooks of the subagent mode registered as RSCT writes them, their three scripts present and readable
+   in `.rsct/scripts`, and `disableAllHooks` off (`hooks_missing`); `.claude/agents/rsct-auditor.md` a regular file whose body (LF, without its first plain
    `rsct_version: <version>` line in the front matter; any other version line counts) is the one this version
    ships, and no other markdown file under `.claude/agents/**` from the project folder (its real path) to the
    top of the worktree or in `~/.claude/agents/**`, links followed, whose
@@ -5772,10 +5780,14 @@ live measurements (2026-12-25) shaped what follows.
    later, as the client says at `initialize` (`client_version`); a package that fits the subagent's context
    less 24,000 tokens of headroom, taken instead of the level-1 answer reserve (`too_large_body`, whose detail
    names `rsct-mcp auditor subagent --context`, and `too_large_change`); no subagent that already read the
-   package of this change and stopped with no verdict (`subagent_stopped_after_package`); the pending file
-   written (`pending_unwritable`).
+   package of this change and stopped with no verdict (`subagent_stopped_after_package`); the marker and the
+   pending file written (`pending_unwritable`).
 2. The package is the auditor's (ADR-063 items 8–11) with the verdict's schema, cut in pages of up to 40,000
-   serialized characters and kept in `.rsct/auditor/pending/<sha256 of the code>.json`, mode 0600. A
+   serialized characters and kept in `.rsct/auditor/pending/<sha256 of the code>.json`, mode 0600. Before it,
+   the server writes the code's marker, `waiting/<sha256 of the code>` holding `{"until": …}`, mode 0600,
+   under `.rsct/auditor/` of the project folder itself, never the repository anchor's, with its own
+   `.gitignore` of `*` when the two differ; git is not asked. Any failure after the marker removes it, and a
+   marker that cannot be written (a file or a link where `waiting` or the project's `.rsct/auditor` goes) writes no package. A
    `subagent_pending` record holds the role, the change, the hashes of the code, the package and the
    definition, the page count and `until` (30 minutes from when the code is given, after the context dialog). The answer `subagent` gives the agent a code of 128
    random bits; a call before `until` gives the same code while no subagent started with it and at least 15
@@ -5791,7 +5803,11 @@ live measurements (2026-12-25) shaped what follows.
    it may not resolve must not record a start) passes before anything is read. An `rsct-auditor` call passes only with an open code as its whole prompt, as written (M8), with nothing
    around it (a padded prompt is refused before anything is recorded),
    and only the keys `prompt`, `description`, `subagent_type` and `run_in_background`, and records
-   `subagent_started` with the session. Other keys, or a second start with the same code, close the code
+   `subagent_started` with the session. It also needs the code's marker within its time in its own project
+   folder: without it the server and the hook see different folders (the definition check compares only the
+   text, not the path) or the marker was deleted or changed, so the start is refused, the code stays open, and the refusal
+   names `subagent_failed` as the way out. A folder of the markers that is not a plain folder, cannot be listed, or holds an entry RSCT cannot check refuses the start with
+   its own text: make it a plain folder RSCT can list and read, keeping the markers in it. Other keys, or a second start with the same code, close the code
    (`subagent_call_refused`); an expired code, or one with less than 10 minutes left, closes as
    `subagent_timeout`; a definition that changed, as
    `definition_changed`. A `description` other than `RSCT auditor` is refused and the code stays open: nothing
@@ -5838,9 +5854,13 @@ live measurements (2026-12-25) shaped what follows.
    key folder; when that fails, the next run tries again and tells the agent while it keeps failing. When the
    developer's level-2 notice cannot be written, the answer tells the subagent to pass that on in its reply.
    The dialog that releases a level-2 rejection says it came from the auditor subagent.
-   Each `rsct_auditor_run` removes the pending files of codes that closed or expired; a file with no record
+   With the auditor on, each `rsct_auditor_run` removes the pending files of codes that closed or expired; a file with no record
    (another run may be writing it) goes only once the `until` written in it is past, or, when it cannot be
-   read, once it was last written more than 30 minutes before. The server
+   read, once it was last written more than 30 minutes before. It lists the markers apart, with no pending
+   folder too, and removes those of codes that closed or expired and those with no record that do not
+   count. Nothing is removed through a link at `.rsct/auditor` or at `pending` or `waiting` itself: the sweep and
+   every removal of a pending file or a marker first check with lstat that `.rsct/auditor` and the folder are
+   plain folders, as the writes do; a link above, at `.rsct` or higher, is followed, as for the writes. The server
    never returns `caller` (M12). The phases and the integrations take a level-2
    verdict as a verdict (ADR-063).
 8. **A failure the agent declares.** `rsct_auditor_run({ subagent_failed })` closes an open or expired code as
@@ -5872,26 +5892,49 @@ live measurements (2026-12-25) shaped what follows.
     the descriptor, and append records with the secret they read. A hook that cannot run refuses, through
     `|| exit 2`, every Agent, Task and SendMessage call and every call to the two tools. An error inside hook 1
     refuses only an `rsct-auditor` call, and a SendMessage, or a call whose input cannot be read, only while a
-    pending file is within its time, or cannot be read and was written in the last 30 minutes, or while the
-    folder of the pending files cannot be listed. Hook 2 answers on stdout and lets the process end on its own, so the answer is not cut. With the
-    auditor off, all three pass without reading. A pending file within its time that no record of this project
-    names (records written or read under another identity, as when git failed in one RSCT process and not in
+    pending file is within its time, or cannot be read and was written in the last 30 minutes, or while a
+    marker counts, or while the folder of the pending files or of the markers cannot be listed. Hook 2 answers on stdout and lets the process end on its own, so the answer is not cut. Apart from
+    a hook that cannot run, an error inside hook 1 and an input hook 1 cannot read, with the auditor off hooks 2
+    and 3 pass without reading the secret or the records, and hook 1 passes every Agent and Task call and passes
+    a SendMessage, whatever the pending files, unless the folder of the markers is refused as below, or a marker
+    counts and either the machine secret or the records cannot be read or no `subagent_pending` record of this
+    project names it. Hook 1 lists
+    the pending files under the anchor and the markers in its own project folder: a marker counts while
+    `now < until ≤ now + 31 minutes`; one it cannot read (not JSON, no valid `until`, over 1 KB, not a regular
+    file) counts while it was written between 31 minutes back and 1 minute ahead; a `waiting` that exists and
+    is not a plain folder, cannot be listed, or holds an entry RSCT cannot check (as in a folder with read but no
+    search permission) refuses every SendMessage with the auditor on or off, and one
+    under a parent that is not a folder counts as no marker. That refusal asks for a plain folder RSCT can list
+    and read, keeping the markers in it, and never to delete it, as the refusal for the folder of the pending
+    files may: a deleted pending file closes its code at the next tool call, with the developer's notice, while
+    deleted markers are noticed only by a later start, and with both folders gone hook 1 would read no record. A pending file or a marker within its time that
+    no record of this project names (records written or read under another identity, as when git failed in one RSCT process and not in
     the other or the project folder moved, or records no longer read or gone, as after the records file was moved, deleted, emptied,
     edited or set aside as tampered, the machine secret was created again, or the server stopped between
     writing the code and its record)
-    counts as a code that cannot be checked: hook 1 refuses every SendMessage while it lasts, and for at most
-    30 minutes after the file was written, whatever its own time says. Measured: with `.git` made unreadable
+    counts as a code that cannot be checked: hook 1 refuses every SendMessage while it counts: a pending file at
+    most until 30 minutes past its file time, whatever its own `until` says; a marker only in the 31 minutes
+    before the `until` written in it, or, when it cannot be read, from 1 minute before to 31 minutes after its
+    file time. Measured: with `.git` made unreadable
     and no repository around the project, git answers "not a git repository" (exit 128), the repository anchor
     falls back to the folder, and the records read as another project's; before this rule, a message to the
-    bound subagent went through. When the failure moves the folder hook 1 lists instead (below the top, in a
-    linked worktree, inside another repository), see the limits. The same refusal can come for a few seconds while the server writes a
+    bound subagent went through. When the failure moves the folder of the pending files and the records hook 1 reads instead (below the top, in a
+    linked worktree, inside another repository), the marker still counts there and the records under the moved
+    folder do not name it, so the same refusal holds (the limits say what is left). The same refusal can come for a few seconds while the server writes a
     code and its record (the record waits for the records lock, up to 5 seconds).
 11. **The definition and the scripts.** With the auditor on, the editor guard refuses any write to
     `.claude/agents/**/rsct-auditor.md`, and any write to an agent, skill or command whose front matter names
     `rsct-auditor` before or after; for an agent it reads the front matter as the definition check does (item
     1, `auditor-frontmatter.ts`). It judges the path written, while the check follows links (a limit below). The three scripts join `RSCT_HOOK_MARKERS` and the shipped copies that need
-    no REVIEW, but stay out of the `⚠ SECURITY` notice: with the auditor on and a hook or the definition
-    missing, the install notice suggests `/rsct-setup`.
+    no REVIEW, but stay out of the `⚠ SECURITY` notice: with the auditor on and a hook, a script or the
+    definition missing, the install notice suggests `/rsct-setup`, and says which entry still registered
+    without its script refuses every call it matches (Agent, Task and SendMessage; or the two auditor tools),
+    and that an entry edited from the form RSCT writes may refuse those calls or let them through; nothing is
+    said for the start hook, which never refuses. A script that is not the copy this rsct-mcp ships is named
+    too, only when that copy can be read, and level 2 still runs. The suggestion follows a `⚠ SECURITY`
+    notice too when one is shown. With every hook switched off, it leaves that setting to the security notice,
+    names only what setup repairs, and claims no refusal, since no hook runs; level 2 still falls as
+    `hooks_missing`.
 12. **The audit log.** With it on, every auditor record is copied there as `auditor.<type>` with the fields
     that say what happened (role, change hash, decision, level, mode, cause, levels, what, code hash, agent id
     and who declared it) and its signature; free text such as the agent's reason stays out, and the retention cut keeps those lines (the gap left by part 1b).
@@ -5908,8 +5951,11 @@ live measurements (2026-12-25) shaped what follows.
     the same rule: holding it, the process judges the lock again and only then removes it, so two processes that
     find the same dead lock at once do not both take it (with 8 processes on one dead lock, Linux, 40 rounds:
     18 double holders without the guard, none with it; none in 100 more rounds). The busy reason names the lock file, and a SendMessage refused while a code waits
-    names the folder of the codes. The age of an unreadable pending file stays on its mtime: an age taken in
-    both directions would let a message through where it is refused now.
+    names the folders of the codes and of the markers. The age of an unreadable pending file stays on its mtime: an age taken in
+    both directions would let a message through where it is refused now. A marker is bounded in both directions on
+    purpose (item 10): a marker can refuse every message with the auditor off too, where no pending file is read,
+    so one whose `until` is far ahead (a clock that was ahead when it was written, or an edit) counts only in its
+    last 31 minutes instead of refusing every message until then; the price is the clock case in the limits.
 14. **Setup installs it, uninstall removes it.** The build writes `dist/agents/rsct-auditor.md` from the text
     the server checks. Setup asks once, while `.rsct.json` has no `auditor` key, and records the answer, a "no"
     as `enabled: false`. Phase 1.10 and 4.V.e3 read the switch as `effectiveAuditor` does (each `.rsct.json`
@@ -5938,7 +5984,9 @@ live measurements (2026-12-25) shaped what follows.
     message: once the scripts, a definition the server accepts (not one reached through a linked
     `.claude/agents`) and the entries are in place, setup says to restart when the next audited phase does not find the subagent or a notice says the
     auditor subagent failed, declared by the agent (`no_caller` in the audit log). A failed write of
-    `.claude/settings.json` ends the step with exit 1, like 4.V.c, the auditor on or off.
+    `.claude/settings.json` ends the step with exit 1, like 4.V.c, the auditor on or off. M16 measured that the
+    entries and the definition as 4.V.e3 writes them load at the start of a session and refuse as items 4 and
+    6 say.
 
 **Direction**: stricter where the subagent mode is installed; elsewhere every fall goes to level 3 as before,
 now with its cause named.
@@ -5954,6 +6002,16 @@ now with its cause named.
   ruled out.
 - The context in the level-1 configuration: its schema is strict, its hash is what the developer approved, and
   `auditor set` saves only after a test call.
+- Hook 1 checking the bound target with the auditor off too, whenever the records can be read: it would cover a
+  hook that reads the switch off (its `git show HEAD:` failing while the working copy is off) where the server
+  reads it on. Not adopted in #166 (the maintainer, 2026-12-26): it changes the decision of item 10 that the
+  auditor off lets messages through once every marker is named.
+- Counting a marker beyond the ceiling anyway, while its file time is at most 31 minutes back, or while
+  `now < until` when `until ≤ mtime + 31 minutes`: either closes the clock case of the limits, but a marker
+  cannot tell a clock set back after it was written from one that was ahead when it was written, so with the
+  auditor off a marker no record names, or records that cannot be read, would refuse every message for as long
+  as the clock was off (about a day after one day), as a pending file already does with the auditor on (item
+  13). No rule on the wall clock closes the case and keeps the bound of item 10.
 
 **What is given up, by name**:
 - The subagent is the same model, in the same session. Its definition keeps out the session's instructions, the
@@ -6001,8 +6059,8 @@ now with its cause named.
 - `client_version` reads the version the client gives at `initialize`, not its name: another client with a
   version of 2.1.271 or later is offered the subagent; without the hooks its tools answer `no_caller`, and the
   agent declares the failure.
-- Hook 1 reads the records for a SendMessage only while a pending file exists: a pending file moved away from
-  the terminal lets a message through (the class of ADR-051). A file deleted, or moved and not put back,
+- Hook 1 reads the records for a SendMessage only while a pending file or a marker exists: both moved away
+  from the terminal let a message through (the class of ADR-051). A file deleted, or moved and not put back,
   closes the code at the subagent's next call as changed by hand, with the developer's notice; only a file
   put back as it was keeps a verdict possible.
 - The repository anchor and the worktree top are cached for the life of the server process (module notes of
@@ -6016,17 +6074,35 @@ now with its cause named.
   project below the top of its repository, the switch is then read from the folder's working copy and from
   the top's `.rsct.json` at `HEAD`: a block committed in the folder, or in a folder between it and the top,
   can be switched off from the terminal. When the cached answer is an outer repository, the project's own
-  block, committed only in the project's own repository, can be switched off the same way. A restart clears it. The anchor predates this issue; its fix is tracked
-  apart.
-- When git in the hook process fails where the server's did not, the folder hook 1 lists can move to one
-  where no code waits, and the switch it reads with it: a message to the bound subagent then goes through.
-  Measured: below the top of a repository and in a linked worktree, the folder falls back to the project's
-  own; in a repository nested inside another (a versioned home, a monorepo holding a separate clone), git
-  skips a `.git` it cannot read and answers for the outer repository (exit 0). Only at the top of a
-  repository with none around it does the folder stay, where the refusal of item 10 holds. A `.git` made
-  unreadable from the terminal is the class of ADR-051; a git that takes more than 30 seconds is not
-  deliberate. The anchor fix tracked apart has to cover these, including git answering for an outer
-  repository while the project holds its own `.git`.
+  block, committed only in the project's own repository, can be switched off the same way. A restart clears it. The anchor predates this issue; its fix is
+  #196.
+- When git in the hook process fails where the server's did not, the folder of the pending files and the
+  records hook 1 reads moves, and the
+  switch it reads with it. Measured: below the top of a repository and in a linked worktree, the folder falls
+  back to the project's own; in a repository nested inside another (a versioned home, a monorepo holding a
+  separate clone), git skips a `.git` it cannot read and answers for the outer repository (exit 0). The marker
+  of item 2 covers the three: it sits in the project folder without git, so hook 1 still finds it, the records
+  under the moved folder do not name it, and every SendMessage is refused until its `until`, with the auditor
+  on or off; the tests make git fail in the hook alone through `GIT_DIR`, with `GIT_WORK_TREE` for the outer
+  repository. A git that hangs gives the same answer after its 30-second timeout (`safeGitRaw` returns null),
+  and hook 1 makes up to about three such calls before it decides, far below the 600-second limit of a hook;
+  an entry without `onFailure: block` lets the call through on a timeout (item 10). What is left: a marker
+  deleted from the terminal while git is broken on purpose (the class of ADR-051), and a message sent from a
+  session in another worktree of the repository, or of another RSCT project in it, which reads its own
+  project folder (not measured, no verdict). A clock set back, while git fails in the hook alone, by more than 1
+  minute plus the time since the code was given puts the marker's `until` more than 31 minutes ahead, so the
+  marker does not count: where that failure moves the folder of the pending files and the records hook 1 reads,
+  or makes it read the switch off (on only at `HEAD`), a message to the bound subagent passes until the clock is
+  back within 31 minutes of that `until`. Hooks 2 and 3 fail the same way: a resume by that message is not
+  closed, and the subagent's tools are refused (`the code is not open`) where the folder moved, or reach the
+  server with no caller where the switch reads off, which closes the code (`no_caller`); what the message asks
+  can reach a verdict only once git works again in the hooks, while the code is open, which the step back
+  extends by as much. Done on purpose, it needs the right to set the clock on top of the broken git, more than
+  deleting the marker. The same step alone refuses a start as a marker not found; the code stays open and
+  `subagent_failed` is the way out. The other direction, a server whose git fails where the hook's
+  does not, now refuses every message while that code waits: 30 minutes at most for each code, or until the
+  agent declares the failure with `subagent_failed`, which removes the marker; it opens no gap. The anchor fix is #196,
+  including git answering for an outer repository while the project holds its own `.git`.
 - When setup also ran in a folder above the project, inside the same repository, the definition there counts
   as another `rsct-auditor` definition for the project: its level 2 falls with `definition_changed`, whose
   notice names that file. Setup looks only at the project's own `.claude/agents`.
@@ -6053,8 +6129,8 @@ now with its cause named.
   page recorded.
 - The hooks take the project folder from `CLAUDE_PROJECT_DIR`, as the edit guard does, while
   `rsct_auditor_run` called without `project_root` walks up to the folder with `.rsct.json`: in a session
-  opened in a subfolder, hook 1 looks for the definition in the subfolder, closes the code
-  (`definition_changed`), and the agent declares the failure.
+  opened in a subfolder, hook 1 looks for the code's marker in the subfolder, refuses the start with the code
+  still open (item 4), and the agent declares the failure.
 - An entry of the three hooks without `onFailure: block` lets a call through when the hook times out; the
   tools still refuse with no start, no binding or no caller.
 - The front matter check reads text, not YAML: a name spelled through a YAML form it does not see (a tag
@@ -6092,15 +6168,19 @@ now with its cause named.
 
 **Consequences**: `src/lib/auditor-subagent.ts`, `src/lib/auditor-frontmatter.ts`, `src/lib/auditor-subagent-tools.ts`,
 `src/lib/auditor-hooks.ts`, `src/lib/auditor-secret.ts`, `src/lib/client-info.ts`; `auditor-run.ts` (level 2,
-`subagent_failed`), `auditor-records.ts` (types, `*With`, the audit-log copy), `audit-retention.ts`,
+`subagent_failed`), `auditor-records.ts` (types, `*With`, the audit-log copy, the folder of the markers), `audit-retention.ts`,
 `auditor-store.ts` and `auditor-approval.ts` (the subagent's context), `cli/auditor.ts` (`auditor subagent`),
-`version-drift.ts` (the three hooks, `auditorHooksState`, `auditorSetupHint`), `settings-write-guard.ts` and
+`version-drift.ts` (the three hooks and their scripts, `auditorHooksState`, `auditorSetupHint`), `settings-write-guard.ts` and
 `edit-scope-hook.ts` (`judgeAuditorAssetWrite`), `auditor-locks.ts` and `load-context.ts` (the notices),
 `server.ts` (the client version), `notion-store.ts` (the stamped lock); `src/scripts/auditor-agent-guard.ts`, `auditor-caller-guard.ts`,
 `auditor-subagent-start.ts`; `tools/auditor-package.ts`, `tools/auditor-verdict.ts`. Tests:
 `auditor-level-two.test.ts`, `auditor-subagent.test.ts`, `auditor-secret.test.ts`, `auditor-hooks.test.ts`,
 `compiled-hooks.test.ts`, `notion-store.test.ts`, `take-lock-race.test.ts`, `auditor-records.test.ts`,
-`comment-sweep-git.test.ts`, `auditor-cli.test.ts`.
+`comment-sweep-git.test.ts`, `auditor-cli.test.ts`, `version-drift.test.ts`. The marker has its own tests: written,
+read, swept and removed in `auditor-subagent.test.ts`; hook 1 below the top, in a linked worktree, nested in an
+outer repository and at the top, with git failing in the hook alone, in `auditor-hooks.test.ts`; the same below
+the top with the compiled hook 1 as a child process in `compiled-hooks.test.ts`; a missing script falling as
+`hooks_missing` and a marker that cannot be written as `pending_unwritable` in `auditor-level-two.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

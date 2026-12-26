@@ -716,6 +716,14 @@ verdict, call `rsct_auditor_run` with `subagent_failed` and one sentence saying 
 the code; the developer sees it as declared by you, and the role falls to your own review. For the
 acceptance, add `role "acceptance"` and the same `source` to each of these calls.
 
+When the hook refuses the start with **"the marker of this code is not in this project's folder"**, the server
+wrote the code for another project folder than the one the hook reads (a session opened in a subfolder of the
+project or in another folder of the repository), or the marker in `.rsct/auditor/waiting/` was deleted or
+changed (rarely, the clock moved back since the code was given). Call `rsct_auditor_run` with
+`subagent_failed`; the code is still open until then. When it refuses because **"the folder of the auditor
+markers (…) is a link or a file, cannot be listed, or holds an entry RSCT cannot check"**, fix that folder as
+the entry below says, keeping the markers in it, and start the subagent again.
+
 ## Every Agent call is refused by the hook of the subagent mode
 
 The hook of the subagent mode refuses only the `rsct-auditor` subagent; when every subagent is refused, with
@@ -725,6 +733,13 @@ the shell's or Node's own error (`node: command not found`, `Cannot find module`
 `auditor-caller-guard.js` and `auditor-subagent-start.js` from `.claude/settings.json`. Right after setup
 turned the auditor off, neither helps, because the entries are already gone from the file: restart Claude
 Code (see "After turning the auditor off" below).
+
+With the auditor on, the install notice says it too: it names an auditor script missing or unreadable in
+`.rsct/scripts`, and each entry still registered without its script, which refuses every call it matches
+until `/rsct-setup` puts the script back (an entry edited from the form RSCT writes may refuse those calls or
+let them through). Until then level 2 falls with `hooks_missing`. **"The auditor script … is not the copy this
+rsct-mcp ships"** means the script in `.rsct/scripts` differs from the one the installed rsct-mcp carries (an
+older setup, or an edit): run `/rsct-setup`; level 2 still runs meanwhile.
 
 ## `/rsct-setup` did not install or remove the subagent mode
 
@@ -795,7 +810,8 @@ The auditor could not do the role, and the work goes on with your own review (`r
 
 `causes[1].cause` says why the `rsct-auditor` subagent did not do it either:
 
-- `hooks_missing`, `definition_changed`: the subagent mode is not installed, or its definition
+- `hooks_missing`, `definition_changed`: the subagent mode is not installed (an entry, or a script in
+  `.rsct/scripts`, is missing or cannot be read), or its definition
   `.claude/agents/rsct-auditor.md` is missing or edited; run `/rsct-setup`. The same cause comes when another
   markdown file under a `.claude/agents` folder (the project's, its parents' up to the top of the repository,
   or your home's) names `rsct-auditor` in its front matter, holds a front matter line with a double quote and
@@ -814,8 +830,9 @@ The auditor could not do the role, and the work goes on with your own review (`r
   invalid verdicts), `subagent_call_refused`, `subagent_duplicate`, `subagent_resumed` (a start with other
   parameters, a second subagent or a code started twice, a message to it), `no_caller` (its tools called
   without the hooks). The same ends before any page was read are not a fall: the next run gives a new code.
-- `no_secret`, `pending_unwritable`: the machine secret or the pending file could not be had; the message
-  names why.
+- `no_secret`, `pending_unwritable`: the machine secret, the pending file, or the code's marker in the
+  project's own `.rsct/auditor/waiting/` could not be had (for the marker: a file or a link where that folder
+  or the project's `.rsct/auditor` goes, or a folder that cannot be written); the message names why.
 
 When the agent declared that the subagent cannot run, `causes` holds that one cause, `subagent_unavailable`,
 and the developer's notice says it was declared by the agent.
@@ -834,11 +851,22 @@ fall is never silent.
 - **"a message cannot be checked: the folder of the auditor codes (…) cannot be listed"** — that folder is a
   link, a file, or cannot be read, so every message is refused while the auditor is on. Make it a plain folder
   RSCT can read, or delete it; RSCT makes it again when it gives the next code.
-- **"a message cannot be checked while an auditor code is waiting (codes in …)"** — the auditor records or the
-  machine secret cannot be read while a code waits in that folder. The message lasts until the code's time
-  ends (30 minutes); the cause after the colon says what could not be read.
+- **"a message cannot be checked: the folder of the auditor markers (…) is a link or a file, cannot be listed,
+  or holds an entry RSCT cannot check"** — the project's own `.rsct/auditor/waiting/` is a link, a file, or cannot be listed or
+  read, so every message is refused, with the auditor on or off. A file or a link there holds no marker RSCT
+  wrote: remove it, and RSCT makes the folder again when it gives the next code. A folder: give it back read
+  and search permission, keeping the markers in it. Deleting a folder that holds markers leaves each open code
+  unable to start its subagent, so the agent has to declare `subagent_failed` for each.
+- **"a message cannot be checked while an auditor code is waiting (codes in …, markers in …)"** — the auditor
+  records or the machine secret cannot be read while a code waits in those folders. The message lasts until
+  the code's time ends (30 minutes); the cause after the colon says what could not be read. With the auditor
+  off it comes only while a marker in its time waits, except when nothing follows the parentheses: then the
+  hook could not read the call or failed inside, and a code in its time counts too, with the auditor on or off.
 - **"a message cannot be checked while an auditor code is waiting that no record of this project names"** —
-  for a few seconds, the server is still writing the code's record. If it lasts, the hook finds no record it
+  for a few seconds, the server is still writing the code's record. Besides the codes, the hook counts each
+  code's marker, which the server writes in the project folder itself (`.rsct/auditor/waiting/`) without
+  asking git, so a git failure that moves the folder the hook reads (a project below the top of its
+  repository, a linked worktree, a repository inside another) still finds the code waiting. If it lasts, the hook finds no record it
   reads as this project's for that code. The usual causes: git could not open the repository in one RSCT
   process and could in another, the server or the hook (a `.git` it cannot read, git refusing a folder of
   another owner — add it to `safe.directory` only if you trust the owner —, a git that timed out), so the
@@ -853,7 +881,7 @@ fall is never silent.
   (a line it did not sign, a file that is not a regular file or is too large); the machine secret was
   created again (records signed with the old one are no longer read); or the server stopped between
   writing the code and its record. Restarting does not help then. Either way, the code stops counting 30
-  minutes after its file was written.
+  minutes after its file was written, and its marker at the time written in it.
 
 ## `rsct_auditor_self_review` answers `not_yet`
 
