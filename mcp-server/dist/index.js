@@ -2588,9 +2588,9 @@ function git(executor, cwd2, args2) {
   return r.ok ? r.stdout : null;
 }
 function blobAt(executor, cwd2, rev, path2) {
-  const listed2 = executor(cwd2, ["ls-tree", "-z", rev, "--", path2]);
-  if (!listed2.ok) return { state: "failed" };
-  const entry = listed2.stdout.split("\0").find((e) => e.length > 0);
+  const listed3 = executor(cwd2, ["ls-tree", "-z", rev, "--", path2]);
+  if (!listed3.ok) return { state: "failed" };
+  const entry = listed3.stdout.split("\0").find((e) => e.length > 0);
   if (entry === void 0) return { state: "missing" };
   const sha = /^\d+ blob ([0-9a-f]{40,64})\t/.exec(entry)?.[1];
   if (sha === void 0) return { state: "missing" };
@@ -3227,8 +3227,8 @@ HEAD:./${FILE}
           else versions.push({ where, setting: read2 });
           continue;
         }
-        const listed2 = git2(["ls-tree", "-z", rev, "--", FILE]);
-        if (listed2.ok && listed2.stdout.length === 0) {
+        const listed3 = git2(["ls-tree", "-z", rev, "--", FILE]);
+        if (listed3.ok && listed3.stdout.length === 0) {
           if (versions.length === 0) skipped2.push(`${FILE} is not committed in ${versionLabel(where)}.`);
         } else {
           unread.push(`${FILE} could not be read from ${versionLabel(where)}, so RSCT cannot tell what it says there.`);
@@ -33149,8 +33149,8 @@ function readAuditorBlock(raw) {
   };
   let tiers = [...DEFAULT_AUDITOR_TIERS];
   if (block2.tiers !== void 0) {
-    const listed2 = block2.tiers;
-    if (Array.isArray(listed2) && listed2.length > 0 && listed2.every(isTier)) tiers = AUDITOR_TIERS.filter((t) => listed2.includes(t));
+    const listed3 = block2.tiers;
+    if (Array.isArray(listed3) && listed3.length > 0 && listed3.every(isTier)) tiers = AUDITOR_TIERS.filter((t) => listed3.includes(t));
     else warnings.push('"auditor.tiers" is not a list of trivial, small, standard and complex, so the default (small, standard, complex) applies');
   }
   return { enabled: block2.enabled === true, tiers, local_only: flag("local_only"), require_eval: flag("require_eval"), warnings };
@@ -33367,11 +33367,13 @@ function makeFolder(dir) {
   }
 }
 function ensureAuditorStateDir(projectRoot) {
-  const dir = auditorStateDir(projectRoot);
+  return ensureAuditorFolder(auditorStateDir(projectRoot));
+}
+function ensureAuditorFolder(dir) {
   mkdirSync(join(dir, ".."), { recursive: true });
   makeFolder(dir);
   const info2 = lstatSync(dir);
-  if (info2.isSymbolicLink()) throw new Error(`${dir} is a link, so RSCT does not write the auditor records through it`);
+  if (info2.isSymbolicLink()) throw new Error(`${dir} is a link, so RSCT does not write the auditor files through it`);
   if (!info2.isDirectory()) throw new Error(`${dir} is not a folder`);
   try {
     writeFileSync(join(dir, ".gitignore"), "*\n", { encoding: "utf8", flag: "wx" });
@@ -33657,17 +33659,56 @@ function pendingDir(projectRoot) {
 function pendingSha(pending) {
   return sha2562(canonicalJson(pending));
 }
+function markerHome(projectRoot) {
+  return join(projectRoot, ".rsct", "auditor");
+}
+function waitingDir(projectRoot) {
+  return join(markerHome(projectRoot), "waiting");
+}
+function plainFolder(dir) {
+  makeFolder(dir);
+  const info2 = lstatSync(dir);
+  if (info2.isSymbolicLink() || !info2.isDirectory()) throw new Error(`${dir} is not a folder`);
+}
 function writePending(projectRoot, pending) {
+  const codeSha256 = sha2562(pending.code);
   try {
+    ensureAuditorFolder(markerHome(projectRoot));
+    const waiting = waitingDir(projectRoot);
+    plainFolder(waiting);
+    writeFileSync(join(waiting, codeSha256), `${JSON.stringify({ until: pending.until })}
+`, { encoding: "utf8", mode: 384 });
     const dir = join(ensureAuditorStateDir(projectRoot), "pending");
-    makeFolder(dir);
-    const info2 = lstatSync(dir);
-    if (info2.isSymbolicLink() || !info2.isDirectory()) return { ok: false, reason: `${dir} is not a folder` };
-    writeFileSync(join(dir, `${sha2562(pending.code)}.json`), `${canonicalJson(pending)}
+    plainFolder(dir);
+    writeFileSync(join(dir, `${codeSha256}.json`), `${canonicalJson(pending)}
 `, { encoding: "utf8", mode: 384 });
     return { ok: true, sha: pendingSha(pending) };
   } catch (err2) {
+    removePending(projectRoot, codeSha256);
     return { ok: false, reason: err2 instanceof Error ? err2.message : String(err2) };
+  }
+}
+function untilOf(text3) {
+  try {
+    const value = JSON.parse(text3);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    const until = value.until;
+    const at = typeof until === "string" ? Date.parse(until) : Number.NaN;
+    return Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+function waitingInTime(path2, now) {
+  const read2 = readRegular(path2, WAITING_BYTES_LIMIT);
+  if (read2.kind === "absent") return false;
+  const until = read2.kind === "text" ? untilOf(read2.text) : null;
+  if (until !== null) return now.getTime() < until && until <= now.getTime() + SUBAGENT_TTL_MS + CALLER_SKEW_MS;
+  try {
+    const written = lstatSync(path2).mtimeMs;
+    return written >= now.getTime() - SUBAGENT_TTL_MS - CALLER_SKEW_MS && written <= now.getTime() + CALLER_SKEW_MS;
+  } catch (err2) {
+    return errorCode(err2) === "ENOENT" ? false : "unknown";
   }
 }
 function pendingShape(value) {
@@ -33691,14 +33732,26 @@ function readPending(projectRoot, codeSha256) {
   if (!pendingShape(parsed)) return { state: "unreadable", reason: "not a pending package" };
   return { state: "present", pending: parsed, sha: pendingSha(parsed) };
 }
-function sweepPending(projectRoot, records, now) {
-  let names2;
+function isPlainFolder(dir) {
   try {
-    names2 = readdirSync(pendingDir(projectRoot));
+    return lstatSync(dir).isDirectory();
   } catch {
-    return;
+    return false;
   }
-  for (const name2 of names2) {
+}
+function ownFolder(home, dir) {
+  return isPlainFolder(home) && isPlainFolder(dir);
+}
+function listed(home, dir) {
+  if (!ownFolder(home, dir)) return [];
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+function sweepPending(projectRoot, records, now) {
+  for (const name2 of listed(auditorStateDir(projectRoot), pendingDir(projectRoot))) {
     const m = /^([0-9a-f]{64})\.json$/.exec(name2);
     if (m === null) continue;
     const state = codeState(records, m[1], now).state;
@@ -33710,6 +33763,11 @@ function sweepPending(projectRoot, records, now) {
     const read2 = readPending(projectRoot, m[1]);
     if (read2.state === "present" && !(Date.parse(read2.pending.until) > now.getTime())) removePending(projectRoot, m[1]);
     else if (read2.state === "unreadable" && !pendingWrittenWithin(projectRoot, m[1], now)) removePending(projectRoot, m[1]);
+  }
+  for (const name2 of listed(markerHome(projectRoot), waitingDir(projectRoot))) {
+    if (!SHA_SHAPE.test(name2)) continue;
+    const state = codeState(records, name2, now).state;
+    if (state === "closed" || state === "expired" || state === "none" && waitingInTime(join(waitingDir(projectRoot), name2), now) === false) removeWaiting(projectRoot, name2);
   }
 }
 function pendingWrittenWithin(projectRoot, codeSha256, now) {
@@ -33729,13 +33787,21 @@ function runCallWith(args2) {
 function runCallFor(role, failed2 = false) {
   return runCallWith([...role === "acceptance" ? ['role "acceptance"', "the same source"] : [], ...failed2 ? ["subagent_failed"] : []]);
 }
-function removePending(projectRoot, codeSha256) {
-  if (!SHA_SHAPE.test(codeSha256)) return;
+function removeIn(home, dir, name2) {
+  if (!ownFolder(home, dir)) return;
   try {
-    rmSync(join(pendingDir(projectRoot), `${codeSha256}.json`), { force: true });
+    rmSync(join(dir, name2), { force: true });
   } catch {
     return;
   }
+}
+function removeWaiting(projectRoot, codeSha256) {
+  removeIn(markerHome(projectRoot), waitingDir(projectRoot), codeSha256);
+}
+function removePending(projectRoot, codeSha256) {
+  if (!SHA_SHAPE.test(codeSha256)) return;
+  removeIn(auditorStateDir(projectRoot), pendingDir(projectRoot), `${codeSha256}.json`);
+  removeWaiting(projectRoot, codeSha256);
 }
 function serializedLength(text3) {
   return JSON.stringify(text3).length;
@@ -33960,7 +34026,7 @@ function compareVersions(a, b) {
   }
   return 0;
 }
-var SUBAGENT_TTL_MS, SUBAGENT_START_MARGIN_MS, SUBAGENT_HANDOUT_MARGIN_MS, CALLER_WINDOW_MS, CALLER_SKEW_MS, PAGE_CHARS, PAGE_OVERHEAD_CHARS, SUBAGENT_HEADROOM_TOKENS, MIN_CLIENT_VERSION, AGENT_DESCRIPTION, PACKAGE_TOOL, VERDICT_TOOL, CALLER_DOMAIN, CODE_SHAPE, SHA_SHAPE, DEFINITION_SCAN_LIMIT, DEFINITION_BYTES_LIMIT, PENDING_BYTES_LIMIT;
+var SUBAGENT_TTL_MS, SUBAGENT_START_MARGIN_MS, SUBAGENT_HANDOUT_MARGIN_MS, CALLER_WINDOW_MS, CALLER_SKEW_MS, PAGE_CHARS, PAGE_OVERHEAD_CHARS, SUBAGENT_HEADROOM_TOKENS, MIN_CLIENT_VERSION, AGENT_DESCRIPTION, PACKAGE_TOOL, VERDICT_TOOL, CALLER_DOMAIN, CODE_SHAPE, SHA_SHAPE, DEFINITION_SCAN_LIMIT, DEFINITION_BYTES_LIMIT, PENDING_BYTES_LIMIT, WAITING_BYTES_LIMIT;
 var init_auditor_subagent = __esm({
   "src/lib/auditor-subagent.ts"() {
     init_esm_shims();
@@ -33987,6 +34053,7 @@ var init_auditor_subagent = __esm({
     DEFINITION_SCAN_LIMIT = 2e3;
     DEFINITION_BYTES_LIMIT = 256 * 1024;
     PENDING_BYTES_LIMIT = 64 * 1024 * 1024;
+    WAITING_BYTES_LIMIT = 1024;
   }
 });
 function shippedScriptsDir() {
@@ -34133,20 +34200,70 @@ function readHooksDisabled(projectRoot, home = homedir()) {
   }
   return null;
 }
+function auditorScriptState(projectRoot, name2, shippedDir) {
+  const path2 = join(projectRoot, ".rsct", "scripts", name2);
+  try {
+    lstatSync(path2);
+  } catch (err2) {
+    const code = err2?.code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unreadable";
+  }
+  const installed = readNormalized(path2);
+  if (installed === null) return "unreadable";
+  const shipped = shippedDir === null ? null : readNormalized(join(shippedDir, name2));
+  if (shipped === null) return "ok";
+  const a = installedBody(installed);
+  const b = shippedBody(shipped);
+  return a.length > 0 && b.length > 0 && a === b ? "ok" : "stale";
+}
+function plural(names2, one2, many) {
+  return names2.length === 1 ? one2 : many;
+}
+function missingScripts(projectRoot) {
+  return [...AUDITOR_SCRIPTS.keys()].filter((name2) => {
+    const state = auditorScriptState(projectRoot, name2, null);
+    return state === "absent" || state === "unreadable";
+  });
+}
+function auditorInstallDetails(projectRoot) {
+  const settings = readClaudeSettings(projectRoot);
+  const missing = [...AUDITOR_SCRIPTS.entries()].filter(([, script]) => readRegistration(settings, script) !== "registered").map(([name2]) => name2);
+  const gone = missingScripts(projectRoot);
+  return [
+    ...missing.length > 0 ? [`the hook${plural(missing, "", "s")} of ${missing.join(", ")} ${plural(missing, "is", "are")} not registered as RSCT writes ${plural(missing, "it", "them")}: run /rsct-setup`] : [],
+    ...gone.length > 0 ? [`the script${plural(gone, "", "s")} ${gone.join(", ")} ${plural(gone, "is", "are")} missing or unreadable in .rsct/scripts: run /rsct-setup`] : []
+  ];
+}
 function auditorHooksState(projectRoot, home = homedir()) {
   const disabled = readHooksDisabled(projectRoot, home);
   if (disabled !== null) return { ok: false, detail: `disableAllHooks is on in ${disabled.file}` };
-  const settings = readClaudeSettings(projectRoot);
-  const missing = [...AUDITOR_SCRIPTS.entries()].filter(([, script]) => readRegistration(settings, script) !== "registered").map(([name2]) => name2);
-  return missing.length === 0 ? { ok: true } : { ok: false, detail: `the hook${missing.length === 1 ? "" : "s"} of ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not registered as RSCT writes ${missing.length === 1 ? "it" : "them"}: run /rsct-setup` };
+  const details = auditorInstallDetails(projectRoot);
+  return details.length === 0 ? { ok: true } : { ok: false, detail: details.join("; ") };
 }
-function auditorSetupHint(projectRoot, home = homedir()) {
+function auditorSetupHint(projectRoot, home = homedir(), shippedDir = shippedScriptsDir()) {
   if (typeof projectRoot !== "string" || projectRoot.length === 0 || !effectiveAuditor(projectRoot).enabled) return null;
-  const hooks = auditorHooksState(projectRoot, home);
+  const hooksOff = readHooksDisabled(projectRoot, home) !== null;
+  const install = auditorInstallDetails(projectRoot);
   const definition = checkAuditorDefinition(projectRoot, home);
-  const missing = [hooks.ok ? null : hooks.detail, definition.ok ? null : definition.detail].filter((d) => d !== null);
-  if (missing.length === 0) return null;
-  return `The auditor is on in this project, but its subagent mode is not ready (${missing.join("; ")}): each role the machine auditor cannot do skips the rsct-auditor subagent and falls to the agent's own review. Run /rsct-setup to install it. (suggestion only)`;
+  const missing = [install.length > 0 ? install.join("; ") : null, definition.ok ? null : definition.detail].filter((d) => d !== null);
+  const settings = readClaudeSettings(projectRoot);
+  const refusing = (hooksOff ? [] : missingScripts(projectRoot)).flatMap((name2) => {
+    const script = AUDITOR_SCRIPTS.get(name2);
+    const what = REFUSED_BY.get(name2);
+    if (script === void 0 || what === void 0) return [];
+    const registration = readRegistration(settings, script);
+    if (registration === "registered") return [`the entry of ${name2} is still registered without its script and refuses ${what}`];
+    if (registration === "altered") return [`the entry of ${name2}, edited from the form RSCT writes, may refuse ${what} or let it through`];
+    return [];
+  });
+  const stale = [...AUDITOR_SCRIPTS.keys()].filter((name2) => auditorScriptState(projectRoot, name2, shippedDir) === "stale");
+  const parts3 = [];
+  if (missing.length > 0) {
+    const until = refusing.length > 0 ? ` Until then, ${refusing.join("; ")}.` : "";
+    parts3.push(`The auditor is on in this project, but its subagent mode is not ready (${missing.join("; ")}): each role the machine auditor cannot do skips the rsct-auditor subagent and falls to the agent's own review. Run /rsct-setup to install it.${until} (suggestion only)`);
+  }
+  if (stale.length > 0) parts3.push(`The auditor script${plural(stale, "", "s")} ${stale.join(", ")} ${plural(stale, "is", "are")} not the copy this rsct-mcp ships: run /rsct-setup. (suggestion only)`);
+  return parts3.length > 0 ? parts3.join(" ") : null;
 }
 function readScriptEvidence(projectRoot, shippedDir = shippedScriptsDir()) {
   if (typeof projectRoot !== "string" || projectRoot.length === 0) return [];
@@ -34159,11 +34276,11 @@ function readScriptEvidence(projectRoot, shippedDir = shippedScriptsDir()) {
     return { registration: readRegistration(settings, script), ...without2.length > 0 && { without_on_failure: without2 } };
   };
   let entries = [];
-  let listed2 = true;
+  let listed3 = true;
   try {
     entries = readdirSync(installedDir).filter((f) => f.endsWith(".js"));
   } catch (err2) {
-    listed2 = err2?.code === "ENOENT";
+    listed3 = err2?.code === "ENOENT";
   }
   const names2 = [.../* @__PURE__ */ new Set([...entries, ...ENFORCEMENT_SCRIPTS.keys()])].sort();
   const evidence = [];
@@ -34173,7 +34290,7 @@ function readScriptEvidence(projectRoot, shippedDir = shippedScriptsDir()) {
     if (!entries.includes(name2)) {
       evidence.push({
         name: name2,
-        state: listed2 ? "absent" : "unreadable",
+        state: listed3 ? "absent" : "unreadable",
         security_relevant,
         stamp_version: null,
         ...hook
@@ -34262,6 +34379,8 @@ function getInstallDriftNotice(args2) {
   const stale = affected_components.filter((c) => c.state === "stale");
   const withoutOnFailure = affected_components.filter((c) => c.without_on_failure !== void 0);
   const m = mcpVersion.replace(/^v/, "");
+  const auditor = args2.auditorHint === void 0 ? auditorSetupHint(projectRoot) : args2.auditorHint;
+  const withAuditor = (hint) => auditor === null ? hint : `${hint} ${auditor}`;
   if (hooksDisabled) {
     const rest = notRunning.length > 0 ? `; ${notRunning.map(describeNotRunning).join("; ")}` : "";
     const repair = notRunning.length > 0 ? ", run /rsct-setup to repair the rest" : "";
@@ -34269,14 +34388,18 @@ function getInstallDriftNotice(args2) {
       severity: "security",
       affected_components,
       hooks_disabled: hooksDisabled,
-      hint: `\u26A0 SECURITY: RSCT enforcement is not running in this project \u2014 every Claude Code hook is switched off ("disableAllHooks": true in ${hooksDisabled.file})${rest}. Remove that setting yourself${repair}, then restart the IDE. See docs/troubleshooting.md. (never blocks)`
+      hint: withAuditor(
+        `\u26A0 SECURITY: RSCT enforcement is not running in this project \u2014 every Claude Code hook is switched off ("disableAllHooks": true in ${hooksDisabled.file})${rest}. Remove that setting yourself${repair}, then restart the IDE. See docs/troubleshooting.md. (never blocks)`
+      )
     };
   }
   if (notRunning.length > 0) {
     return {
       severity: "security",
       affected_components,
-      hint: `\u26A0 SECURITY: RSCT enforcement is not running in this project \u2014 ${notRunning.map(describeNotRunning).join("; ")}. Run /rsct-setup to repair it, then restart the IDE. See docs/troubleshooting.md. (never blocks)`
+      hint: withAuditor(
+        `\u26A0 SECURITY: RSCT enforcement is not running in this project \u2014 ${notRunning.map(describeNotRunning).join("; ")}. Run /rsct-setup to repair it, then restart the IDE. See docs/troubleshooting.md. (never blocks)`
+      )
     };
   }
   const hints = [];
@@ -34290,11 +34413,10 @@ function getInstallDriftNotice(args2) {
     );
   }
   if (withoutOnFailure.length > 0) hints.push(describeWithoutOnFailure(withoutOnFailure));
-  const auditor = args2.auditorHint === void 0 ? auditorSetupHint(projectRoot) : args2.auditorHint;
   if (auditor !== null) hints.push(auditor);
   return { severity: "normal", affected_components, hint: hints.length > 0 ? hints.join(" ") : null };
 }
-var EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, GOVERNANCE_GUARD_HOOK, AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK, AUDITOR_START_HOOK, AUDITOR_SCRIPTS, ENFORCEMENT_SCRIPTS, STAMP_RE, STAMP_LINE_RE, settingsLabel, SETUP_SETTINGS_FILE, INERT_GUARD_NAME, INERT_GUARD_LINE, shippedCopies, GUARD_COMMANDS, LOADABLE_ON_FAILURE, NOT_RUNNING;
+var EDIT_GUARD_HOOK, TERMINAL_GUARD_HOOK, GOVERNANCE_GUARD_HOOK, AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK, AUDITOR_START_HOOK, AUDITOR_SCRIPTS, ENFORCEMENT_SCRIPTS, STAMP_RE, STAMP_LINE_RE, settingsLabel, SETUP_SETTINGS_FILE, INERT_GUARD_NAME, INERT_GUARD_LINE, shippedCopies, GUARD_COMMANDS, LOADABLE_ON_FAILURE, REFUSED_BY, NOT_RUNNING;
 var init_version_drift = __esm({
   "src/lib/version-drift.ts"() {
     init_esm_shims();
@@ -34356,6 +34478,10 @@ var init_version_drift = __esm({
     shippedCopies = /* @__PURE__ */ new Map();
     GUARD_COMMANDS = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command, GOVERNANCE_GUARD_HOOK.command, AUDITOR_AGENT_HOOK.command, AUDITOR_CALLER_HOOK.command];
     LOADABLE_ON_FAILURE = [void 0, "continue", "block"];
+    REFUSED_BY = /* @__PURE__ */ new Map([
+      ["auditor-agent-guard.js", "every Agent, Task and SendMessage call"],
+      ["auditor-caller-guard.js", "every call of the two auditor tools"]
+    ]);
     NOT_RUNNING = ["unregistered", "altered", "dropped"];
   }
 });
@@ -36146,7 +36272,7 @@ function describe2(g) {
   const exceptions = g.logged.filter((line2) => exceptionOf(line2) !== null);
   const phases = (suffix) => g.logged.flatMap((line2) => PHASE_EVENT.exec(line2.event)?.[2] === suffix ? [PHASE_EVENT.exec(line2.event)[1]] : []);
   const closed = [...phases("complete"), ...phases("complete.deferred")];
-  const listed2 = (names2) => names2.length === 0 ? "0" : tally(names2);
+  const listed3 = (names2) => names2.length === 0 ? "0" : tally(names2);
   const stoppedName = (line2) => {
     const [, name2 = line2.event, how = ""] = STOPPED_EVENT.exec(line2.event) ?? [];
     return `${name2} (${how === "mutation_failed" ? "git failed" : text(line2.fields["reject_kind"]) || "refused"})`;
@@ -36159,7 +36285,7 @@ function describe2(g) {
     `Commits [git]: ${inThePeriod(commits.length === 0 ? "none on record" : `${commits.length} \u2014 ${several(commits.map((move) => `${move.sha.slice(0, 7)} "${safe(move.subject, SUBJECT_SHOWN)}"`))}`)}`,
     `Not through RSCT, or undone [git]: ${inThePeriod(`${outside.length} outside, ${amended.length} amended, ${reverted.length} reverted, ${g.resets.left} reset, ${g.resets.stayed} stash or discard`)}`,
     `Sent or joined [log]: ${g.logKnown ? `${of("request_push.pushed").length} push, ${of("request_merge.merged").length} merge, ${of("request_rebase.done").length} rebase or squash` : "not known, the source could not be read"}`,
-    `Phases [log]: ${g.logKnown ? `opened ${listed2(phases("start"))}; closed ${listed2(closed)}; abandoned ${listed2(abandoned.map((line2) => text(line2.fields["abandoned_phase"]) || "unknown"))}` : "not known, the source could not be read"}`,
+    `Phases [log]: ${g.logKnown ? `opened ${listed3(phases("start"))}; closed ${listed3(closed)}; abandoned ${listed3(abandoned.map((line2) => text(line2.fields["abandoned_phase"]) || "unknown"))}` : "not known, the source could not be read"}`,
     counted2("Refused or failed", "log", g.logKnown, stopped.map(stoppedName)),
     counted2("Exceptions approved", "log", g.logKnown, exceptions.map((line2) => exceptionOf(line2))),
     `Not committed [git]: ${g.uncommitted === null ? gitUnknown : uncommitted.length === 0 ? "nothing" : `${uncommitted.length} \u2014 ${several(uncommitted)}`}`,
@@ -37241,9 +37367,9 @@ async function readNotionGovernance(req, deps = {}) {
       hints.unshift(`doc "${req.doc}" is not a Notion page id or link. While governance lives in Notion, doc takes the id or link of a page under the root page ${req.rootId}.`);
       return { view, hints, audit: null };
     }
-    const listed2 = target === req.rootId ? "page" : ids.kind === "ok" && Object.prototype.hasOwnProperty.call(ids.record.ids, target) ? ids.record.ids[target].kind : null;
-    targetKind = listed2 ?? "page";
-    if (listed2 === null) {
+    const listed3 = target === req.rootId ? "page" : ids.kind === "ok" && Object.prototype.hasOwnProperty.call(ids.record.ids, target) ? ids.record.ids[target].kind : null;
+    targetKind = listed3 ?? "page";
+    if (listed3 === null) {
       const placement = await placeUnderRoot(client, req.rootId, target);
       view.requests = client.requestsUsed;
       targetKind = placement.kind ?? "page";
@@ -37661,9 +37787,9 @@ function hookTree(executor, top, rev, rels, caseBlind) {
     for (const part2 of rel === "" ? [] : rel.split("/")) {
       const next = [];
       for (const tree of trees) {
-        const listed2 = executor(top, ["ls-tree", "-z", tree]);
-        if (!listed2.ok) return null;
-        for (const r of treeRecords(listed2.stdout)) {
+        const listed3 = executor(top, ["ls-tree", "-z", tree]);
+        if (!listed3.ok) return null;
+        for (const r of treeRecords(listed3.stdout)) {
           if (fold(r.name) !== fold(part2)) continue;
           if (r.type === "tree") next.push(r.oid);
           else links.push(`${rel}:${r.name} ${r.mode} ${r.oid}`);
@@ -37672,9 +37798,9 @@ function hookTree(executor, top, rev, rels, caseBlind) {
       trees = next;
     }
     for (const tree of trees) {
-      const listed2 = executor(top, ["ls-tree", "-z", tree]);
-      if (!listed2.ok) return null;
-      for (const r of treeRecords(listed2.stdout)) {
+      const listed3 = executor(top, ["ls-tree", "-z", tree]);
+      if (!listed3.ok) return null;
+      for (const r of treeRecords(listed3.stdout)) {
         if (r.type !== "blob" || fold(r.name).endsWith(".sample")) continue;
         const key = fold(r.name);
         const blob = `${r.mode} ${r.oid}`;
@@ -38160,12 +38286,12 @@ function viewUniverse(projectRoot, path2, executor) {
   const own2 = projectTop.ok ? repositoryKey(executor, projectTop.stdout.trim()) : null;
   if (own2 !== null && own2 === repositoryKey(executor, view.top)) return view;
   view.nested = isInside2(projectTop.ok ? projectTop.stdout.trim() : projectRoot, view.top) || own2 !== null && own2 === repositoryKey(executor, dirname(view.top));
-  const listed2 = executor(path2, ["remote"]);
-  if (!listed2.ok) {
-    view.blocked = { failure: "unreadable", reason: `git could not list its remotes (${said2(listed2.stderr || listed2.error || "")})` };
+  const listed3 = executor(path2, ["remote"]);
+  if (!listed3.ok) {
+    view.blocked = { failure: "unreadable", reason: `git could not list its remotes (${said2(listed3.stderr || listed3.error || "")})` };
     return view;
   }
-  const names2 = lines2(listed2.stdout);
+  const names2 = lines2(listed3.stdout);
   if (names2.length === 0) return view;
   const head = executor(path2, ["symbolic-ref", "-q", "HEAD"]).stdout.trim();
   view.branch = head.startsWith("refs/heads/") ? head.slice("refs/heads/".length) : null;
@@ -38990,11 +39116,11 @@ function keepSections(diff, keep) {
   return out2.join("");
 }
 function batchedDiff(git2, diffArgs, paths) {
-  const listed2 = [...paths].sort();
+  const listed3 = [...paths].sort();
   const binary2 = [];
   const parts3 = [];
-  for (let i2 = 0; i2 < listed2.length; i2 += ADD_BATCH) {
-    const batch = listed2.slice(i2, i2 + ADD_BATCH);
+  for (let i2 = 0; i2 < listed3.length; i2 += ADD_BATCH) {
+    const batch = listed3.slice(i2, i2 + ADD_BATCH);
     const stats = nulList(git2(diffArgs(batch, ["--numstat", "-z"])));
     if (stats === null) return null;
     const inBatch = new Set(batch);
@@ -39094,9 +39220,9 @@ function readHeadContent(repo, path2) {
   return id ? readBlob(repo, id) : null;
 }
 function headEntry(repo, commit, path2) {
-  const listed2 = nulList(safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path2]));
-  if (listed2 === null) return null;
-  for (const record2 of listed2) {
+  const listed3 = nulList(safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path2]));
+  if (listed3 === null) return null;
+  for (const record2 of listed3) {
     const tab = record2.indexOf("	");
     if (tab < 0 || record2.slice(tab + 1) !== path2) continue;
     const [mode, type, id] = record2.slice(0, tab).split(" ");
@@ -39128,10 +39254,10 @@ function readHeadFolder(repo, path2) {
   if (entry === null) return { state: "failed" };
   if (entry === void 0) return { state: absentAtHead(repo, repo.headCommit, path2) };
   if (entry.type !== "tree") return { state: "failed" };
-  const listed2 = nulList(safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", repo.headCommit, "--", `${path2}/`]));
-  if (listed2 === null) return { state: "failed" };
+  const listed3 = nulList(safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", repo.headCommit, "--", `${path2}/`]));
+  if (listed3 === null) return { state: "failed" };
   const entries = [];
-  for (const record2 of listed2) {
+  for (const record2 of listed3) {
     const tab = record2.indexOf("	");
     if (tab < 0) return { state: "failed" };
     const child = record2.slice(tab + 1);
@@ -39149,18 +39275,18 @@ function isRegularFileMode(mode) {
 }
 function readFilesUnderPrefix(repo) {
   const scope = repo.prefix === "" ? [] : ["--", repo.prefix];
-  const listed2 = nulList(
+  const listed3 = nulList(
     safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--full-name", ...scope])
   );
-  if (listed2 === null) return null;
-  return [...new Set(listed2.filter((path2) => path2.startsWith(repo.prefix)).map((path2) => path2.slice(repo.prefix.length)))];
+  if (listed3 === null) return null;
+  return [...new Set(listed3.filter((path2) => path2.startsWith(repo.prefix)).map((path2) => path2.slice(repo.prefix.length)))];
 }
 function readIndexEntries(repo) {
-  const listed2 = nulList(safeGitBuffer(repo.toplevel, ["ls-files", "-s", "-z", "--full-name"]));
-  if (listed2 === null) return null;
+  const listed3 = nulList(safeGitBuffer(repo.toplevel, ["ls-files", "-s", "-z", "--full-name"]));
+  if (listed3 === null) return null;
   const paths = /* @__PURE__ */ new Set();
   const blobs = /* @__PURE__ */ new Map();
-  for (const entry of listed2) {
+  for (const entry of listed3) {
     const tab = entry.indexOf("	");
     if (tab < 0) continue;
     const [mode, oid, stage] = entry.slice(0, tab).split(" ");
@@ -39179,11 +39305,11 @@ function rememberBlobText(oid, text3) {
   blobTextCache.set(oid, text3);
 }
 function readBlobSizes(repo, oids) {
-  const listed2 = text2(safeGitBuffer(repo.toplevel, ["cat-file", "--batch-check"], `${oids.join("\n")}
+  const listed3 = text2(safeGitBuffer(repo.toplevel, ["cat-file", "--batch-check"], `${oids.join("\n")}
 `));
-  if (listed2 === null) return null;
+  if (listed3 === null) return null;
   const sizes = /* @__PURE__ */ new Map();
-  for (const entry of listed2.split("\n")) {
+  for (const entry of listed3.split("\n")) {
     const [oid, type, size] = entry.split(" ");
     if (oid && type === "blob" && size !== void 0 && Number.isInteger(Number(size))) sizes.set(oid, Number(size));
   }
@@ -39248,10 +39374,10 @@ function readUntrackedPaths(repo) {
   return nulList(safeGitBuffer(repo.toplevel, ["ls-files", "--others", "--exclude-standard", "-z", "--full-name"]));
 }
 function readSkipWorktreePaths(repo) {
-  const listed2 = nulList(safeGitBuffer(repo.toplevel, ["ls-files", "-v", "-z", "--full-name"]));
-  if (listed2 === null) return null;
+  const listed3 = nulList(safeGitBuffer(repo.toplevel, ["ls-files", "-v", "-z", "--full-name"]));
+  if (listed3 === null) return null;
   const paths = /* @__PURE__ */ new Set();
-  for (const entry of listed2) {
+  for (const entry of listed3) {
     const tag = entry.slice(0, 1);
     if (tag === "S" || tag !== "" && tag === tag.toLowerCase() && tag !== tag.toUpperCase()) paths.add(entry.slice(2));
   }
@@ -39261,8 +39387,8 @@ function readWorktreeChangedPaths(repo) {
   return nulList(safeGitBuffer(repo.toplevel, ["diff", "--name-only", "--no-renames", "-z"]));
 }
 function readIndexFingerprint(repo) {
-  const listed2 = safeGitBuffer(repo.toplevel, ["ls-files", "-s", "-z", "--full-name"]);
-  return listed2 === null ? null : createHash("sha256").update(listed2).digest("hex");
+  const listed3 = safeGitBuffer(repo.toplevel, ["ls-files", "-s", "-z", "--full-name"]);
+  return listed3 === null ? null : createHash("sha256").update(listed3).digest("hex");
 }
 function readKnownPaths(repo) {
   const index = nulList(safeGitBuffer(repo.toplevel, ["ls-files", "-z", "--full-name"]));
@@ -41428,11 +41554,11 @@ var init_universe_copy = __esm({
 function readPending2(views, records, executor) {
   const pending = [];
   for (const view of views) {
-    const listed2 = listPrograms(view, executor, "update");
-    if (!listed2.ok) return listed2;
+    const listed3 = listPrograms(view, executor, "update");
+    if (!listed3.ok) return listed3;
     const approved = new Set(records.get(view.key)?.approved ?? []);
-    const fresh = listed2.entries.filter((e) => !approved.has(e.identity));
-    if (fresh.length > 0 || view.blocked?.failure === "remote_missing") pending.push({ view, entries: listed2.entries, fresh });
+    const fresh = listed3.entries.filter((e) => !approved.has(e.identity));
+    if (fresh.length > 0 || view.blocked?.failure === "remote_missing") pending.push({ view, entries: listed3.entries, fresh });
   }
   return { ok: true, pending };
 }
@@ -41997,9 +42123,9 @@ function impactCoverageLine(uncovered, declared, scanned) {
   return lines3;
 }
 function describePathsImpact(impact) {
-  const listed2 = impact.importers.reduce((sum, entry) => sum + entry.listed.length, 0);
+  const listed3 = impact.importers.reduce((sum, entry) => sum + entry.listed.length, 0);
   const total = impact.importers.reduce((sum, entry) => sum + entry.count, 0);
-  const more = impact.truncated ? ` (${listed2} listed, the rest counted)` : "";
+  const more = impact.truncated ? ` (${listed3} listed, the rest counted)` : "";
   const notes = impact.hints.length > 0 ? ` ${impact.hints.length} note(s) in paths_impact.hints.` : "";
   return `paths_impact: ${total} importer(s) across ${impact.importers.length} file(s)${more}; ${impact.impact_docs.length} impact doc(s) bound to the paths. Walk coverage: ${impact.walk_coverage}.${notes}`;
 }
@@ -42799,13 +42925,13 @@ var init_check_branch = __esm({
 
 // src/lib/staged-scan.ts
 async function scanCommits(projectRoot, range, extraPatterns = [], timeoutMs, executor) {
-  const listed2 = listCommits(projectRoot, range, executor);
-  if (!listed2.ok) return listed2;
-  if (listed2.commits.length === 0) return { ok: true, findings: [], commits: 0 };
+  const listed3 = listCommits(projectRoot, range, executor);
+  if (!listed3.ok) return listed3;
+  if (listed3.commits.length === 0) return { ok: true, findings: [], commits: 0 };
   const scanner = createDiffScanner(extraPatterns);
-  const read2 = await streamGitLines(projectRoot, COMMIT_PATCH_ARGS, scanner.line, timeoutMs, `${listed2.commits.join("\n")}
+  const read2 = await streamGitLines(projectRoot, COMMIT_PATCH_ARGS, scanner.line, timeoutMs, `${listed3.commits.join("\n")}
 `);
-  return read2.ok ? { ok: true, findings: scanner.findings, commits: listed2.commits.length } : { ok: false, reason: read2.reason };
+  return read2.ok ? { ok: true, findings: scanner.findings, commits: listed3.commits.length } : { ok: false, reason: read2.reason };
 }
 async function scanGitDiff(projectRoot, which, extraPatterns = []) {
   const status = gitRepoStatus(projectRoot);
@@ -57991,7 +58117,7 @@ async function findDeadSymbols(input) {
     hints: hintsFor(input, corpus, candidates, dead, unknown2, publicExempted)
   };
 }
-function listed(items2) {
+function listed2(items2) {
   const shown4 = items2.slice(0, HINT_LIST_LIMIT).join(", ");
   return items2.length > HINT_LIST_LIMIT ? `${shown4} and ${items2.length - HINT_LIST_LIMIT} more` : shown4;
 }
@@ -57999,7 +58125,7 @@ function hintsFor(input, corpus, candidates, dead, unknown2, publicExempted) {
   const hints = [];
   const unknownKeys = new Set(unknown2.map((symbol) => keyOf(symbol.path, ownerKeyOf(symbol.kind, symbol.name))));
   const unknownBy = (reason) => candidates.filter((c) => c.uncertain === reason && unknownKeys.has(c.key));
-  const sourcesOf = (group) => listed([...new Set(group.flatMap((c) => c.because))]);
+  const sourcesOf = (group) => listed2([...new Set(group.flatMap((c) => c.because))]);
   if ((input.publicApi ?? []).length === 0 && dead.some((symbol) => symbol.exported)) {
     hints.push(
       `${PUBLIC_API_HINT_PREFIX} in .rsct.json, so every export is judged by references inside this repository alone. If consumers live outside it (a published library, or a framework that loads files by convention), declare those paths there or their exports will read as dead.`
@@ -58007,13 +58133,13 @@ function hintsFor(input, corpus, candidates, dead, unknown2, publicExempted) {
   }
   if (publicExempted.length > 0) {
     hints.push(
-      `${PUBLIC_EXEMPTED_HINT_PREFIX} ${publicExempted.length} export(s) nothing in this repository uses: ${listed(publicExempted.map((symbol) => `${symbol.path}:${symbol.name}`))}.`
+      `${PUBLIC_EXEMPTED_HINT_PREFIX} ${publicExempted.length} export(s) nothing in this repository uses: ${listed2(publicExempted.map((symbol) => `${symbol.path}:${symbol.name}`))}.`
     );
   }
   const tainted = unknownBy("tainted");
   if (corpus.blind || tainted.length > 0) {
     hints.push(
-      `${UNREADABLE_HINT_PREFIX} on ${corpus.blind ? unknown2.length : tainted.length} symbol(s): a file the scan could not parse, and read only for its imports, may hold the only reference. Files: ${listed([...corpus.unreadable])}.`
+      `${UNREADABLE_HINT_PREFIX} on ${corpus.blind ? unknown2.length : tainted.length} symbol(s): a file the scan could not parse, and read only for its imports, may hold the only reference. Files: ${listed2([...corpus.unreadable])}.`
     );
   }
   const pragmaOnly = candidates.filter(
@@ -58021,23 +58147,23 @@ function hintsFor(input, corpus, candidates, dead, unknown2, publicExempted) {
   );
   if (pragmaOnly.length > 0) {
     hints.push(
-      `${PRAGMA_HINT_PREFIX}: ${listed(pragmaOnly.map((c) => `${c.symbol.path}:${c.symbol.name}`))}. A @jsx comment in the same file names it and nothing else uses it; if that file's JSX is not compiled with that factory, it is dead.`
+      `${PRAGMA_HINT_PREFIX}: ${listed2(pragmaOnly.map((c) => `${c.symbol.path}:${c.symbol.name}`))}. A @jsx comment in the same file names it and nothing else uses it; if that file's JSX is not compiled with that factory, it is dead.`
     );
   }
   const dualModeDead = dead.filter((symbol) => corpus.facts.get(symbol.path)?.dualMode === true);
   if (dualModeDead.length > 0) {
     hints.push(
-      `${DUAL_MODE_HINT_PREFIX}: ${listed([...new Set(dualModeDead.map((symbol) => symbol.path))])} check(s) for \`module\`, \`exports\` or \`define\` before exporting, so a page can also load them with a script tag. The ${dualModeDead.length} symbol(s) reported there are referenced nowhere in this repository; if a page calls them as globals, keep them through the developer.`
+      `${DUAL_MODE_HINT_PREFIX}: ${listed2([...new Set(dualModeDead.map((symbol) => symbol.path))])} check(s) for \`module\`, \`exports\` or \`define\` before exporting, so a page can also load them with a script tag. The ${dualModeDead.length} symbol(s) reported there are referenced nowhere in this repository; if a page calls them as globals, keep them through the developer.`
     );
   }
   const unparsedTargets = input.targets.filter((path2) => corpus.unparsed.has(path2));
   if (unparsedTargets.length > 0) {
     hints.push(
-      `${UNPARSEABLE_TARGET_HINT_PREFIX} ${listed(unparsedTargets)} \u2014 a syntax the grammar does not know, or over ${parseSizeLimitText()} \u2014 so dead code in them is not checked.`
+      `${UNPARSEABLE_TARGET_HINT_PREFIX} ${listed2(unparsedTargets)} \u2014 a syntax the grammar does not know, or over ${parseSizeLimitText()} \u2014 so dead code in them is not checked.`
     );
   }
   const groups = [
-    ["typeCheck", TYPE_CHECK_HINT_PREFIX, (g) => `: ${listed(g.map((c) => `${c.symbol.path}:${c.symbol.name}`))} \u2014 a \`_name: Type = value\` declaration exists for the compiler to check a type; nothing reads it, so it is left unknown, never reported dead.`],
+    ["typeCheck", TYPE_CHECK_HINT_PREFIX, (g) => `: ${listed2(g.map((c) => `${c.symbol.path}:${c.symbol.name}`))} \u2014 a \`_name: Type = value\` declaration exists for the compiler to check a type; nothing reads it, so it is left unknown, never reported dead.`],
     ["script", SCRIPT_HINT_PREFIX, (g) => `: ${sourcesOf(g)} declare(s) no import or export, so their top-level names are shared with every other script and page. ${g.length} symbol(s) left unknown.`],
     ["eval", EVAL_HINT_PREFIX, (g) => ` in ${sourcesOf(g)} can reach any binding of its file. ${g.length} symbol(s) left unknown.`],
     ["entrypoint", ENTRYPOINT_HINT_PREFIX, (g) => ` ${sourcesOf(g)}, so what it exports cannot be told apart from an entrypoint's. ${g.length} export(s) left unknown rather than reported dead. Declare the file in "public_api" if it is an entrypoint or a published surface.`],
@@ -58054,7 +58180,7 @@ function hintsFor(input, corpus, candidates, dead, unknown2, publicExempted) {
   const dependent = corpus.blind ? [] : candidates.filter((c) => c.uncertain === null && unknownKeys.has(c.key));
   if (dependent.length > 0) {
     hints.push(
-      `${DEPENDENT_HINT_PREFIX}: ${listed(dependent.map((c) => `${c.symbol.path}:${c.symbol.name}`))}. They live or die with the symbols above.`
+      `${DEPENDENT_HINT_PREFIX}: ${listed2(dependent.map((c) => `${c.symbol.path}:${c.symbol.name}`))}. They live or die with the symbols above.`
     );
   }
   return hints;
@@ -59511,8 +59637,8 @@ function isNested(t) {
   return t.status !== "deleted" && t.path.endsWith("/");
 }
 function changeHash(planHash, entries) {
-  const listed2 = entries.map((e) => `${e.status}\0${e.path}\0${e.blob}`).join("\0");
-  return createHash("sha256").update(`rsct-change/v1\0${planHash ?? "absent"}\0${entries.length}\0${listed2}`, "utf8").digest("hex");
+  const listed3 = entries.map((e) => `${e.status}\0${e.path}\0${e.blob}`).join("\0");
+  return createHash("sha256").update(`rsct-change/v1\0${planHash ?? "absent"}\0${entries.length}\0${listed3}`, "utf8").digest("hex");
 }
 function changeManifest(projectRoot, planHash) {
   const repo = openSweepRepo(projectRoot);
@@ -59704,9 +59830,9 @@ function uncommittedPaths(projectRoot, executor) {
   const prefix = executor(projectRoot, ["rev-parse", "--show-prefix"]);
   const status = executor(projectRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--ignored", "--untracked-files=normal", "--", KNOWLEDGE_DIR]);
   if (!prefix.ok || !status.ok) return null;
-  const listed2 = parts2(status.stdout).map((line2) => line2.slice(3).normalize("NFC").replace(/\/$/, ""));
+  const listed3 = parts2(status.stdout).map((line2) => line2.slice(3).normalize("NFC").replace(/\/$/, ""));
   const top = prefix.stdout.trim().normalize("NFC");
-  return (path2) => listed2.some((changed) => `${top}${path2.normalize("NFC")}/`.startsWith(`${changed}/`));
+  return (path2) => listed3.some((changed) => `${top}${path2.normalize("NFC")}/`.startsWith(`${changed}/`));
 }
 function utf8(bytes) {
   try {
@@ -59937,11 +60063,11 @@ ${change.lines}`)).slice(0, CHANGE_PIECES) }
     room -= cost;
     results.push(found);
   }
-  const listed2 = [...leftOut];
-  while (JSON.stringify(listed2).length > LEFT_OUT_CHARS) listed2.pop();
+  const listed3 = [...leftOut];
+  while (JSON.stringify(listed3).length > LEFT_OUT_CHARS) listed3.pop();
   return {
     results,
-    left_out: listed2,
+    left_out: listed3,
     left_out_total: { pieces: leftOut.length, chars: leftOut.reduce((sum, { chars }) => sum + chars, 0) },
     searched: { files, pieces: pieces.length, without_match: pieces.length - fused.length },
     not_read: notRead,
@@ -60008,10 +60134,10 @@ function readUniverseAtRef(universeRoot, run2 = defaultGovernanceGit) {
   const commit = fetched ?? oid("HEAD");
   if (commit === null) return { ok: false, reason: "git could not read a commit of the universe" };
   const label = fetched !== null ? "the universe's default branch, as last fetched" : "the universe's HEAD (its default branch was never fetched)";
-  const listed2 = git2(["ls-tree", "-z", commit, "--", "docs/governance/"]);
-  if (!listed2.ok) return { ok: false, reason: "git could not list docs/governance/ in the universe" };
+  const listed3 = git2(["ls-tree", "-z", commit, "--", "docs/governance/"]);
+  if (!listed3.ok) return { ok: false, reason: "git could not list docs/governance/ in the universe" };
   const docs = [];
-  for (const record2 of listed2.stdout.toString("utf8").split("\0")) {
+  for (const record2 of listed3.stdout.toString("utf8").split("\0")) {
     const tab = record2.indexOf("	");
     if (tab < 0) continue;
     const [, type, blob] = record2.slice(0, tab).split(" ");
@@ -60230,16 +60356,16 @@ function changeText(view) {
   ].join("\n");
 }
 function commitsText(range) {
-  const listed2 = (ids) => [
+  const listed3 = (ids) => [
     ...ids.slice(0, COMMITS_LISTED).map((c) => `${c.slice(0, 12)} ${range.subjects.get(c) ?? ""}`.trimEnd()),
     ...ids.length > COMMITS_LISTED ? [`\u2026 and ${ids.length - COMMITS_LISTED} more`] : []
   ];
   return [
     `Integrated: ${range.source}, from ${range.baseLabel} to its tip.`,
     "Commits of this plan:",
-    ...listed2(range.commits.plan),
-    ...range.commits.other.length > 0 ? ["Commits linked to other plans (checked in their own acceptance):", ...listed2(range.commits.other)] : [],
-    ...range.commits.unlinked.length > 0 ? ["Commits linked to no plan (they land too):", ...listed2(range.commits.unlinked)] : []
+    ...listed3(range.commits.plan),
+    ...range.commits.other.length > 0 ? ["Commits linked to other plans (checked in their own acceptance):", ...listed3(range.commits.other)] : [],
+    ...range.commits.unlinked.length > 0 ? ["Commits linked to no plan (they land too):", ...listed3(range.commits.unlinked)] : []
   ].join("\n");
 }
 function previousText(previous) {
@@ -60397,8 +60523,8 @@ async function buildSelfReviewPackage(input) {
     room -= cost;
     selection.push(shown4);
   }
-  const listed2 = [...leftOut];
-  while (JSON.stringify(listed2).length > LEFT_OUT_CHARS2) listed2.pop();
+  const listed3 = [...leftOut];
+  while (JSON.stringify(listed3).length > LEFT_OUT_CHARS2) listed3.pop();
   const entries = input.change ?? [];
   const binary2 = new Set(g.change?.binary ?? []);
   const changeList = entries.slice(0, CHANGE_LIST_MAX).map((e) => ({
@@ -60414,7 +60540,7 @@ async function buildSelfReviewPackage(input) {
   return {
     instructions: selfReviewInstructions(input.role, input.previous.length > 0),
     selection,
-    left_out: listed2,
+    left_out: listed3,
     left_out_total: { sections: leftOut.length, chars: leftOut.reduce((n, l) => n + l.chars, 0) },
     change: changeList,
     change_left_out: Math.max(0, entries.length - CHANGE_LIST_MAX),
@@ -61551,12 +61677,12 @@ function diffBase(projectRoot, tip, base, protectedList, executor = defaultGitEx
   return null;
 }
 function linkedCommits(projectRoot, tips, exclude, records, executor = defaultGitExecutor) {
-  const listed2 = listCommits(projectRoot, { tips, exclude }, executor);
-  if (!listed2.ok) return listed2;
+  const listed3 = listCommits(projectRoot, { tips, exclude }, executor);
+  if (!listed3.ok) return listed3;
   const empty = { commits: [], byPlan: /* @__PURE__ */ new Map(), unlinked: [], subjects: /* @__PURE__ */ new Map() };
-  if (listed2.commits.length === 0) return { ok: true, linked: empty };
+  if (listed3.commits.length === 0) return { ok: true, linked: empty };
   const messages = /* @__PURE__ */ new Map();
-  for (let i2 = 0; i2 < listed2.commits.length; i2 += LOG_BATCH) {
+  for (let i2 = 0; i2 < listed3.commits.length; i2 += LOG_BATCH) {
     const out2 = executor(projectRoot, [
       "--no-replace-objects",
       "log",
@@ -61567,7 +61693,7 @@ function linkedCommits(projectRoot, tips, exclude, records, executor = defaultGi
       "--no-color",
       "--encoding=UTF-8",
       "--format=%H%n%B",
-      ...listed2.commits.slice(i2, i2 + LOG_BATCH)
+      ...listed3.commits.slice(i2, i2 + LOG_BATCH)
     ]);
     if (!out2.ok) return { ok: false, reason: "git log could not read the commit messages" };
     for (const entry of out2.stdout.split("\0")) {
@@ -61578,7 +61704,7 @@ function linkedCommits(projectRoot, tips, exclude, records, executor = defaultGi
       messages.set(id, nl < 0 ? "" : entry.slice(nl + 1));
     }
   }
-  if (!listed2.commits.every((c) => messages.has(c))) return { ok: false, reason: "git log and git rev-list did not list the same commits" };
+  if (!listed3.commits.every((c) => messages.has(c))) return { ok: false, reason: "git log and git rev-list did not list the same commits" };
   const bound = /* @__PURE__ */ new Map();
   for (const r of records) {
     if (r.type === "commit_bound" && typeof r.commit === "string" && typeof r.plan_hash === "string" && PLAN_HASH.test(r.plan_hash)) bound.set(r.commit, r.plan_hash);
@@ -61586,7 +61712,7 @@ function linkedCommits(projectRoot, tips, exclude, records, executor = defaultGi
   const byPlan = /* @__PURE__ */ new Map();
   const unlinked = [];
   const subjects = /* @__PURE__ */ new Map();
-  for (const commit of listed2.commits) {
+  for (const commit of listed3.commits) {
     const message = messages.get(commit);
     subjects.set(commit, message.replace(/\r\n?/g, "\n").split("\n")[0] ?? "");
     const plans = trailerHashes(message);
@@ -61595,7 +61721,7 @@ function linkedCommits(projectRoot, tips, exclude, records, executor = defaultGi
     if (plans.length === 0) unlinked.push(commit);
     for (const plan of plans) byPlan.set(plan, [...byPlan.get(plan) ?? [], commit]);
   }
-  return { ok: true, linked: { commits: listed2.commits, byPlan, unlinked, subjects } };
+  return { ok: true, linked: { commits: listed3.commits, byPlan, unlinked, subjects } };
 }
 function acceptanceHash(tree, planHash) {
   return createHash("sha256").update(`${tree}
@@ -61818,12 +61944,12 @@ function memorySwitches(projectRoot) {
   return (dir) => read2(canonicalPath(dir));
 }
 function committedMemory(projectRoot, paths) {
-  const listed2 = paths();
-  const documents = (listed2 ?? []).filter(holdsMemoryDocuments);
-  if (listed2 !== null && documents.length === 0) return { files: [], offByHand: false };
+  const listed3 = paths();
+  const documents = (listed3 ?? []).filter(holdsMemoryDocuments);
+  if (listed3 !== null && documents.length === 0) return { files: [], offByHand: false };
   const switches = memorySwitches(projectRoot);
   const session = switches(projectRoot);
-  if (listed2 === null) return session.copy || session.head ? null : { files: [], offByHand: false };
+  if (listed3 === null) return session.copy || session.head ? null : { files: [], offByHand: false };
   const top = worktreeTop(projectRoot);
   const judged = documents.map((path2) => ({ path: path2, own: switches(dirname(join(top, path2))) }));
   const on = judged.filter(({ own: own2 }) => session.copy || session.head || own2.copy || own2.head);
@@ -63148,9 +63274,9 @@ function unknownItemReason(id, roadmap) {
     return `the plan names ${id} and no item of ${ROADMAP_FILE} could be read \u2014 an item heading is '### RM-NNN' (one to twelve digits), a separator (one of \u2014 \u2013 - :) and a title. ${WAYS_OUT}`;
   }
   const open2 = roadmap.items.filter((item) => item.status === "planned" || item.status === "in progress").map((item) => item.id);
-  const listed2 = open2.slice(0, IDS_LISTED).join(", ");
+  const listed3 = open2.slice(0, IDS_LISTED).join(", ");
   const rest = open2.length > IDS_LISTED ? `, and ${open2.length - IDS_LISTED} more` : "";
-  return `${id} is not an item of ${ROADMAP_FILE} (${open2.length === 0 ? "no open item there" : `open items: ${listed2}${rest}`}). ${WAYS_OUT}`;
+  return `${id} is not an item of ${ROADMAP_FILE} (${open2.length === 0 ? "no open item there" : `open items: ${listed3}${rest}`}). ${WAYS_OUT}`;
 }
 function planSlugOf(specRef) {
   const file = specRef.split(/[\\/]/).at(-1) ?? specRef;
@@ -65981,12 +66107,12 @@ function runVerificationChecklist(input) {
   }
   stats.categories_run.push("breakage");
   const importerFinding = (seed, shared, full) => {
-    const listed2 = full?.listed ?? shared.slice(0, 10);
+    const listed3 = full?.listed ?? shared.slice(0, 10);
     const total = full?.count ?? shared.length;
     const directCount = full?.direct ?? shared.filter((i2) => i2.depth === 1).length;
     const transCount = total - directCount;
     const severity = directCount > 5 ? "address-now" : directCount > 0 ? "capture-as-issue" : "defer";
-    const head = listed2.slice(0, 10).map((i2) => `  - ${i2.file} (depth ${i2.depth})`).join("\n");
+    const head = listed3.slice(0, 10).map((i2) => `  - ${i2.file} (depth ${i2.depth})`).join("\n");
     const overflow = total > 10 ? `
   ... and ${total - 10} more` : "";
     return {
@@ -65996,7 +66122,7 @@ function runVerificationChecklist(input) {
       title: `Edits to ${seed} affect ${total} importer(s) (${directCount} direct, ${transCount} transitive)`,
       detail: `Reverse-dep walk surfaced these files as candidates for breakage when ${seed} changes:
 ${head}${overflow}`,
-      affected_paths: [seed, .../* @__PURE__ */ new Set([...shared.map((i2) => i2.file), ...listed2.map((i2) => i2.file)])],
+      affected_paths: [seed, .../* @__PURE__ */ new Set([...shared.map((i2) => i2.file), ...listed3.map((i2) => i2.file)])],
       source: "reverse-dep-walk"
     };
   };
@@ -66802,7 +66928,7 @@ async function phaseVerificationCompleteHandler(rawInput, internal = {}) {
   }
   const notices = pendingNotices(projectRoot, internal.auditorDeps);
   const titles = new Map((baseline ?? []).map((f) => [f.id, f.title]));
-  const listed2 = findingActionLines(projectRoot, "verification", input.findings_actions, (id) => titles.get(id));
+  const listed3 = findingActionLines(projectRoot, "verification", input.findings_actions, (id) => titles.get(id));
   const gate = await gateRequest({
     toolName: "rsct_phase_verification_complete",
     approval: input.dev_approval,
@@ -66812,14 +66938,14 @@ async function phaseVerificationCompleteHandler(rawInput, internal = {}) {
 
 ${input.findings_actions.length} action(s): ${summary["address-now"]} address-now, ${summary["capture-as-issue"]} capture, ${summary.defer} defer, ${summary.accept} accept
 
-Evidence: ${describeEvidenceMix(evidence_mix)}` + (listed2.facts.length > 0 ? `
+Evidence: ${describeEvidenceMix(evidence_mix)}` + (listed3.facts.length > 0 ? `
 
-${listed2.facts.join("\n")}` : "") + (notices.text.length > 0 ? `
+${listed3.facts.join("\n")}` : "") + (notices.text.length > 0 ? `
 
 ${notices.text}` : "") + gateDialogFooter(projectRoot) + `
-Spec: '${specLabel(input.spec_ref, DIALOG_UNCUT)}'` + (listed2.agent.length > 0 ? `
+Spec: '${specLabel(input.spec_ref, DIALOG_UNCUT)}'` + (listed3.agent.length > 0 ? `
 
-${listed2.agent.join("\n")}` : "")
+${listed3.agent.join("\n")}` : "")
     },
     projectRoot,
     ...config2?.approval_modes !== void 0 && {
@@ -69484,12 +69610,12 @@ Spec: '${specLabel(input.spec_ref, DIALOG_UNCUT)}'`
   }
   if (mustForce) detailParts.push(specLabel(reportLine, DIALOG_UNCUT));
   const titles = new Map((baseline ?? []).map((f) => [f.id, f.title]));
-  const listed2 = findingActionLines(projectRoot, "review", input.findings_actions, (id) => titles.get(id));
+  const listed3 = findingActionLines(projectRoot, "review", input.findings_actions, (id) => titles.get(id));
   const driftSecrets = driftBefore?.secrets ?? [];
   const driftReport = driftSecrets.length > DIALOG_LIST_SHOWN ? writeListReport(projectRoot, "review", "drift-secrets", "Secret findings behind the review_drift lock", driftSecrets) : null;
   const coverage = reviewDecisionCoverage(projectRoot, sweep.repo);
   const factParts = [
-    ...listed2.facts,
+    ...listed3.facts,
     ...driftSecrets.length > 0 ? [
       `\u26A0 This REVIEW releases a review_drift lock that a commit, merge or rebase armed with ${driftSecrets.length} secret finding(s) no dialog showed (file:line \u2014 rule; values are never shown):`,
       dialogList(driftSecrets, shownLimit(driftReport)),
@@ -69499,7 +69625,7 @@ Spec: '${specLabel(input.spec_ref, DIALOG_UNCUT)}'`
   ];
   const notices = pendingNotices(projectRoot, internal.auditorDeps);
   if (notices.text.length > 0) factParts.push(notices.text);
-  detailParts.push(...listed2.agent, ...coverage?.agent ?? []);
+  detailParts.push(...listed3.agent, ...coverage?.agent ?? []);
   const forceReason = mustForce ? commentForce ? "this REVIEW removed comments, allows unverified files or changes allowlisted comments" : "this REVIEW keeps dead code at your request or exempts exports through public_api" : driftSecrets.length > 0 ? "this REVIEW releases a review_drift lock armed by secret findings no dialog showed" : null;
   const result = await gatePhaseComplete(
     { projectRoot, phase: "review", specRef: input.spec_ref, devApproval: input.dev_approval },
