@@ -708,8 +708,8 @@ verdict, a submodule pointer, a file mode or a new executable file makes the com
 ## `rsct_auditor_run` answers `subagent`
 
 The auditor could not do the role, and the project has the subagent mode. Start the subagent with the Agent
-tool: `subagent_type` `"rsct-auditor"`, `description` `"RSCT auditor"`, the code as the whole prompt, and no other parameter (a `model`, a
-`name` or an `isolation` closes the code). Then call `rsct_auditor_run` again: it answers `in_progress` while
+tool: `subagent_type` `"rsct-auditor"`, `description` `"RSCT auditor"`, the code as the whole prompt, and no other parameter but
+`run_in_background`, which Claude Code adds by itself (a `model`, a `name` or an `isolation` closes the code). Then call `rsct_auditor_run` again: it answers `in_progress` while
 the subagent works (do not start it again), and its verdict once it answered. Do not send the subagent messages while it works: they
 are refused, and a message that resumes it closes the code. If the subagent cannot run or stopped with no
 verdict, call `rsct_auditor_run` with `subagent_failed` and one sentence saying why, also after RSCT closed
@@ -722,7 +722,56 @@ The hook of the subagent mode refuses only the `rsct-auditor` subagent; when eve
 the shell's or Node's own error (`node: command not found`, `Cannot find module`), the hook cannot run (no
 `node`, the script `.rsct/scripts/auditor-agent-guard.js` missing or broken). Run
 `/rsct-setup`; or, in your own editor, remove the entries that run `auditor-agent-guard.js`,
-`auditor-caller-guard.js` and `auditor-subagent-start.js` from `.claude/settings.json`.
+`auditor-caller-guard.js` and `auditor-subagent-start.js` from `.claude/settings.json`. Right after setup
+turned the auditor off, neither helps, because the entries are already gone from the file: restart Claude
+Code (see "After turning the auditor off" below).
+
+## `/rsct-setup` did not install or remove the subagent mode
+
+Setup Phase 4.V.e3 says why in one line:
+
+- **"the auditor switch could not be read (…): the subagent mode was left as it is"** — a `.rsct.json` from
+  this folder up to the top of the repository, in the working copy or at `HEAD`, is not valid JSON or cannot
+  be read, or git failed. The parentheses name the file, by its path from the top of the repository, the
+  folder that could not be resolved, or the git step and the first line git printed (for example `detected dubious ownership`: add the folder to git's
+  `safe.directory` only if you trust its owner). Fix it and run `/rsct-setup` again; until then setup neither installs nor removes anything of the
+  subagent mode.
+- **"… was changed after RSCT wrote it, so it was kept … installed by rsct-mcp vY, this is vX"** —
+  `.claude/agents/rsct-auditor.md` keeps RSCT's `rsct_version:` line, but its text is not one an RSCT version
+  shipped. If vY is newer, update rsct-mcp; otherwise delete the file yourself and run `/rsct-setup`. While it
+  stays, the server answers `definition_changed`.
+- **"… was not written by RSCT (it has no rsct_version line), so it was kept"** — move the file out of
+  `.claude/agents` or delete it, then run `/rsct-setup`. Renaming it inside `.claude/agents` is not enough: the
+  server refuses while any other definition there, in a parent folder's `.claude/agents` or in
+  `~/.claude/agents`, names `rsct-auditor` in its front matter. To keep your own agent, give it another file
+  name and another `name:` line.
+- **"… has the text this rsct-mcp ships but no rsct_version line"** — the subagent mode can use it, but setup
+  will not update it. Delete it and run `/rsct-setup` to let RSCT manage it.
+- **"… is a link"**, **".claude/agents is a link"** — make it a plain file or folder, or delete it, then run
+  `/rsct-setup`. Setup never writes through a link; the server still accepts a correct definition in the
+  folder a linked `.claude/agents` points to.
+- **After turning the auditor off, Claude Code refuses every Agent, Task or SendMessage call** (a hook cannot
+  run) — the session still runs the hook entries it read before setup removed them and their scripts.
+  Claude Code reloads its settings when the file changes, but a `ConfigChange` hook can skip that reload
+  without a message, and the old entries then stay until a restart. Restart Claude Code.
+- **"the RSCT auditor hooks could not be removed from .claude/settings.json"** (auditor off) — the file could
+  not be written. Setup keeps the scripts and the definition, because an entry without its script refuses
+  every call it sees, and ends with exit 1. Make the file writable and run `/rsct-setup` again.
+- **"an auditor hook script is missing beside the sanitizer"**, **"agents/rsct-auditor.md not found in
+  rsct-mcp"** — the rsct-mcp installed is older than the setup prompt; update it and run `/rsct-setup`.
+- **"an RSCT auditor hook is still registered in a file RSCT does not change here"** (auditor off) — the entry
+  is in `.claude/settings.local.json`, which setup never writes. Remove it in your own editor and run
+  `/rsct-setup`: setup keeps the scripts until then, because an entry without its script refuses every call
+  it sees. **"a settings file could not be read, so the RSCT auditor scripts and definition were kept"** asks
+  for the same, after you fix the named file.
+
+Claude Code picks up the new hooks when the settings file changes and the definition within a few seconds; a
+`ConfigChange` hook can skip either reload without a message, and Claude Code does not watch a
+`.claude/agents/` inside a folder added with `--add-dir` or `/add-dir`, nor any in a session run with
+`--disable-slash-commands`. If the next audited phase does not find the
+`rsct-auditor` subagent, or a notice says the auditor subagent failed, declared by the agent (its codes end
+as `no_caller` in the audit log, most often because the hooks are not running), restart Claude Code. The `SubagentStart` hook exists since Claude Code
+2.0.43 (its public changelog); the subagent mode needs 2.1.271 or later anyway (`client_version`).
 
 ## `rsct_auditor_run` answers `fallback`
 
@@ -750,8 +799,9 @@ The auditor could not do the role, and the work goes on with your own review (`r
   `.claude/agents/rsct-auditor.md` is missing or edited; run `/rsct-setup`. The same cause comes when another
   markdown file under a `.claude/agents` folder (the project's, its parents' up to the top of the repository,
   or your home's) names `rsct-auditor` in its front matter, holds a front matter line with a double quote and
-  a backslash, or cannot be read: the answer's message names the file; rename it, or take the name or the
-  escape out of its front matter.
+  a backslash, or cannot be read: the answer's message names the file; move it out of every `.claude/agents`
+  folder, or take the name or the escape out of its front matter. This includes the definition setup wrote
+  in a folder above the project when it ran there too.
 - `client_version`: Claude Code is older than 2.1.271, or did not say its version.
 - `too_large_body`, `too_large_change`: the package does not fit the subagent's context (200,000 tokens
   unless declared). Declare the context of the model the session uses, in your own terminal:
@@ -787,6 +837,23 @@ fall is never silent.
 - **"a message cannot be checked while an auditor code is waiting (codes in …)"** — the auditor records or the
   machine secret cannot be read while a code waits in that folder. The message lasts until the code's time
   ends (30 minutes); the cause after the colon says what could not be read.
+- **"a message cannot be checked while an auditor code is waiting that no record of this project names"** —
+  for a few seconds, the server is still writing the code's record. If it lasts, the hook finds no record it
+  reads as this project's for that code. The usual causes: git could not open the repository in one RSCT
+  process and could in another, the server or the hook (a `.git` it cannot read, git refusing a folder of
+  another owner — add it to `safe.directory` only if you trust the owner —, a git that timed out), so the
+  record was written, or is read, under another identity of the project: fix git. When only the hook's git
+  failed, that is enough: the next call reads the code under this project again. When the server's git
+  failed, restart Claude Code so the codes after this one are recorded under this project; the code it
+  already wrote goes on being refused until 30 minutes after it was written. A project made a git repository after the server started also needs a restart.
+  A project folder moved or renamed after the code was written has the same effect, but a restart does not
+  help: move it back, or wait. Or the records no longer name the code, in every session
+  of this project: the records file was moved (putting it back restores them), deleted, emptied or edited,
+  or RSCT set it aside as tampered
+  (a line it did not sign, a file that is not a regular file or is too large); the machine secret was
+  created again (records signed with the old one are no longer read); or the server stopped between
+  writing the code and its record. Restarting does not help then. Either way, the code stops counting 30
+  minutes after its file was written.
 
 ## `rsct_auditor_self_review` answers `not_yet`
 

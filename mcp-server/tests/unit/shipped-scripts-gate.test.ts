@@ -16,6 +16,7 @@ const SANITIZER = 'sanitize-permissions.js'
 const GUARD = 'edit-scope-guard.js'
 const TERMINAL = 'terminal-guard.js'
 const GOVERNANCE = 'governance-guard.js'
+const AUDITOR_SCRIPTS = ['auditor-agent-guard.js', 'auditor-caller-guard.js', 'auditor-subagent-start.js']
 const DIST_BODY = "// node_modules/zod/v3/external.js\nexport const s = 1 // bundled comment\n"
 const DIST_FILE = `#!/usr/bin/env node\n${DIST_BODY}`
 
@@ -31,6 +32,7 @@ beforeEach(() => {
   writeFileSync(join(dist, GUARD), DIST_FILE.replace('s = 1', 'g = 2'))
   writeFileSync(join(dist, TERMINAL), DIST_FILE.replace('s = 1', 't = 3'))
   writeFileSync(join(dist, GOVERNANCE), DIST_FILE.replace('s = 1', 'n = 4'))
+  AUDITOR_SCRIPTS.forEach((name, i) => writeFileSync(join(dist, name), DIST_FILE.replace('s = 1', `a = ${5 + i}`)))
   initSweepRepo(root)
   write('.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' } }))
   write('README.md', 'fixture\n')
@@ -91,13 +93,21 @@ describe.skipIf(!BASH)('shipped scripts — the copies /rsct-setup writes commit
       [`fake-dist/${GUARD}`]: readFileSync(join(dist, GUARD), 'utf8'),
       [`fake-dist/${TERMINAL}`]: readFileSync(join(dist, TERMINAL), 'utf8'),
       [`fake-dist/${GOVERNANCE}`]: readFileSync(join(dist, GOVERNANCE), 'utf8'),
+      ...Object.fromEntries(AUDITOR_SCRIPTS.map((name) => [`fake-dist/${name}`, readFileSync(join(dist, name), 'utf8')])),
     }
     const b = runBlock(ROOT, { promptBasename: '01-setup.md', anchor: 'CHECKPOINT: Phase 4.V.b executing canonical sanitizer script copy', preamble, seedFiles })
     const d = runBlock(ROOT, { promptBasename: '01-setup.md', anchor: 'CHECKPOINT: Phase 4.V.d executing canonical edit-scope guard install', preamble, seedFiles })
     const e = runBlock(ROOT, { promptBasename: '01-setup.md', anchor: 'CHECKPOINT: Phase 4.V.e executing canonical terminal guard install', preamble, seedFiles })
     const e2 = runBlock(ROOT, { promptBasename: '01-setup.md', anchor: 'CHECKPOINT: Phase 4.V.e2 executing canonical governance guard install', preamble, seedFiles })
-    cleanup.push(b.dir, d.dir, e.dir, e2.dir)
-    for (const [dir, name] of [[b.dir, SANITIZER], [d.dir, GUARD], [e.dir, TERMINAL], [e2.dir, GOVERNANCE]] as const) {
+    const e3 = runBlock(ROOT, {
+      promptBasename: '01-setup.md',
+      anchor: 'CHECKPOINT: Phase 4.V.e3 installing or removing the auditor subagent mode (#166)',
+      preamble,
+      seedFiles: { ...seedFiles, '.rsct.json': '{ "auditor": { "enabled": true } }\n', 'agents/rsct-auditor.md': readFileSync(join(__dirname, '..', '..', 'dist', 'agents', 'rsct-auditor.md'), 'utf8') },
+    })
+    cleanup.push(b.dir, d.dir, e.dir, e2.dir, e3.dir)
+    const copies: Array<readonly [string, string]> = [[b.dir, SANITIZER], [d.dir, GUARD], [e.dir, TERMINAL], [e2.dir, GOVERNANCE], ...AUDITOR_SCRIPTS.map((name) => [e3.dir, name] as const)]
+    for (const [dir, name] of copies) {
       stageScript(`.rsct/scripts/${name}`, readFileSync(join(dir, '.rsct', 'scripts', name)))
     }
     write('CLAUDE.md', '# project\n')

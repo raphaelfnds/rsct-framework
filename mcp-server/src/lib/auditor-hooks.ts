@@ -64,13 +64,18 @@ export function hookProjectRoot(input: HookInput, env: NodeJS.ProcessEnv, cwd: s
   return resolveProjectRootFromArgs({ argv: [], env, cwd: typeof input.cwd === 'string' && input.cwd.length > 0 ? input.cwd : cwd })
 }
 
+function unlistable(projectRoot: string): HookDecision {
+  return deny(`a message cannot be checked: the folder of the auditor codes (${pendingDir(projectRoot)}) cannot be listed. Make it a plain folder RSCT can read, or delete it.`)
+}
+
 export function sendMessageOnError(projectRoot: string, now: Date = new Date()): HookDecision {
   try {
     const names = pendingNames(projectRoot)
-    if (names !== null && names.length === 0) return PASS
-    return names === null || pendingInTime(projectRoot, names, now) ? deny(`a message could not be checked while an auditor code is waiting (codes in ${pendingDir(projectRoot)}).`) : PASS
+    if (names === null) return unlistable(projectRoot)
+    if (names.length === 0) return PASS
+    return pendingInTime(projectRoot, names, now) ? deny(`a message cannot be checked while an auditor code is waiting (codes in ${pendingDir(projectRoot)}).`) : PASS
   } catch {
-    return deny('a message could not be checked while an auditor code may be waiting.')
+    return deny('a message cannot be checked while an auditor code may be waiting.')
   }
 }
 
@@ -181,9 +186,14 @@ export function decideSendMessage(input: HookInput, projectRoot: string, deps: A
   const now = deps.now ?? new Date()
   try {
     if (!effectiveAuditor(projectRoot).enabled) return PASS
-    if (names === null) return deny(`a message cannot be checked: the folder of the auditor codes (${pendingDir(projectRoot)}) cannot be listed. Make it a plain folder RSCT can read, or delete it.`)
+    if (names === null) return unlistable(projectRoot)
     const state = secretAndRecords(projectRoot, deps)
     if (!state.ok) return pendingInTime(projectRoot, names, now) ? deny(`a message cannot be checked while an auditor code is waiting (codes in ${pendingDir(projectRoot)}): ${state.reason}.`) : PASS
+    const named = new Set(state.records.flatMap((r) => (r.type === 'subagent_pending' && typeof r.code_sha256 === 'string' ? [r.code_sha256] : [])))
+    const stray = names.filter((name) => !named.has(name.slice(0, -'.json'.length)) && pendingWrittenWithin(projectRoot, name.slice(0, -'.json'.length), now))
+    if (pendingInTime(projectRoot, stray, now)) {
+      return deny(`a message cannot be checked while an auditor code is waiting that no record of this project names (codes in ${pendingDir(projectRoot)}). A code being written is named within seconds. If this lasts, tell the developer; the usual causes: git could not open this repository in one RSCT process, the server or this hook (the developer fixes git, then restarts Claude Code if new codes are refused too); the project folder was moved or renamed; or the records no longer name the code (the records file moved, deleted, emptied, edited or set aside, the machine secret created again, or the server stopped between writing the code and its record). A code no record names stops counting 30 minutes after it was written.`)
+    }
     const session = typeof input.session_id === 'string' ? input.session_id : null
     const wanted = targets(toolInput(input))
     for (const open of openCodes(state.records, now)) {
@@ -200,7 +210,8 @@ export function decideSendMessage(input: HookInput, projectRoot: string, deps: A
     }
     return PASS
   } catch (err) {
-    return names === null || pendingInTime(projectRoot, names, now) ? deny(`a message could not be checked while an auditor code is waiting (codes in ${pendingDir(projectRoot)}): ${err instanceof Error ? err.message : String(err)}.`) : PASS
+    if (names === null) return unlistable(projectRoot)
+    return pendingInTime(projectRoot, names, now) ? deny(`a message cannot be checked while an auditor code is waiting (codes in ${pendingDir(projectRoot)}): ${err instanceof Error ? err.message : String(err)}.`) : PASS
   }
 }
 

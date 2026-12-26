@@ -1,11 +1,12 @@
 import type { Stats } from 'node:fs'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const earlier = vi.hoisted(() => ({ path: '', left: 0 }))
 const rival = vi.hoisted(() => ({ path: '', armed: false, fd: -1 }))
+const swap = vi.hoisted(() => ({ path: '', fds: new Set<number>(), reads: 0, at: 0 }))
 
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs')>()
@@ -18,10 +19,18 @@ vi.mock('node:fs', async (importOriginal) => {
   const openSync = ((path: string, ...rest: never[]): number => {
     const fd = (real.openSync as (...args: unknown[]) => number)(path, ...rest)
     if (rival.armed && String(path) === rival.path) rival.fd = fd
+    if (swap.at > 0 && String(path) === swap.path) swap.fds.add(fd)
     return fd
   }) as typeof real.openSync
   const closeSync = ((fd: number): void => {
     real.closeSync(fd)
+    if (swap.fds.delete(fd)) {
+      swap.reads += 1
+      if (swap.reads === swap.at) {
+        real.rmSync(swap.path)
+        real.writeFileSync(swap.path, '', { flag: 'wx' })
+      }
+    }
     if (!rival.armed || fd !== rival.fd) return
     rival.armed = false
     real.rmSync(rival.path)
@@ -40,6 +49,10 @@ afterEach(() => {
   rival.path = ''
   rival.armed = false
   rival.fd = -1
+  swap.path = ''
+  swap.fds.clear()
+  swap.reads = 0
+  swap.at = 0
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -63,6 +76,17 @@ describe('takeLock — a lock replaced while it was being judged (#166)', () => 
     earlier.left = 1
     expect(takeLock(lock), 'mutation: an unstamped lock counted as old whatever its file time').toBe(false)
     expect(existsSync(lock), 'mutation: the live lock removed').toBe(true)
+  }, 15_000)
+
+  it('judges a lock by the file time read after its content, so a lock replaced during the read under the guard stays', () => {
+    const lock = lockIn()
+    writeFileSync(lock, '')
+    utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+    swap.path = lock
+    swap.at = 2
+    expect(takeLock(lock), 'mutation: the file time read before the content, so the new lock is judged by the old file time').toBe(false)
+    expect(existsSync(lock), 'mutation: the new lock removed').toBe(true)
+    expect(swap.reads).toBeGreaterThanOrEqual(2)
   }, 15_000)
 
   it('leaves a lock another process made right after this one judged the dead lock before it', () => {

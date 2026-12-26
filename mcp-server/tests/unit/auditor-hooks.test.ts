@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,6 +30,7 @@ import {
   type PendingPackage,
   runCallFor,
 } from '../../src/lib/auditor-subagent.js'
+import { loadAuditorState } from '../../src/lib/auditor-state.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
 
@@ -503,6 +504,85 @@ describe('decideAgentHook — SendMessage while an auditor code is open', () => 
     expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'mutation: the auditor switch ignored for an unlistable pending folder').toEqual({ exitCode: 0 })
   })
 
+  it('refuses every message while a pending code in its time has no record of this project', () => {
+    opened()
+    writeFileSync(join(auditorStateDir(root), 'records.jsonl'), '')
+    const out = decideSendMessage(message({ to: 'team-lead' }), root, d())
+    expect(refused(out), 'mutation: a code no record names lets a message through').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+    expect(out.stderr).toContain(pendingDir(root))
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d(LATE)), 'mutation: an expired code no record names holds messages forever').toEqual({ exitCode: 0 })
+    expect(out.stderr, 'mutation: the few seconds of a code being written not named').toContain('A code being written is named within seconds')
+    expect(out.stderr, 'mutation: the refusal blames only git').toContain('the records file moved, deleted, emptied, edited or set aside, the machine secret created again, or the server stopped between writing the code and its record')
+    expect(out.stderr, 'mutation: the refusal blames only the records').toContain('git could not open this repository in one RSCT process, the server or this hook')
+    expect(out.stderr, 'mutation: the refusal asks the agent to fix git or restart').toContain('tell the developer; the usual causes: ')
+    expect(out.stderr, 'mutation: the refusal asks the agent to fix git or restart').toContain('(the developer fixes git, then restarts Claude Code if new codes are refused too)')
+    expect(out.stderr, 'mutation: the refusal leaves out a moved project').toContain('the project folder was moved or renamed')
+    expect(out.stderr, 'mutation: the refusal leaves out the 30 minutes').toContain('stops counting 30 minutes after it was written')
+    utimesSync(pendingFile(), NOW, new Date(NOW.getTime() - SUBAGENT_TTL_MS - 60_000))
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'mutation: a code no record names holds messages past 30 minutes from its writing').toEqual({ exitCode: 0 })
+  })
+
+  it('refuses every message while a code waits whose record was signed with an earlier machine secret', () => {
+    opened()
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'a code with its record holds no other message').toEqual({ exitCode: 0 })
+    rmSync(secretPath())
+    secret()
+    const out = decideSendMessage(message({ to: 'team-lead' }), root, d())
+    expect(refused(out), 'mutation: records signed with an earlier machine secret name the code').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+  })
+
+  it('refuses every message while a code waits after the project folder moved', () => {
+    opened()
+    const moved = join(base, 'moved')
+    renameSync(root, moved)
+    clearAnchorCache()
+    const out = decideSendMessage(message({ to: 'team-lead' }), moved, d())
+    expect(refused(out), 'mutation: records written before the project moved name the code').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+  })
+
+  it('refuses every message while a code waits whose record was edited', () => {
+    opened()
+    const file = join(auditorStateDir(root), 'records.jsonl')
+    writeFileSync(file, readFileSync(file, 'utf8').replace('"pages":1', '"pages":2'))
+    const out = decideSendMessage(message({ to: 'team-lead' }), root, d())
+    expect(refused(out), 'mutation: an edited record names the code').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+  })
+
+  it('refuses every message while a code waits whose record RSCT set aside as tampered', () => {
+    opened()
+    const file = join(auditorStateDir(root), 'records.jsonl')
+    writeFileSync(file, `${readFileSync(file, 'utf8')}{"bad":1}\n`)
+    expect(decideSendMessage(message({ to: 'team-lead' }), root, d()), 'a line RSCT did not sign holds no message by itself').toEqual({ exitCode: 0 })
+    loadAuditorState(root, { home, now: NOW })
+    expect(records('subagent_pending'), 'the pending record set aside').toEqual([])
+    const out = decideSendMessage(message({ to: 'team-lead' }), root, d())
+    expect(refused(out), 'mutation: records set aside keep the code named').toBe(true)
+    expect(out.stderr).toContain('no record of this project names')
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses a message to the bound subagent when git cannot open the repository, in a project at its top', () => {
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', base)
+    opened()
+    started()
+    bound()
+    chmodSync(join(root, '.git'), 0o000)
+    try {
+      clearAnchorCache()
+      const out = decideAgentHook(message({ to: AGENT }), root, d())
+      expect(refused(out), 'mutation: a git failure reads the records as another project and lets the message through').toBe(true)
+      expect(out.stderr).toContain('no record of this project names')
+    } finally {
+      chmodSync(join(root, '.git'), 0o755)
+      clearAnchorCache()
+    }
+    expect(refused(decideAgentHook(message({ to: AGENT }), root, d()))).toBe(true)
+    expect(decideAgentHook(message({ to: 'team-lead' }), root, d())).toEqual({ exitCode: 0 })
+  })
+
   it('passes every message with the auditor off, even while a code waits', () => {
     opened()
     started()
@@ -517,6 +597,7 @@ describe('sendMessageOnError', () => {
     opened()
     expect(refused(sendMessageOnError(root, NOW)), 'mutation: a pending package in its time lets the message through').toBe(true)
     expect(sendMessageOnError(root, NOW).stderr, 'mutation: the folder of the codes not named').toContain(pendingDir(root))
+    expect(sendMessageOnError(root, NOW).stderr, 'mutation: the refusal worded unlike the guide').toContain('a message cannot be checked while an auditor code is waiting')
     expect(sendMessageOnError(root, LATE), 'mutation: an expired pending package refuses').toEqual({ exitCode: 0 })
     writeFileSync(pendingFile(), '{ not json')
     utimesSync(pendingFile(), LATE, new Date(LATE.getTime() - SUBAGENT_TTL_MS))
@@ -529,6 +610,7 @@ describe('sendMessageOnError', () => {
     mkdirSync(auditorStateDir(root), { recursive: true })
     writeFileSync(pendingDir(root), 'not a folder')
     expect(refused(sendMessageOnError(root, NOW)), 'mutation: an unlistable pending folder lets the message through').toBe(true)
+    expect(sendMessageOnError(root, NOW).stderr, 'mutation: an unlistable folder reported as a waiting code').toContain(`the folder of the auditor codes (${pendingDir(root)}) cannot be listed`)
   })
 })
 

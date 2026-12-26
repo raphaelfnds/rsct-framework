@@ -1,4 +1,8 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { defineConfig } from 'tsup'
+import { auditorDefinitionText } from './src/lib/auditor-definition.js'
+import { RSCT_MCP_VERSION } from './src/lib/version.js'
 
 export default defineConfig({
   entry: [
@@ -24,4 +28,8 @@ export default defineConfig({
   },
   dts: false,
   treeshake: true,
+  onSuccess: async () => {
+    mkdirSync(join('dist', 'agents'), { recursive: true })
+    writeFileSync(join('dist', 'agents', 'rsct-auditor.md'), auditorDefinitionText(RSCT_MCP_VERSION))
+  },
 })

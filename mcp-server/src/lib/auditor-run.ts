@@ -407,7 +407,7 @@ function subagentOutcome(t: Target, code: string, until: string): RunOutcome {
     artifact_hash: t.artifactHash,
     code,
     until,
-    message: `RSCT built the package for the ${t.role} role. Start the auditor subagent now: call the Agent tool with subagent_type "rsct-auditor", description "${AGENT_DESCRIPTION}" and prompt set to exactly ${code}, with nothing else in the prompt and no other parameter. Do not send it anything else and do not message it while it works. When it finishes, call ${runCall(t)} again: it returns the verdict. If the subagent cannot run, call ${runCall(t, true)}, and do the role yourself as that answer says. The code expires at ${until}.`,
+    message: `RSCT built the package for the ${t.role} role. Start the auditor subagent now: call the Agent tool with subagent_type "rsct-auditor", description "${AGENT_DESCRIPTION}" and prompt set to exactly ${code}, with nothing else in the prompt and no other parameter but run_in_background. Do not send it anything else and do not message it while it works. When it finishes, call ${runCall(t)} again: it returns the verdict. If the subagent cannot run, call ${runCall(t, true)}, and do the role yourself as that answer says. The code expires at ${until}.`,
   }
 }
 

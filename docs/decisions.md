@@ -5715,7 +5715,7 @@ at the tip), `comment-sweep/git-reads.ts` (`readRangeEntries`, `readRangeDiff`),
 `tools/auditor-self-review.ts`. Tests: `auditor-acceptance.test.ts`.
 
 ### ADR-064 — The auditor subagent: level 2 runs inside Claude Code, behind three hooks (#166)
-**Status**: active. Part 2a of #166 (the server and the hooks); `/rsct-setup` installs them in part 2b.
+**Status**: active. Parts 2a (the server and the hooks) and 2b (`/rsct-setup` installs them, `/rsct-uninstall` removes them) of #166.
 **Tags**: auxiliary-ai, hooks, records, gates
 
 **Context**: ADR-063 left level 2 empty, so every failure of the machine auditor fell to the agent's own
@@ -5874,7 +5874,18 @@ live measurements (2026-12-25) shaped what follows.
     refuses only an `rsct-auditor` call, and a SendMessage, or a call whose input cannot be read, only while a
     pending file is within its time, or cannot be read and was written in the last 30 minutes, or while the
     folder of the pending files cannot be listed. Hook 2 answers on stdout and lets the process end on its own, so the answer is not cut. With the
-    auditor off, all three pass without reading.
+    auditor off, all three pass without reading. A pending file within its time that no record of this project
+    names (records written or read under another identity, as when git failed in one RSCT process and not in
+    the other or the project folder moved, or records no longer read or gone, as after the records file was moved, deleted, emptied,
+    edited or set aside as tampered, the machine secret was created again, or the server stopped between
+    writing the code and its record)
+    counts as a code that cannot be checked: hook 1 refuses every SendMessage while it lasts, and for at most
+    30 minutes after the file was written, whatever its own time says. Measured: with `.git` made unreadable
+    and no repository around the project, git answers "not a git repository" (exit 128), the repository anchor
+    falls back to the folder, and the records read as another project's; before this rule, a message to the
+    bound subagent went through. When the failure moves the folder hook 1 lists instead (below the top, in a
+    linked worktree, inside another repository), see the limits. The same refusal can come for a few seconds while the server writes a
+    code and its record (the record waits for the records lock, up to 5 seconds).
 11. **The definition and the scripts.** With the auditor on, the editor guard refuses any write to
     `.claude/agents/**/rsct-auditor.md`, and any write to an agent, skill or command whose front matter names
     `rsct-auditor` before or after; for an agent it reads the front matter as the definition check does (item
@@ -5899,6 +5910,35 @@ live measurements (2026-12-25) shaped what follows.
     18 double holders without the guard, none with it; none in 100 more rounds). The busy reason names the lock file, and a SendMessage refused while a code waits
     names the folder of the codes. The age of an unreadable pending file stays on its mtime: an age taken in
     both directions would let a message through where it is refused now.
+14. **Setup installs it, uninstall removes it.** The build writes `dist/agents/rsct-auditor.md` from the text
+    the server checks. Setup asks once, while `.rsct.json` has no `auditor` key, and records the answer, a "no"
+    as `enabled: false`. Phase 1.10 and 4.V.e3 read the switch as `effectiveAuditor` does (each `.rsct.json`
+    from the folder up to the top of the repository, in the working copy and at `HEAD`), with a third answer,
+    `unknown`, for a git step that fails, a file that cannot be read, malformed JSON or a path that cannot be
+    resolved; `unknown` changes nothing. A file that does not exist, a path absent from `HEAD`, a repository
+    with no commit and a folder outside git are absent, as on the server. Measured: `git show HEAD:<missing>`
+    exits 128, as a real failure does, and `git ls-tree HEAD -- <missing>` exits 0 with no output, so setup
+    asks `ls-tree` first. With the auditor on, 4.V.e3 copies the three scripts, then the definition, then
+    registers the three entries in one write of `.claude/settings.json`, and registers nothing when a script
+    or the definition does not ship. With it off, it removes the entries in one write, reads both settings
+    files again, and removes the scripts, then the definition, only when no auditor entry is left in either;
+    setup never writes `.claude/settings.local.json` (ADR-053), so an entry there, or a file it cannot read,
+    keeps them. The definition is RSCT's when its front matter keeps the `rsct_version:` line and its text
+    without that line hashes to a text an RSCT version shipped: one function, the same in both prompts, with
+    the list of those hashes, which only grows (`auditor-subagent-install.test.ts`). Setup replaces and the
+    uninstall (4.V.a4) removes only that one; an edited copy, a copy RSCT did not write, and a link, at the
+    file or at `.claude/agents`, are kept, with the auditor on or off; with it on, setup names each, and with it
+    off only an edited RSCT copy is named. A copy without the line but with the text this version ships is
+    kept too: the server accepts that text, and setup says it will not update the file. The server also
+    accepts a correct definition reached through a linked `.claude/agents`, where setup does not write. Uninstall 4.V.a1 removes the three markers under any
+    event, with either slash. Claude Code added `SubagentStart` in 2.0.43 (its public changelog), below the
+    2.1.271 that `client_version` asks, and documents that it reloads settings when they change and
+    `.claude/agents` within a few seconds, except one inside a folder added with `--add-dir` or `/add-dir` and in a session
+    run with `--disable-slash-commands`, and that a `ConfigChange` hook can skip either reload without a
+    message: once the scripts, a definition the server accepts (not one reached through a linked
+    `.claude/agents`) and the entries are in place, setup says to restart when the next audited phase does not find the subagent or a notice says the
+    auditor subagent failed, declared by the agent (`no_caller` in the audit log). A failed write of
+    `.claude/settings.json` ends the step with exit 1, like 4.V.c, the auditor on or off.
 
 **Direction**: stricter where the subagent mode is installed; elsewhere every fall goes to level 3 as before,
 now with its cause named.
@@ -5944,8 +5984,13 @@ now with its cause named.
 - The editor guard judges a write by the path written, and the definition check follows links: a write to
   the target of a link that sits in `.claude/agents` is not seen as an agent write, and when it names
   `rsct-auditor` level 2 falls with `definition_changed`, which the developer's notice shows.
-- If Claude Code reads the agent definitions once at the start of the session, a definition changed and then
-  put back between two checks is not seen.
+- Claude Code reloads a changed definition within seconds (its documentation): a definition changed, used to
+  start a subagent and put back between two checks of the server is not seen.
+- A definition the developer edited stays where setup and the uninstall find it; level 2 falls with
+  `definition_changed` until the developer deletes it.
+- An auditor entry the uninstall cannot remove, in a settings file it cannot read, survives while 4.V.b removes
+  `.rsct/scripts`; it then refuses every Agent, Task and SendMessage call, as an existing guard's entry does in
+  the same case.
 - The server does not read `CLAUDE_CONFIG_DIR` (the #73 boundary, ADR-044 item 5): a definition in its
   `agents` folder and `disableAllHooks` in its `settings.json` are not seen by the check. The edit guard
   refuses agent edits in that folder (ADR-044); hooks turned off there leave the tools without a signed
@@ -5957,7 +6002,43 @@ now with its cause named.
   version of 2.1.271 or later is offered the subagent; without the hooks its tools answer `no_caller`, and the
   agent declares the failure.
 - Hook 1 reads the records for a SendMessage only while a pending file exists: a pending file moved away from
-  the terminal lets a message through (the class of ADR-051).
+  the terminal lets a message through (the class of ADR-051). A file deleted, or moved and not put back,
+  closes the code at the subagent's next call as changed by hand, with the developer's notice; only a file
+  put back as it was keeps a verdict possible.
+- The repository anchor and the worktree top are cached for the life of the server process (module notes of
+  `lib/repo-anchor.ts`; the worktree top since #165), including an answer computed while git failed or before
+  the project became a repository (`git init` later); for a `.git` it cannot read, git answers "not a git
+  repository" when no repository is around the project, and for the outer repository when one is. Until a
+  restart, that server writes auditor records under the identity it cached (the folder's, or the outer
+  repository's): hooks and later
+  sessions read them as another project's, so level 2 cannot start in that session, and a plan frozen in
+  another session reads as missing (`plan_changed`, whose way out redoes the V and the code start). In a
+  project below the top of its repository, the switch is then read from the folder's working copy and from
+  the top's `.rsct.json` at `HEAD`: a block committed in the folder, or in a folder between it and the top,
+  can be switched off from the terminal. When the cached answer is an outer repository, the project's own
+  block, committed only in the project's own repository, can be switched off the same way. A restart clears it. The anchor predates this issue; its fix is tracked
+  apart.
+- When git in the hook process fails where the server's did not, the folder hook 1 lists can move to one
+  where no code waits, and the switch it reads with it: a message to the bound subagent then goes through.
+  Measured: below the top of a repository and in a linked worktree, the folder falls back to the project's
+  own; in a repository nested inside another (a versioned home, a monorepo holding a separate clone), git
+  skips a `.git` it cannot read and answers for the outer repository (exit 0). Only at the top of a
+  repository with none around it does the folder stay, where the refusal of item 10 holds. A `.git` made
+  unreadable from the terminal is the class of ADR-051; a git that takes more than 30 seconds is not
+  deliberate. The anchor fix tracked apart has to cover these, including git answering for an outer
+  repository while the project holds its own `.git`.
+- When setup also ran in a folder above the project, inside the same repository, the definition there counts
+  as another `rsct-auditor` definition for the project: its level 2 falls with `definition_changed`, whose
+  notice names that file. Setup looks only at the project's own `.claude/agents`.
+- The uninstall knows only the list of published definition texts in its own prompt, while setup also takes
+  the text of the rsct-mcp it finds. The installer copies the prompts on every run and rsct-mcp only when the
+  developer asks for it; when the installed rsct-mcp is newer than the prompts (a contributor's rsct-mcp linked
+  to a clone that moved on, or prompts installed again from an older checkout without rsct-mcp) and the
+  definition text changed in between, the uninstall keeps the definition as edited until both come from the
+  same version.
+- A `.claude` that is a link is followed by setup and uninstall, as every other RSCT write under `.claude` is:
+  the definition and the entries are written and removed in the folder it points to. Only a link at the
+  definition or at `.claude/agents` is refused.
 - Hook 1 sees only the calls of sessions that load this project's hooks: a message sent to the running subagent
   from a session that does not (if Claude Code lets one through) is not refused; the subagent still answers
   only through the tools, with its own caller.

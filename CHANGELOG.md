@@ -66,6 +66,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with no verdict leaves that change to the agent's own review. `rsct-mcp auditor subagent --context <tokens>`
   declares the subagent's context, used once the developer approves it in a dialog. With the audit log on,
   every auditor record is copied there. The catalog goes from 46 to 48 tools.
+- **`/rsct-setup` asks about the auditor once and installs its subagent mode** (#166, ADR-064). While
+  `.rsct.json` has no `auditor` key, setup asks whether to turn the auditor on and records the answer, a "no"
+  included. With the auditor on, here, in a folder above or at `HEAD`, setup copies the three hook scripts,
+  writes `.claude/agents/rsct-auditor.md` from the `dist/agents/rsct-auditor.md` the package now ships, and
+  then registers the three hooks; with it off, it removes them, but keeps the scripts while an entry is left
+  in `.claude/settings.local.json`. A definition that was edited, was not written by RSCT or is a link is kept,
+  and setup says how to get the shipped one back. When a `.rsct.json` or git cannot be read, setup changes
+  nothing and names the file or the step. `/rsct-uninstall` removes the hooks and the definition RSCT wrote,
+  and keeps the others.
 
 ### Changed
 

@@ -231,7 +231,7 @@ records** on any later run (#71), so re-installing never silently resets a
 | Step | When |
 |---|---|
 | **Restart IDE / Claude Code** | After install, **and** after any `claude mcp add/remove`. Slash commands + MCP registrations load at IDE startup. |
-| **`/rsct-setup` inside each project** | Once per project, to write `CLAUDE.md`, `documentation/`, memory entries, and the enforcement hooks (SessionStart sanitizer + PreToolUse edit-scope, terminal and Notion governance guards). |
+| **`/rsct-setup` inside each project** | Once per project, to write `CLAUDE.md`, `documentation/`, memory entries, and the enforcement hooks (SessionStart sanitizer + PreToolUse edit-scope, terminal and Notion governance guards), plus, when the project turns the auditor on, the `rsct-auditor` subagent and its three hooks. |
 
 For the typical solo-dev path: `bash scripts/install.sh` → choose User
 scope → restart Claude Code → run `/rsct-setup` in each project.
@@ -532,6 +532,12 @@ step doesn't behave as described, that's a bug worth filing.
      PreToolUse edit-scope guard, the PreToolUse terminal guard and the
      PreToolUse Notion governance guard wired up
      (if you opted in to `rsct-mcp` during setup — recommended).
+   - Asked once, with `rsct-mcp`: whether to turn on the project memory and the
+     auditor. The answers go in `.rsct.json`, a "no" included. With the auditor on,
+     setup also writes `.claude/agents/rsct-auditor.md` and three more hooks; if
+     the next audited phase does not find the subagent, or a notice says the
+     auditor subagent failed, declared by the agent (`no_caller` in the audit
+     log), restart Claude Code.
 4. **Ask Claude to commit** something. Expected behavior:
    - A `git commit` (or `push`, `merge`, `rebase`, `cherry-pick`, `revert`,
      `am`, `gh pr merge`) run from Claude's terminal — the Bash, PowerShell or
@@ -928,7 +934,8 @@ walk the surface end-to-end:
   resort when the auditor fails; recorded as such, never as a verdict), `rsct_auditor_release` (asks
   the developer, in a dialog, to release a rejection of the auditor), and `rsct_auditor_package` and
   `rsct_auditor_verdict` (used only by the `rsct-auditor` subagent, which does the auditor's role when
-  the auditor fails and the project has the subagent mode installed).
+  the auditor fails and the project has the subagent mode installed; `/rsct-setup` installs it when the
+  project turns the auditor on).
 
 That's **7 + 7 + 17 + 17 = 48 tools**. Smoke: ask Claude to call
 `rsct_classify_task` with any task description and confirm the returned tier +

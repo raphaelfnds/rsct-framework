@@ -2063,6 +2063,17 @@ the auditor off lets every call through without reading.
 - Registered with `|| exit 2` and `onFailure: "block"`, like the other guards: a script that cannot run
   refuses every Agent, Task and SendMessage call and every call to the two tools, until `/rsct-setup` repairs it.
 
+The build also writes `dist/agents/rsct-auditor.md`, the subagent's definition, from the text the server
+checks. With the auditor on (in the project's `.rsct.json`, one above it or at `HEAD`), setup Phase 4.V.e3
+copies the three scripts stamped, writes that definition to `.claude/agents/rsct-auditor.md`, and only then
+registers the three entries in `.claude/settings.json`, in one write. With the auditor off it removes the
+entries, then the scripts and the definition, but keeps the scripts while an entry is left in
+`.claude/settings.local.json` or a settings file cannot be read. The definition is RSCT's when it keeps its
+`rsct_version:` line and its text without that line hashes to a text an RSCT version shipped; setup and
+`/rsct-uninstall` replace or remove only that one, and keep an edited copy, a copy RSCT did not write, or a
+link. If the next audited phase does not find the `rsct-auditor` subagent, or a notice says the auditor
+subagent failed, declared by the agent (`no_caller` in the audit log), restart Claude Code.
+
 ### Audit log
 
 All §C-gated tools and the SessionStart hook write structured JSONL

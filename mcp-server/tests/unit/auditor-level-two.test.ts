@@ -968,6 +968,18 @@ describe('level 2 never stops the work', () => {
     expect(await auditorSelfReviewHandler({ project_root: root }, deps()), 'mutation: self review refused after the invalid answers').toMatchObject({ status: 'package' })
   })
 
+  it('closes the code as changed by hand when its package is deleted while the subagent works', async () => {
+    subagentMode()
+    testing()
+    const c = await code()
+    start(c)
+    bind()
+    rmSync(pendingFile(c))
+    expect(await page(c, 1), 'mutation: a page served after the package was deleted').toMatchObject({ status: 'refused' })
+    expect(records('tampered'), 'mutation: a deleted package not caught').toMatchObject([{ what: 'pending', code_sha256: sha256(c) }])
+    expect(readAuditorNotices(projectIdentity(root), home).filter((n) => n.kind === 'tampered'), 'mutation: the developer not told the package was deleted').toMatchObject([{ cause: 'pending' }])
+  })
+
   it('sets aside a package changed by hand and drops its code', async () => {
     subagentMode()
     testing()

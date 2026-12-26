@@ -39,6 +39,7 @@ import {
   type PendingPackage,
 } from '../../src/lib/auditor-subagent.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
 import { initSweepRepo } from '../sweep-repo.js'
 
 const POSIX = process.platform !== 'win32'
@@ -538,6 +539,24 @@ describe('the definition of the auditor subagent', () => {
     expect(definitionBodySha256(text.replace(/\n/g, '\r\n')), 'mutation: the line endings in the hash').toBe(definitionBodySha256(text))
     expect(definitionBodySha256(auditorDefinitionText('2.33.0')), 'mutation: the version line in the hash').toBe(definitionBodySha256(text))
     expect(EMBEDDED_DEFINITION_SHA256).toBe(definitionBodySha256(text))
+  })
+
+  it('ships the definition in the dist exactly as the server writes it, with the published body hash', () => {
+    const shipped = readFileSync(join(__dirname, '..', '..', 'dist', 'agents', 'rsct-auditor.md'), 'utf8')
+    expect(shipped, 'mutation: the build no longer writes the definition, or writes another text').toBe(auditorDefinitionText(RSCT_MCP_VERSION))
+    expect(definitionBodySha256(shipped)).toBe(EMBEDDED_DEFINITION_SHA256)
+    expect(EMBEDDED_DEFINITION_SHA256, 'mutation: the body changed without a new published hash').toBe('20b67754b1e738f46255bbe7afcc0ab723be72952448b7e5674b2b319f5a94d9')
+  })
+
+  it('keeps the definition module free of anything but the hash and the name, so the build can load it', () => {
+    const src = (name: string) => readFileSync(join(__dirname, '..', '..', 'src', 'lib', name), 'utf8')
+    const imports = (text: string) => text.split('\n').filter((l) => /^\s*(import|export .* from)\b/.test(l))
+    expect(imports(src('auditor-definition.ts')), 'mutation: the definition module pulls in more of the server').toEqual([
+      "import { createHash } from 'node:crypto'",
+      "import { SUBAGENT_NAME } from './auditor-frontmatter.js'",
+    ])
+    expect(imports(src('auditor-frontmatter.ts')), 'mutation: the frontmatter module pulls in more of the server').toEqual([])
+    expect(imports(src('version.ts')), 'mutation: the version module pulls in more of the server').toEqual([])
   })
 
   it('hashes any other change differently', () => {

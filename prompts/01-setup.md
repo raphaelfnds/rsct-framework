@@ -636,6 +636,11 @@ existing Phase 1.9 bash probe still feeds the 🌌 UNIVERSE LINK offer in this M
 cat .rsct.json 2>/dev/null || echo "NOT_FOUND"
 ```
 
+The auditor switch block further down runs on every setup, also when this prints
+`NOT_FOUND`, because a `.rsct.json` in a folder above, up to the top of the
+repository, or at `HEAD` also counts; only the field extraction and the discrepancy
+list need one here.
+
 If `.rsct.json` exists, **extract every individual field** for
 cross-reference against discovery values from Phases 1.1–1.9. Use
 `grep`/`sed`/`jq` patterns suitable to your shell:
@@ -676,17 +681,108 @@ RSCT_JSON_INSTALL_SHA_BEFORE=$(extract_json_string "setup_commit_sha_before")
 RSCT_CREATE_DECLINED=$(grep -q '"create_universe_declined_at"' .rsct.json 2>/dev/null && echo 1 || echo "")
 RSCT_JSON_CONDUCT_RULES_OFF_SET=$(grep -qE '"conduct_rules_off"[[:space:]]*:' .rsct.json 2>/dev/null && echo 1 || echo "")
 RSCT_JSON_MEMORY_SET=$(grep -qE '"memory"[[:space:]]*:' .rsct.json 2>/dev/null && echo 1 || echo "")
+RSCT_JSON_AUDITOR_SET=$(grep -qE '"auditor"[[:space:]]*:' .rsct.json 2>/dev/null && echo 1 || echo "")
 ```
 
 `RSCT_JSON_CONDUCT_RULES_OFF_SET` records only whether `conduct_rules_off` is present
 (ask-once). Its value is read and checked by Phase 4.4c: `extract_json_array` gives the
 same empty result for a missing key, for `[]` and for a list spread over several lines.
-`RSCT_JSON_MEMORY_SET` records the same about `memory`, whatever its value.
+`RSCT_JSON_MEMORY_SET` records the same about `memory`, whatever its value, and
+`RSCT_JSON_AUDITOR_SET` about `auditor`.
 
 `install.canonical_source_added` is a boolean (`true`/`false`, no quotes), so
 `extract_json_string` cannot read it. Take it from the `.rsct.json` printed by the
 first block of this phase: it fills the `.canonical_source_added` row of the Phase 3
 report and decides the universe link offer of Phase 1.9.
+
+Whether the auditor is on (#166) is more than that key: RSCT reads every `.rsct.json`
+from this folder up to the top of the repository, in the working copy and at `HEAD`,
+and one `"enabled": true` turns it on. The block below reads it the same way, for the
+Phase 3 question and report; Phase 4.V.e3 reads it again before it changes anything.
+`AUDITOR_EFFECTIVE` is `on`, `off` or `unknown`, and `AUDITOR_SOURCE` names the files
+that turn it on, or what could not be read. `unknown` means a git, read or JSON failure
+on the way: nothing that depends on the auditor changes, and the report says why.
+
+```bash
+echo "  CHECKPOINT: Phase 1.10 reading the auditor switch (#166)"
+AUDITOR_SWITCH=$(node -e '
+function auditorSwitch(start) {
+  var fs = require("fs"), path = require("path"), cp = require("child_process");
+  var slash = String.fromCharCode(92);
+  var env = Object.assign({}, process.env, { LC_ALL: "C", LANGUAGE: "" });
+  var git = function (cwd, args) {
+    var r = cp.spawnSync("git", args, { cwd: cwd, env: env, encoding: "utf8" });
+    return { code: r.error ? -1 : r.status, out: r.stdout || "", err: r.stderr || "" };
+  };
+  var unknown = function (detail) { return { state: "unknown", detail: detail }; };
+  var said = function (r) {
+    var lines = r.err.split(String.fromCharCode(10)), first = "", line = "", q = String.fromCharCode(34);
+    for (var n = 0; n < lines.length && first === ""; n++) first = lines[n].trim();
+    for (var i = 0; i < first.length && i < 200; i++) {
+      var c = first.charCodeAt(i);
+      line += c < 32 || c === 127 ? " " : c === 34 ? String.fromCharCode(39) : c === 92 ? "/" : first.charAt(i);
+    }
+    if (first.length > 200) line += "...";
+    return line !== "" ? ": git said " + q + line + q : r.code === -1 ? ": git did not run" : "";
+  };
+  var enabledIn = function (text) {
+    var json;
+    try { json = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text); } catch (e) { return null; }
+    if (!json || typeof json !== "object" || Array.isArray(json) || !Object.prototype.hasOwnProperty.call(json, "auditor")) return false;
+    var block = json.auditor;
+    return !!block && typeof block === "object" && !Array.isArray(block) && block.enabled === true;
+  };
+  var dir, top, head = false;
+  try { dir = fs.realpathSync.native(start); } catch (e) { return unknown(start + " cannot be resolved"); }
+  top = dir;
+  var inside = git(dir, ["rev-parse", "--is-inside-work-tree"]);
+  if (inside.code === 0 && inside.out.trim() === "true") {
+    var shown = git(dir, ["rev-parse", "--show-toplevel"]);
+    if (shown.code !== 0) return unknown("git could not name the top of the repository" + said(shown));
+    try { top = fs.realpathSync.native(shown.out.trim()); } catch (e) { return unknown(shown.out.trim() + " cannot be resolved"); }
+    var verified = git(top, ["rev-parse", "--verify", "-q", "HEAD"]);
+    if (verified.code !== 0 && verified.code !== 1) return unknown("git could not read HEAD" + said(verified));
+    head = verified.code === 0;
+  } else if (inside.code !== 0 && inside.err.indexOf("not a git repository") === -1) {
+    return unknown("git could not tell whether " + dir + " is in a repository" + said(inside));
+  }
+  var on = [];
+  for (var at = dir; ; at = path.dirname(at)) {
+    var file = path.join(at, ".rsct.json");
+    var rel = path.relative(top, file).split(slash).join("/");
+    var text = null;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT" && e.code !== "ENOTDIR") return unknown(rel + " cannot be read"); }
+    if (text !== null) {
+      var copy = enabledIn(text);
+      if (copy === null) return unknown(rel + " is not valid JSON");
+      if (copy) on.push(rel);
+    }
+    if (head) {
+      var listed = git(top, ["ls-tree", "HEAD", "--", rel]);
+      if (listed.code !== 0) return unknown("git could not list " + rel + " at HEAD" + said(listed));
+      if (listed.out.trim() !== "") {
+        var blob = git(top, ["show", "HEAD:" + rel]);
+        if (blob.code !== 0) return unknown("git could not read " + rel + " at HEAD" + said(blob));
+        var held = enabledIn(blob.out);
+        if (held === null) return unknown(rel + " at HEAD is not valid JSON");
+        if (held) on.push(rel + " at HEAD");
+      }
+    }
+    if (path.relative(top, at) === "" || path.dirname(at) === at) break;
+  }
+  return on.length > 0 ? { state: "on", detail: on.join(", ") } : { state: "off", detail: "" };
+}
+var found = auditorSwitch(process.argv[1]);
+process.stdout.write(found.state + " " + found.detail);
+' "$(pwd)" 2>/dev/null) || AUDITOR_SWITCH="unknown node could not read the auditor switch"
+AUDITOR_EFFECTIVE="${AUDITOR_SWITCH%% *}"
+AUDITOR_SOURCE="${AUDITOR_SWITCH#* }"
+case "$AUDITOR_EFFECTIVE" in
+  on|off|unknown) ;;
+  *) AUDITOR_EFFECTIVE="unknown"; AUDITOR_SOURCE="the auditor switch could not be read" ;;
+esac
+echo "  auditor: $AUDITOR_EFFECTIVE${AUDITOR_SOURCE:+ ($AUDITOR_SOURCE)}"
+```
 
 **Build a DISCREPANCIES list** by comparing each extracted value to the
 discovery result from previous phases:
@@ -783,6 +879,7 @@ Mode: [UPDATE | CREATE]
       .mode                    : [UPDATE | CREATE]
       .canonical_source_added  : [true/false]
   Universe locally     : [found at PATH | not found]
+  Auditor              : [on (from AUDITOR_SOURCE) | off | unknown — AUDITOR_SOURCE; nothing about the auditor changes] (Phase 1.10)
   Pre-setup SHA        : [SETUP_COMMIT_SHA_BEFORE]
 
   Rules status:
@@ -1067,6 +1164,32 @@ fi
   - Skip Phase 4.8 registration for this state (registering into a missing universe is a no-op
     that misleads the dev). No mutation; the dev fixes the path or re-links.
 
+🛡 AUDITOR (#166) — present ONLY when the MCP is installed, `RSCT_JSON_AUDITOR_SET` is empty
+  and `AUDITOR_EFFECTIVE` is `off` (ask-once: a "no" is recorded too, so this question does
+  not come back). When `AUDITOR_EFFECTIVE` is `on` (a `.rsct.json` above or at `HEAD`
+  already turns it on) or `unknown`, do not ask: the `Auditor` line of the report says why.
+  [Present as ONE plain-language question, Recommended (§B item 1):]
+  "Turn on the RSCT auditor? It is off today. With it on, a second opinion checks each
+   audited phase before RSCT lets it close: the AI your machine's auditor config names,
+   or, when that cannot run, an `rsct-auditor` subagent of Claude Code that RSCT starts and
+   checks itself, and only then the agent's own review. The answer is in `.rsct.json`, so
+   it is a decision for everyone who works in this repository. With it on:
+     - each commit of an audited task with a plan file carries an `RSCT-Plan:` line that
+       links it to its plan
+     - the agent cannot turn it off; only you can, by editing `.rsct.json` and committing
+     - a rejection is released only in a window on your screen: without a desktop where a
+       window can open (SSH, CI, a WSL without one) it stays blocked
+     - turning it on in the middle of a task starts that task's code phase again
+     - each audited role runs a model, through the API your machine's auditor uses or on
+       your Claude Code usage
+   ✅ Recommended: yes when your team has agreed to it and you work at a desktop where a
+      window can open (a rejection can only be released in that window); no leaves
+      everything as it is today.
+   You can change it later in `.rsct.json`, under `auditor` (`enabled`), and run
+   /rsct-setup again; turning it off takes your own edit and commit."
+  - Store the answer as `AUDITOR_ANSWER`: `on` or `off`. With no clear answer leave it
+    unset: Phase 4.6c then writes nothing and the next run asks again.
+
 ──────────────────────────────────────────────────────
 Plan:
   CLAUDE.md      → migrate PT-BR: [list] | add missing (§0, §A–§H): [list] | create from scratch (no
@@ -1079,6 +1202,9 @@ Plan:
   documentation/ → create: [list — each with RSCT-GENERATED header] | up to date
   memory/        → create: [list — each with RSCT-GENERATED header] | up to date
   Project memory → on | off | not asked (already in .rsct.json)
+  Auditor        → on: install the rsct-auditor subagent and its 3 hooks | off: remove
+                   them when installed | not asked: [on | off] from [AUDITOR_SOURCE |
+                   .rsct.json] | unknown: nothing changes (Phase 4.6c, Phase 4.V.e3)
   Branch         → chore/sync-rsct-rules (from [current branch])
   Uninstall      → /rsct-uninstall can later reverse all of the above
 ═══════════════════════════════════════════════════════
@@ -3759,6 +3885,53 @@ else
 fi
 ```
 
+### 4.6c — Record the auditor answer (#166)
+
+Same mold as 4.6b, for the answer to the 🛡 AUDITOR question: a text-splice of
+`"auditor": { "enabled": true | false }` right after the root `{`. A BOM is dropped on
+write and CRLF is kept. An `auditor` key that is already there is kept as it is, with its
+`local_only` and `tiers`. Malformed JSON, or a root that is not an object, is left
+untouched. The result is parsed again before the write and checked after it. With no
+answer (`AUDITOR_ANSWER` unset) nothing is written.
+
+```bash
+echo "  CHECKPOINT: Phase 4.6c recording the auditor answer (ask-once, text-splice)"
+RSCT_JSON="$(pwd)/.rsct.json"
+case "${AUDITOR_ANSWER:-}" in
+  on) AUDITOR_ENABLED="true" ;;
+  off) AUDITOR_ENABLED="false" ;;
+  *) AUDITOR_ENABLED="" ;;
+esac
+if [ -z "$AUDITOR_ENABLED" ]; then
+  echo "  auditor: no answer to record"
+elif [ ! -f "$RSCT_JSON" ]; then
+  echo "  ⚠ auditor answer not recorded — .rsct.json not found" >&2
+else
+  node -e '
+    var fs = require("fs");
+    var f = process.argv[1], enabled = process.argv[2];
+    var s, held;
+    try { s = fs.readFileSync(f, "utf8"); } catch (e) { console.error("  WARN: .rsct.json unreadable — auditor answer not recorded."); process.exit(0); }
+    if (s.charCodeAt(0) === 65279) s = s.slice(1);
+    try { held = JSON.parse(s); } catch (e) { console.error("  WARN: .rsct.json is not valid JSON — auditor answer not recorded, file untouched."); process.exit(0); }
+    if (!held || typeof held !== "object" || Array.isArray(held)) { console.error("  WARN: .rsct.json is not a JSON object — auditor answer not recorded, file untouched."); process.exit(0); }
+    if (Object.prototype.hasOwnProperty.call(held, "auditor")) { console.log("  auditor: already in .rsct.json, kept"); process.exit(0); }
+    var m = s.match(/^([ \t\r\n]*\{[ \t\r\n]*)/);
+    if (!m) { console.error("  WARN: .rsct.json root object not found — auditor answer not recorded."); process.exit(0); }
+    var eol = /\r\n/.test(s) ? "\r\n" : "\n";
+    var at = m[0].length;
+    var sep = (s.charAt(at) === "}") ? "" : "," + eol + "  ";
+    var out = s.slice(0, at) + "\"auditor\": { \"enabled\": " + enabled + " }" + sep + s.slice(at);
+    try { JSON.parse(out); } catch (e) { console.error("  WARN: auditor splice would produce invalid JSON — aborted, .rsct.json untouched."); process.exit(0); }
+    fs.writeFileSync(f, out, "utf8");
+    console.log("  auditor answer recorded: enabled " + enabled);
+  ' "$RSCT_JSON" "$AUDITOR_ENABLED"
+  if ! grep -qE '"auditor"[[:space:]]*:' "$RSCT_JSON" 2>/dev/null; then
+    echo "  ⚠ auditor answer not recorded — add \"auditor\": { \"enabled\": $AUDITOR_ENABLED } to .rsct.json by hand" >&2
+  fi
+fi
+```
+
 ### 4.7 — Project conventions scaffold (optional, consent-based)
 
 `CONVENTIONS.md` at the **project root** is the prescriptive home for *how new
@@ -4778,6 +4951,398 @@ if [ -n "$SANITIZER_SRC" ]; then
       }
     ' "$SETTINGS_PATH"
   fi
+fi
+```
+
+**4.V.e3 — Install or remove the auditor subagent mode (#166)**
+
+When the auditor is on (Phase 4.6c recorded a yes, or a `.rsct.json` here, above
+or at `HEAD` already turns it on), RSCT hands each audit the machine auditor
+cannot do to the `rsct-auditor` subagent. This step installs what that needs, in
+this order: the three hook scripts from the same `dist/scripts/` directory
+(`auditor-agent-guard.js`, `auditor-caller-guard.js`, `auditor-subagent-start.js`),
+stamped like the guards above; the definition `.claude/agents/rsct-auditor.md`,
+copied from `dist/agents/rsct-auditor.md`; then the three hook entries in
+`.claude/settings.json`, in one write: two **PreToolUse** entries
+(`^(Agent|Task|SendMessage)$` and `^mcp__rsct__rsct_auditor_(package|verdict)$`)
+and one **SubagentStart** entry (`rsct-auditor`, any case). Like the guards, they
+fail **closed** (`|| exit 2` and `"onFailure": "block"`). Nothing is registered
+unless the three scripts and the definition ship in this rsct-mcp.
+
+The definition is RSCT's when its frontmatter keeps the `rsct_version:` stamp and
+its text without that line hashes to a text an RSCT version shipped (the list in
+the block, the same rule as in `/rsct-uninstall`). RSCT's definition is replaced
+when its text changed. A definition that is a link or sits in a `.claude/agents`
+that is a link, was edited, or was not written by RSCT is kept, whether the
+auditor is on or off. With the auditor on, the step names it and says how to get
+the shipped text back; while it stays, the server refuses the subagent mode
+(`definition_changed`) and each role falls to the agent's own review, unless its
+text is the one this rsct-mcp ships. With the auditor off, only an RSCT copy that
+was edited is named: anything else is not RSCT's and is left without a word.
+
+When the auditor is off, the step removes the three entries from
+`.claude/settings.json` in one write, reads both settings files again, and only
+when no auditor entry is left in either removes the three scripts, then the
+definition if it is RSCT's. An entry left in `.claude/settings.local.json` (which
+setup never writes, ADR-053), or a settings file it cannot read, keeps the
+scripts and the definition, and the step names the file: an entry without its
+script refuses every call it sees. With the auditor off and nothing installed,
+the step changes nothing and prints nothing after its CHECKPOINT. When the switch
+cannot be read (`unknown`, Phase 1.10), nothing changes and the step says what
+failed.
+
+Claude Code reloads a changed settings file with no restart, and a changed
+`.claude/agents/` within a few seconds, except one inside a folder added with
+`--add-dir` or `/add-dir` and in a session run with `--disable-slash-commands`; a
+`ConfigChange` hook can skip either reload without a word. When the scripts, the
+definition and the three entries are in place, the step ends with a reminder: if the
+next audited phase does not find the `rsct-auditor` subagent, or a notice says the
+auditor subagent failed, declared by the agent (`no_caller` in the audit log),
+restart Claude Code. A failed write of `.claude/settings.json` ends the step with
+exit 1, the auditor on or off; with it off, the scripts and the definition stay.
+When the step removes the scripts, it says to restart Claude Code if the session
+goes on refusing calls for a missing script.
+
+> ▶ Run from a file (execution mandate, rule 6).
+
+```bash
+echo "  CHECKPOINT: Phase 4.V.e3 installing or removing the auditor subagent mode (#166)"
+AUDITOR_SWITCH=$(node -e '
+function auditorSwitch(start) {
+  var fs = require("fs"), path = require("path"), cp = require("child_process");
+  var slash = String.fromCharCode(92);
+  var env = Object.assign({}, process.env, { LC_ALL: "C", LANGUAGE: "" });
+  var git = function (cwd, args) {
+    var r = cp.spawnSync("git", args, { cwd: cwd, env: env, encoding: "utf8" });
+    return { code: r.error ? -1 : r.status, out: r.stdout || "", err: r.stderr || "" };
+  };
+  var unknown = function (detail) { return { state: "unknown", detail: detail }; };
+  var said = function (r) {
+    var lines = r.err.split(String.fromCharCode(10)), first = "", line = "", q = String.fromCharCode(34);
+    for (var n = 0; n < lines.length && first === ""; n++) first = lines[n].trim();
+    for (var i = 0; i < first.length && i < 200; i++) {
+      var c = first.charCodeAt(i);
+      line += c < 32 || c === 127 ? " " : c === 34 ? String.fromCharCode(39) : c === 92 ? "/" : first.charAt(i);
+    }
+    if (first.length > 200) line += "...";
+    return line !== "" ? ": git said " + q + line + q : r.code === -1 ? ": git did not run" : "";
+  };
+  var enabledIn = function (text) {
+    var json;
+    try { json = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text); } catch (e) { return null; }
+    if (!json || typeof json !== "object" || Array.isArray(json) || !Object.prototype.hasOwnProperty.call(json, "auditor")) return false;
+    var block = json.auditor;
+    return !!block && typeof block === "object" && !Array.isArray(block) && block.enabled === true;
+  };
+  var dir, top, head = false;
+  try { dir = fs.realpathSync.native(start); } catch (e) { return unknown(start + " cannot be resolved"); }
+  top = dir;
+  var inside = git(dir, ["rev-parse", "--is-inside-work-tree"]);
+  if (inside.code === 0 && inside.out.trim() === "true") {
+    var shown = git(dir, ["rev-parse", "--show-toplevel"]);
+    if (shown.code !== 0) return unknown("git could not name the top of the repository" + said(shown));
+    try { top = fs.realpathSync.native(shown.out.trim()); } catch (e) { return unknown(shown.out.trim() + " cannot be resolved"); }
+    var verified = git(top, ["rev-parse", "--verify", "-q", "HEAD"]);
+    if (verified.code !== 0 && verified.code !== 1) return unknown("git could not read HEAD" + said(verified));
+    head = verified.code === 0;
+  } else if (inside.code !== 0 && inside.err.indexOf("not a git repository") === -1) {
+    return unknown("git could not tell whether " + dir + " is in a repository" + said(inside));
+  }
+  var on = [];
+  for (var at = dir; ; at = path.dirname(at)) {
+    var file = path.join(at, ".rsct.json");
+    var rel = path.relative(top, file).split(slash).join("/");
+    var text = null;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT" && e.code !== "ENOTDIR") return unknown(rel + " cannot be read"); }
+    if (text !== null) {
+      var copy = enabledIn(text);
+      if (copy === null) return unknown(rel + " is not valid JSON");
+      if (copy) on.push(rel);
+    }
+    if (head) {
+      var listed = git(top, ["ls-tree", "HEAD", "--", rel]);
+      if (listed.code !== 0) return unknown("git could not list " + rel + " at HEAD" + said(listed));
+      if (listed.out.trim() !== "") {
+        var blob = git(top, ["show", "HEAD:" + rel]);
+        if (blob.code !== 0) return unknown("git could not read " + rel + " at HEAD" + said(blob));
+        var held = enabledIn(blob.out);
+        if (held === null) return unknown(rel + " at HEAD is not valid JSON");
+        if (held) on.push(rel + " at HEAD");
+      }
+    }
+    if (path.relative(top, at) === "" || path.dirname(at) === at) break;
+  }
+  return on.length > 0 ? { state: "on", detail: on.join(", ") } : { state: "off", detail: "" };
+}
+var found = auditorSwitch(process.argv[1]);
+process.stdout.write(found.state + " " + found.detail);
+' "$(pwd)" 2>/dev/null) || AUDITOR_SWITCH="unknown node could not read the auditor switch"
+AUDITOR_EFFECTIVE="${AUDITOR_SWITCH%% *}"
+AUDITOR_SOURCE="${AUDITOR_SWITCH#* }"
+case "$AUDITOR_EFFECTIVE" in
+  on|off|unknown) ;;
+  *) AUDITOR_EFFECTIVE="unknown"; AUDITOR_SOURCE="the auditor switch could not be read" ;;
+esac
+auditor_definition_state() {
+  node -e '
+function rsctDefinition(text, shipped) {
+  var published = [
+    "20b67754b1e738f46255bbe7afcc0ab723be72952448b7e5674b2b319f5a94d9"
+  ];
+  var lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  var kept = [], inFront = false, version = null;
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (i === 0 && line === "---") inFront = true;
+    else if (inFront && line === "---") inFront = false;
+    else if (inFront && version === null && /^rsct_version: [0-9A-Za-z.+-]+$/.test(line)) { version = line.slice(14); continue; }
+    kept.push(line);
+  }
+  var hash = require("crypto").createHash("sha256").update(kept.join("\n"), "utf8").digest("hex");
+  var known = published.indexOf(hash) !== -1 || (typeof shipped === "string" && hash === rsctDefinition(shipped).hash);
+  return { version: version, hash: hash, rsct: version !== null && known };
+}
+var fs = require("fs"), file = process.argv[1], from = process.argv[2], st, text, shipped;
+try { if (fs.lstatSync(require("path").dirname(file)).isSymbolicLink()) { process.stdout.write("link"); process.exit(0); } } catch (e) {}
+try { st = fs.lstatSync(file); } catch (e) { process.stdout.write(e.code === "ENOENT" ? "absent" : "blocked"); process.exit(0); }
+if (st.isSymbolicLink()) { process.stdout.write("link"); process.exit(0); }
+if (!st.isFile()) { process.stdout.write("blocked"); process.exit(0); }
+try { text = fs.readFileSync(file, "utf8"); } catch (e) { process.stdout.write("blocked"); process.exit(0); }
+try { if (from) shipped = fs.readFileSync(from, "utf8"); } catch (e) { shipped = undefined; }
+var found = rsctDefinition(text, shipped);
+process.stdout.write(found.rsct ? "rsct " + found.version : found.version !== null ? "stamped " + found.version : typeof shipped === "string" && found.hash === rsctDefinition(shipped).hash ? "unstamped current" : "unstamped");
+' "$1" "${2:-}" 2>/dev/null || echo "blocked"
+}
+AUDITOR_SCRIPTS="auditor-agent-guard.js auditor-caller-guard.js auditor-subagent-start.js"
+AUDITOR_DEFINITION=".claude/agents/rsct-auditor.md"
+AUDITOR_SHIPPED=""
+[ -n "$SANITIZER_SRC" ] && AUDITOR_SHIPPED="$(dirname "$(dirname "$SANITIZER_SRC")")/agents/rsct-auditor.md"
+if [ "$AUDITOR_EFFECTIVE" = "unknown" ]; then
+  echo "  ⚠ the auditor switch could not be read ($AUDITOR_SOURCE): the subagent mode was left as it is. Fix that file or that git error, then re-run /rsct-setup." >&2
+elif [ "$AUDITOR_EFFECTIVE" = "on" ]; then
+  AUDITOR_READY=""
+  if [ -z "$SANITIZER_SRC" ]; then
+    echo "  ⚠ the auditor is on ($AUDITOR_SOURCE), but the rsct-mcp hook scripts were not found — the rsct-auditor subagent and its 3 hooks NOT installed; install rsct-mcp and re-run /rsct-setup." >&2
+  elif [ ! -f "$AUDITOR_SHIPPED" ]; then
+    echo "  ⚠ agents/rsct-auditor.md not found in rsct-mcp (older rsct-mcp?) — the subagent mode NOT installed and NOT registered; upgrade rsct-mcp and re-run /rsct-setup." >&2
+  else
+    AUDITOR_READY=1
+    for AUDITOR_NAME in $AUDITOR_SCRIPTS; do
+      [ -f "$(dirname "$SANITIZER_SRC")/$AUDITOR_NAME" ] || AUDITOR_READY=""
+    done
+    [ -n "$AUDITOR_READY" ] || echo "  ⚠ an auditor hook script is missing beside the sanitizer (older rsct-mcp?) — the subagent mode NOT installed and NOT registered; upgrade rsct-mcp and re-run /rsct-setup." >&2
+  fi
+  if [ -n "$AUDITOR_READY" ]; then
+    mkdir -p ".rsct/scripts" || { echo "  ⚠ ERROR: cannot create .rsct/scripts" >&2; exit 1; }
+    for AUDITOR_NAME in $AUDITOR_SCRIPTS; do
+      AUDITOR_TARGET="$(pwd)/.rsct/scripts/$AUDITOR_NAME"
+      AUDITOR_DESIRED=$(
+        echo "#!/usr/bin/env node"
+        echo "// rsct-mcp v=$RSCT_MCP_VERSION — installed by /rsct-setup"
+        tail -n +2 "$(dirname "$SANITIZER_SRC")/$AUDITOR_NAME"
+      )
+      if [ -f "$AUDITOR_TARGET" ] && [ "$(tr -d '\r' < "$AUDITOR_TARGET")" = "$(printf '%s' "$AUDITOR_DESIRED" | tr -d '\r')" ]; then
+        echo "  $AUDITOR_NAME already current (rsct-mcp v$RSCT_MCP_VERSION) — no rewrite needed"
+      else
+        printf '%s\n' "$AUDITOR_DESIRED" > "$AUDITOR_TARGET" \
+          || { echo "  ⚠ ERROR: write failed for .rsct/scripts/$AUDITOR_NAME" >&2; exit 1; }
+        [ -f "$AUDITOR_TARGET" ] || { echo "  ⚠ ERROR: $AUDITOR_NAME not created — aborting" >&2; exit 1; }
+        echo "  installed $AUDITOR_NAME (rsct-mcp v$RSCT_MCP_VERSION)"
+      fi
+    done
+    AUDITOR_DEF_STATE=$(auditor_definition_state "$AUDITOR_DEFINITION" "$AUDITOR_SHIPPED")
+    AUDITOR_DEF_VERSION="${AUDITOR_DEF_STATE#* }"
+    AUDITOR_DEF_OK=""
+    if [ -L ".claude/agents" ]; then
+      echo "  ⚠ .claude/agents is a link: RSCT does not write through links, so the rsct-auditor definition was NOT installed; make it a plain folder and re-run /rsct-setup." >&2
+    else
+      case "$AUDITOR_DEF_STATE" in
+        absent|rsct\ *)
+          if [ -f "$AUDITOR_DEFINITION" ] && [ "$(tr -d '\r' < "$AUDITOR_DEFINITION")" = "$(tr -d '\r' < "$AUDITOR_SHIPPED")" ]; then
+            echo "  rsct-auditor definition already current — no rewrite needed"
+          else
+            mkdir -p ".claude/agents" || { echo "  ⚠ ERROR: cannot create .claude/agents" >&2; exit 1; }
+            cp "$AUDITOR_SHIPPED" "$AUDITOR_DEFINITION" || { echo "  ⚠ ERROR: write failed for $AUDITOR_DEFINITION" >&2; exit 1; }
+            echo "  installed the rsct-auditor definition in $AUDITOR_DEFINITION (rsct-mcp v$RSCT_MCP_VERSION)"
+          fi
+          AUDITOR_DEF_OK=1 ;;
+        stamped\ *)
+          echo "  ⚠ $AUDITOR_DEFINITION was changed after RSCT wrote it, so it was kept and the subagent mode stays off: installed by rsct-mcp v$AUDITOR_DEF_VERSION, this is v$RSCT_MCP_VERSION: if v$AUDITOR_DEF_VERSION is newer, update rsct-mcp; otherwise delete the file yourself and run /rsct-setup." >&2 ;;
+        unstamped\ current)
+          AUDITOR_DEF_OK=1
+          echo "  ⚠ $AUDITOR_DEFINITION has the text this rsct-mcp ships but no rsct_version line, so RSCT cannot tell who wrote it: it was kept and the subagent mode can use it, but RSCT will not update it. To let RSCT manage it, delete it and run /rsct-setup." >&2 ;;
+        unstamped)
+          echo "  ⚠ $AUDITOR_DEFINITION was not written by RSCT (it has no rsct_version line), so it was kept and the subagent mode stays off: move it out of .claude/agents or delete it, then run /rsct-setup. To keep it as your own agent, give it another file name and another name: line, because Claude Code loads only one rsct-auditor." >&2 ;;
+        link)
+          echo "  ⚠ $AUDITOR_DEFINITION is a link: RSCT does not write through links, so it was kept and the subagent mode stays off: make it a plain file or delete it, then re-run /rsct-setup." >&2 ;;
+        *)
+          echo "  ⚠ $AUDITOR_DEFINITION could not be read or is not a plain file, so it was kept and the subagent mode stays off: fix or delete it, then re-run /rsct-setup." >&2 ;;
+      esac
+    fi
+    # EXCEPTION: structured merge required — same as 4.V.c (the entries nest under a matcher).
+    SETTINGS_PATH="$(pwd)/.claude/settings.json"
+    mkdir -p ".claude" || { echo "  ⚠ ERROR: cannot create .claude" >&2; exit 1; }
+    node -e '
+      const fs = require("fs");
+      const target = process.argv[1];
+      const QUOTE = String.fromCharCode(34);
+      const BS = String.fromCharCode(92);
+      const command = name => "NODE_OPTIONS= node " + QUOTE + "${CLAUDE_PROJECT_DIR}/.rsct/scripts/" + name + QUOTE + " || exit 2";
+      const WANTED = [
+        { event: "PreToolUse", name: "auditor-agent-guard.js", matcher: "^(Agent|Task|SendMessage)$" },
+        { event: "PreToolUse", name: "auditor-caller-guard.js", matcher: "^mcp__rsct__rsct_auditor_(package|verdict)$" },
+        { event: "SubagentStart", name: "auditor-subagent-start.js", matcher: "[Rr][Ss][Cc][Tt]-[Aa][Uu][Dd][Ii][Tt][Oo][Rr]" }
+      ];
+      const isObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
+      const load = () => {
+        if (!fs.existsSync(target)) return {};
+        var raw = fs.readFileSync(target, "utf8");
+        if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
+        return JSON.parse(raw);
+      };
+      let settings;
+      try { settings = load(); } catch (e) {
+        console.error("ERROR: " + target + " is malformed JSON — the auditor hooks were NOT registered; the developer fixes it in their own editor, then re-runs /rsct-setup.");
+        process.exit(1);
+      }
+      if (!isObject(settings) || (settings.hooks !== undefined && !isObject(settings.hooks)) || WANTED.some(w => isObject(settings.hooks) && settings.hooks[w.event] !== undefined && !Array.isArray(settings.hooks[w.event]))) {
+        console.error("ERROR: " + target + " is not a JSON object with a hooks object of lists — the auditor hooks were NOT registered; the developer fixes it in their own editor, then re-runs /rsct-setup.");
+        process.exit(1);
+      }
+      settings.hooks = settings.hooks || {};
+      const kept = new Set();
+      let replaced = 0;
+      let completed = 0;
+      Object.keys(settings.hooks).forEach(event => {
+        if (!Array.isArray(settings.hooks[event])) return;
+        const emptied = new Set();
+        settings.hooks[event].forEach(group => {
+          if (!group || !Array.isArray(group.hooks)) return;
+          const before = group.hooks.length;
+          group.hooks = group.hooks.filter(h => {
+            if (!h || typeof h.command !== "string") return true;
+            const plain = h.command.split(BS).join("/");
+            const w = WANTED.find(x => plain.indexOf(".rsct/scripts/" + x.name) !== -1);
+            if (!w) return true;
+            if (!kept.has(w) && event === w.event && h.command === command(w.name) && group.matcher === w.matcher) {
+              kept.add(w);
+              if (h.onFailure !== "block") { h.onFailure = "block"; completed += 1; }
+              return true;
+            }
+            replaced += 1;
+            return false;
+          });
+          if (before > 0 && group.hooks.length === 0) emptied.add(group);
+        });
+        settings.hooks[event] = settings.hooks[event].filter(group => !emptied.has(group));
+      });
+      const added = WANTED.filter(w => !kept.has(w));
+      added.forEach(w => {
+        settings.hooks[w.event] = settings.hooks[w.event] || [];
+        settings.hooks[w.event].push({ matcher: w.matcher, hooks: [{ type: "command", command: command(w.name), onFailure: "block" }] });
+      });
+      if (added.length === 0 && replaced === 0 && completed === 0) {
+        console.log("RSCT auditor hooks (2 PreToolUse, 1 SubagentStart) already present — no change.");
+        process.exit(0);
+      }
+      fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
+      let check;
+      try { check = load(); } catch (e) { check = null; }
+      const landed = isObject(check) && isObject(check.hooks) && WANTED.every(w => Array.isArray(check.hooks[w.event]) && check.hooks[w.event].some(g => g && g.matcher === w.matcher && Array.isArray(g.hooks) && g.hooks.some(h => h && h.command === command(w.name) && h.onFailure === "block")));
+      if (!landed) {
+        console.error("ERROR: the RSCT auditor hooks are not in " + target + " after the write — re-run /rsct-setup.");
+        process.exit(1);
+      }
+      if (replaced > 0) console.log("Re-registered the RSCT auditor hooks in the form this rsct-mcp installs (" + replaced + " older or changed entry/entries replaced) in " + target);
+      if (completed > 0) console.log("Set onFailure to block on " + completed + " RSCT auditor hook(s) in " + target);
+      if (added.length > 0) console.log("Installed " + added.length + " RSCT auditor hook(s) (" + added.map(w => w.event + " " + w.name).join(", ") + ") in " + target);
+    ' "$SETTINGS_PATH" || exit 1
+    [ -z "$AUDITOR_DEF_OK" ] || echo "  If the next audited phase does not find the rsct-auditor subagent, or a notice says the auditor subagent failed, declared by the agent (no_caller in the audit log), restart Claude Code."
+  fi
+else
+  AUDITOR_KEEP=$(node -e '
+      const fs = require("fs");
+      const BS = String.fromCharCode(92);
+      const MARKERS = [".rsct/scripts/auditor-agent-guard.js", ".rsct/scripts/auditor-caller-guard.js", ".rsct/scripts/auditor-subagent-start.js"];
+      const ours = h => !!h && typeof h.command === "string" && MARKERS.some(m => h.command.split(BS).join("/").indexOf(m) !== -1);
+      const isObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
+      const read = file => {
+        if (!fs.existsSync(file)) return { absent: true };
+        try {
+          var raw = fs.readFileSync(file, "utf8");
+          if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
+          const data = JSON.parse(raw);
+          return isObject(data) && (data.hooks === undefined || isObject(data.hooks)) ? { data: data } : { bad: true };
+        } catch (e) { return { bad: true }; }
+      };
+      const holds = data => !!data.hooks && Object.keys(data.hooks).some(event => Array.isArray(data.hooks[event]) && data.hooks[event].some(g => g && Array.isArray(g.hooks) && g.hooks.some(ours)));
+      const target = process.argv[1];
+      const first = read(target);
+      if (first.data && holds(first.data)) {
+        const hooks = first.data.hooks;
+        let removed = 0;
+        Object.keys(hooks).forEach(event => {
+          if (!Array.isArray(hooks[event])) return;
+          const groups = hooks[event].filter(g => {
+            if (!g || !Array.isArray(g.hooks)) return true;
+            const before = g.hooks.length;
+            g.hooks = g.hooks.filter(h => !ours(h));
+            removed += before - g.hooks.length;
+            return !(before > 0 && g.hooks.length === 0);
+          });
+          if (groups.length === 0 && hooks[event].length > 0) delete hooks[event];
+          else hooks[event] = groups;
+        });
+        if (Object.keys(hooks).length === 0) delete first.data.hooks;
+        try {
+          fs.writeFileSync(target, JSON.stringify(first.data, null, 2) + "\n", "utf8");
+          console.error("  removed " + removed + " RSCT auditor hook entr" + (removed === 1 ? "y" : "ies") + " from " + target);
+        } catch (e) {
+          console.error("  ⚠ ERROR: could not write " + target + " — the RSCT auditor hooks are still registered there.");
+          process.stdout.write("unwritten " + target + "\n");
+        }
+      }
+      process.argv.slice(1).forEach(file => {
+        const now = read(file);
+        if (now.bad) process.stdout.write("unreadable " + file + "\n");
+        else if (now.data && holds(now.data)) process.stdout.write("held " + file + "\n");
+      });
+  ' "$(pwd)/.claude/settings.json" "$(pwd)/.claude/settings.local.json") || AUDITOR_KEEP="unreadable the settings files"
+  AUDITOR_FOUND=""
+  for AUDITOR_NAME in $AUDITOR_SCRIPTS; do
+    [ -e ".rsct/scripts/$AUDITOR_NAME" ] && AUDITOR_FOUND=1
+  done
+  AUDITOR_DEF_STATE=$(auditor_definition_state "$AUDITOR_DEFINITION" "$AUDITOR_SHIPPED")
+  case "$AUDITOR_KEEP" in
+    *unwritten\ *)
+      echo "  ⚠ the RSCT auditor hooks could not be removed from .claude/settings.json, so their scripts and the rsct-auditor definition were kept. Make that file writable, then re-run /rsct-setup." >&2
+      exit 1 ;;
+    *held\ *)
+      echo "  ⚠ an RSCT auditor hook is still registered in a file RSCT does not change here:" >&2
+      printf '%s\n' "$AUDITOR_KEEP" | sed -n 's/^held /      /p' >&2
+      echo "    so its scripts and the rsct-auditor definition were kept (without them that hook refuses every call it sees). Remove that entry yourself, then re-run /rsct-setup." >&2 ;;
+    *unreadable\ *)
+      if [ -n "$AUDITOR_FOUND" ] || [ "${AUDITOR_DEF_STATE%% *}" = "rsct" ]; then
+        echo "  ⚠ a settings file could not be read, so the RSCT auditor scripts and definition were kept (a hook entry there would refuse every call without them):" >&2
+        printf '%s\n' "$AUDITOR_KEEP" | sed -n 's/^unreadable /      /p' >&2
+        echo "    Fix that file in your own editor, then re-run /rsct-setup." >&2
+      fi ;;
+    *)
+      AUDITOR_GONE=""
+      for AUDITOR_NAME in $AUDITOR_SCRIPTS; do
+        if [ -e ".rsct/scripts/$AUDITOR_NAME" ]; then
+          rm -f ".rsct/scripts/$AUDITOR_NAME" && echo "  removed .rsct/scripts/$AUDITOR_NAME (the auditor is off)" && AUDITOR_GONE=1
+        fi
+      done
+      case "$AUDITOR_DEF_STATE" in
+        rsct\ *)
+          rm -f "$AUDITOR_DEFINITION" && echo "  removed $AUDITOR_DEFINITION (the auditor is off)"
+          rmdir ".claude/agents" 2>/dev/null || true ;;
+        stamped\ *)
+          echo "  ⚠ $AUDITOR_DEFINITION carries an RSCT stamp but its text was changed, so it was kept: delete it yourself if you no longer want it." >&2 ;;
+      esac
+      [ -z "$AUDITOR_GONE" ] || echo "  If Claude Code then refuses every Agent, Task or SendMessage call because an auditor script is missing, restart Claude Code: the session still runs the hook entries it read before." ;;
+  esac
 fi
 ```
 
