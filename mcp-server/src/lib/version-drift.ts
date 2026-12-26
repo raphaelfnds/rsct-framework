@@ -8,10 +8,12 @@ import {
   readClaudeSettings,
   type SettingsFile,
 } from './claude-settings.js'
+import { effectiveAuditor } from './auditor-project.js'
+import { checkAuditorDefinition } from './auditor-subagent.js'
 import { isNewer } from './update-check.js'
 import { RSCT_MCP_VERSION } from './version.js'
 
-type HookEvent = 'SessionStart' | 'PreToolUse'
+type HookEvent = 'SessionStart' | 'PreToolUse' | 'SubagentStart'
 
 interface CanonicalHook {
   matcher: string
@@ -42,6 +44,30 @@ export const GOVERNANCE_GUARD_HOOK: CanonicalHook = {
   command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/governance-guard.js" || exit 2',
   onFailure: 'block',
 }
+
+export const AUDITOR_AGENT_HOOK: CanonicalHook = {
+  matcher: '^(Agent|Task|SendMessage)$',
+  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/auditor-agent-guard.js" || exit 2',
+  onFailure: 'block',
+}
+
+export const AUDITOR_CALLER_HOOK: CanonicalHook = {
+  matcher: '^mcp__rsct__rsct_auditor_(package|verdict)$',
+  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/auditor-caller-guard.js" || exit 2',
+  onFailure: 'block',
+}
+
+export const AUDITOR_START_HOOK: CanonicalHook = {
+  matcher: '[Rr][Ss][Cc][Tt]-[Aa][Uu][Dd][Ii][Tt][Oo][Rr]',
+  command: 'NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/auditor-subagent-start.js" || exit 2',
+  onFailure: 'block',
+}
+
+const AUDITOR_SCRIPTS: ReadonlyMap<string, EnforcementScript> = new Map([
+  ['auditor-agent-guard.js', { event: 'PreToolUse', marker: '.rsct/scripts/auditor-agent-guard.js', canonical: AUDITOR_AGENT_HOOK }],
+  ['auditor-caller-guard.js', { event: 'PreToolUse', marker: '.rsct/scripts/auditor-caller-guard.js', canonical: AUDITOR_CALLER_HOOK }],
+  ['auditor-subagent-start.js', { event: 'SubagentStart', marker: '.rsct/scripts/auditor-subagent-start.js', canonical: AUDITOR_START_HOOK }],
+])
 
 const ENFORCEMENT_SCRIPTS: ReadonlyMap<string, EnforcementScript> = new Map([
   [
@@ -164,7 +190,7 @@ export function isShippedScriptCopy(
   const prefix = '.rsct/scripts/'
   if (!projectPath.startsWith(prefix)) return false
   const name = projectPath.slice(prefix.length)
-  if (!ENFORCEMENT_SCRIPTS.has(name)) return false
+  if (!ENFORCEMENT_SCRIPTS.has(name) && !AUDITOR_SCRIPTS.has(name)) return false
   const expected = shippedCopy(name, shippedDir)
   return expected !== null && withoutCrlf(bytes).equals(expected)
 }
@@ -202,13 +228,13 @@ function hookEntries(data: unknown, event: HookEvent): HookEntry[] {
   return entries
 }
 
-const GUARD_COMMANDS: readonly string[] = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command, GOVERNANCE_GUARD_HOOK.command]
+const GUARD_COMMANDS: readonly string[] = [EDIT_GUARD_HOOK.command, TERMINAL_GUARD_HOOK.command, GOVERNANCE_GUARD_HOOK.command, AUDITOR_AGENT_HOOK.command, AUDITOR_CALLER_HOOK.command]
 
 const LOADABLE_ON_FAILURE: readonly unknown[] = [undefined, 'continue', 'block']
 
 function isDropped(data: unknown): boolean {
-  return hookEntries(data, 'PreToolUse').some(
-    (e) => GUARD_COMMANDS.includes(e.command) && !LOADABLE_ON_FAILURE.includes(e.onFailure),
+  return [...hookEntries(data, 'PreToolUse'), ...hookEntries(data, 'SubagentStart').filter((e) => e.command === AUDITOR_START_HOOK.command)].some(
+    (e) => (GUARD_COMMANDS.includes(e.command) || e.command === AUDITOR_START_HOOK.command) && !LOADABLE_ON_FAILURE.includes(e.onFailure),
   )
 }
 
@@ -273,6 +299,25 @@ export function readHooksDisabled(projectRoot: string, home: string = homedir())
     if (typeof value === 'boolean') return value ? { file: c.label } : null
   }
   return null
+}
+
+export type AuditorHooksState = { ok: true } | { ok: false; detail: string }
+
+export function auditorHooksState(projectRoot: string, home: string = homedir()): AuditorHooksState {
+  const disabled = readHooksDisabled(projectRoot, home)
+  if (disabled !== null) return { ok: false, detail: `disableAllHooks is on in ${disabled.file}` }
+  const settings = readClaudeSettings(projectRoot)
+  const missing = [...AUDITOR_SCRIPTS.entries()].filter(([, script]) => readRegistration(settings, script) !== 'registered').map(([name]) => name)
+  return missing.length === 0 ? { ok: true } : { ok: false, detail: `the hook${missing.length === 1 ? '' : 's'} of ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not registered as RSCT writes ${missing.length === 1 ? 'it' : 'them'}: run /rsct-setup` }
+}
+
+export function auditorSetupHint(projectRoot: string, home: string = homedir()): string | null {
+  if (typeof projectRoot !== 'string' || projectRoot.length === 0 || !effectiveAuditor(projectRoot).enabled) return null
+  const hooks = auditorHooksState(projectRoot, home)
+  const definition = checkAuditorDefinition(projectRoot, home)
+  const missing = [hooks.ok ? null : hooks.detail, definition.ok ? null : definition.detail].filter((d): d is string => d !== null)
+  if (missing.length === 0) return null
+  return `The auditor is on in this project, but its subagent mode is not ready (${missing.join('; ')}): each role the machine auditor cannot do skips the rsct-auditor subagent and falls to the agent's own review. Run /rsct-setup to install it. (suggestion only)`
 }
 
 export function readScriptRegistration(projectRoot: string, name: string): RegistrationState {
@@ -420,6 +465,7 @@ export function getInstallDriftNotice(args: {
   mcpVersion: string
   evidence?: ScriptEvidence[]
   hooksDisabled?: HooksDisabled | null
+  auditorHint?: string | null
 }): InstallDriftNotice {
   const { projectRoot, projectVersion, mcpVersion } = args
   const evidence = args.evidence ?? readScriptEvidence(projectRoot)
@@ -484,6 +530,8 @@ export function getInstallDriftNotice(args: {
     )
   }
   if (withoutOnFailure.length > 0) hints.push(describeWithoutOnFailure(withoutOnFailure))
+  const auditor = args.auditorHint === undefined ? auditorSetupHint(projectRoot) : args.auditorHint
+  if (auditor !== null) hints.push(auditor)
 
   return { severity: 'normal', affected_components, hint: hints.length > 0 ? hints.join(' ') : null }
 }

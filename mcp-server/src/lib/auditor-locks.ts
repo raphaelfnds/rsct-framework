@@ -5,7 +5,7 @@ import { planArtifactHash, readPlanArtifact } from './auditor-hash.js'
 import { effectiveTier, planFolder } from './auditor-plan.js'
 import { effectiveAuditor } from './auditor-project.js'
 import type { AuditorRole } from './auditor-provider.js'
-import { appendAuditorRecord, auditorStateDir, lastIndexOf, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { appendAuditorRecord, auditorStateDir, fellFrom, lastIndexOf, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
 import { recordDeps, resolveTarget, type AuditorRunDeps, type Unavailable } from './auditor-run.js'
 import { loadAuditorState } from './auditor-state.js'
 import { auditorHome, clearAuditorNotices, noticeKey, readAuditorNotices, type AnchoredRejection, type AuditorNotice } from './auditor-store.js'
@@ -74,7 +74,7 @@ export function roleStanding(ledger: Ledger, specSlug: string | null, role: Audi
     }
   }
   if (mine.some((r) => r.type === 'verdict' && r.decision === 'approve' && (r.level === 1 || r.level === 2))) return { ok: true, via: 'verdict' }
-  const fell = (level: number): boolean => mine.some((r) => r.type === 'fallback' && r.from_level === level)
+  const fell = (level: 1 | 2): boolean => mine.some((r) => fellFrom(r, level))
   if (fell(1) && fell(2)) {
     if (mine.some((r) => r.type === 'self_review')) return { ok: true, via: 'self_review' }
     return {
@@ -239,7 +239,8 @@ function noticeLine(n: AuditorNotice): string {
   if (n.kind === 'tampered') {
     return `RSCT found the auditor state changed by hand (${n.cause})${n.spec_slug.length > 0 ? ` in task '${n.spec_slug}'` : ''} and set it aside; what it allowed was dropped (${n.at})`
   }
-  return `${n.role} of '${n.spec_slug}': the auditor${n.model === null ? '' : ` (${n.model})`} failed (${n.cause}); the agent did the role itself, without guarantee (${n.at})`
+  if (n.level === 2) return `${n.role} of '${n.spec_slug}': the auditor failed (${n.cause}); the rsct-auditor subagent did the role in its place (${n.at})`
+  return `${n.role} of '${n.spec_slug}': the auditor${n.model === null ? '' : ` (${n.model})`} and the auditor subagent failed (${n.cause}${n.declared_by === 'agent' ? ', declared by the agent' : ''}); the agent did the role itself, without guarantee (${n.at})`
 }
 
 export interface PendingNotices {
@@ -278,8 +279,9 @@ export type ReleaseOutcome =
 
 function releaseMessage(projectRoot: string, role: AuditorRole, specSlug: string, hash: string, rejection: Record<string, unknown>, reason: string): string {
   const model = typeof rejection.model === 'string' ? ` (${specLabel(rejection.model, 100)})` : ''
+  const who = rejection.mode === 'subagent' ? 'The auditor subagent (the same model as the agent, in its own context)' : `The auditor${model}`
   const head =
-    `The auditor${model} rejected the ${role} step of '${specLabel(specSlug, 100)}' (sha256 ${short(hash)}). ` +
+    `${who} rejected the ${role} step of '${specLabel(specSlug, 100)}' (sha256 ${short(hash)}). ` +
     'Yes = release the rejection: the phase may close with these blocks open, recorded as released by you. No = keep the rejection.' +
     gateDialogFooter(projectRoot)
   const tail = `\n\nAgent's reason for the release: "${specLabel(reason, MAX_RELEASE_REASON)}"`

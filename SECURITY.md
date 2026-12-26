@@ -67,6 +67,13 @@ approved in an OS dialog, sends the audit package (the project's rules, the plan
 address. Before it leaves the machine, lines that look like credentials are masked, and files named `.env*`,
 `*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` go by name only (#166).
 
+Where the project has the auditor's subagent mode and that auditor cannot do the role, `rsct_auditor_run` hands
+the same package, masked the same way, to the `rsct-auditor` subagent of the Claude Code session, through
+`rsct_auditor_package`: it reaches the model that session already uses, and RSCT opens no connection for it.
+The package waits in `.rsct/auditor/pending/` (out of git) until its code is used or closed. The context the
+developer declares for that subagent (`rsct-mcp auditor subagent`) is kept in
+`~/.rsct/keys/auditor/subagent.json` and holds no secret (#166, ADR-064).
+
 Nothing else in the framework opens a network connection. The install-drift check
 (`lib/version-drift.ts`) is a purely local comparison and is deliberately kept in a
 separate module for that reason.

@@ -1,29 +1,37 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  SUBAGENT_DEFAULT_CONTEXT,
   auditorApprovalHash,
   auditorDir,
   checkAuditorConfig,
   ensureMachineSecret,
   isAuditorConfigApproved,
   isLocalHost,
+  isSubagentContextApproved,
   parseBaseUrl,
   readAuditorConfig,
   readAuditorKey,
   readAuditorRemoval,
   readDailyUsage,
+  readSubagentContext,
   recordAuditorApproval,
+  recordSubagentApproval,
   removeAuditorConfig,
+  removeSubagentContext,
+  subagentApprovalHash,
   takeDailyCall,
   writeAuditorConfig,
+  writeSubagentContext,
 } from '../../src/lib/auditor-store.js'
 import type { AuditorConfig } from '../../src/lib/auditor-store.js'
 import { ANTHROPIC_CONFIG, API_KEY, LOCAL_CONFIG, OPENAI_CONFIG, cleanHomes, tempHome } from './auditor-fixture.js'
 
 const POSIX = process.platform !== 'win32'
 
-const broken = vi.hoisted(() => ({ configWrite: false, keyWrite: false, markWrite: false, approvalsLock: false }))
+const broken = vi.hoisted(() => ({ configWrite: false, keyWrite: false, markWrite: false, approvalsLock: false, subagentLock: false }))
 
 vi.mock('../../src/lib/notion-store.js', async (original) => {
   const real = await original<typeof import('../../src/lib/notion-store.js')>()
@@ -35,7 +43,7 @@ vi.mock('../../src/lib/notion-store.js', async (original) => {
       if (broken.markWrite && name === 'removed.json') throw Object.assign(new Error('EROFS'), { code: 'EROFS' })
       return real.writePrivateFile(dir, name, text)
     },
-    takeLock: (lock: string) => (broken.approvalsLock && lock.endsWith('approved.json.lock') ? false : real.takeLock(lock)),
+    takeLock: (lock: string) => ((broken.approvalsLock && lock.endsWith('approved.json.lock')) || (broken.subagentLock && lock.endsWith('subagent.lock')) ? false : real.takeLock(lock)),
   }
 })
 
@@ -44,6 +52,7 @@ afterEach(() => {
   broken.keyWrite = false
   broken.markWrite = false
   broken.approvalsLock = false
+  broken.subagentLock = false
   cleanHomes()
 })
 
@@ -351,5 +360,167 @@ describe('the daily call limit', () => {
     writeFileSync(join(auditorDir(h), 'usage-20261222.json'), '{"format":1,"day":"2026-12-22","calls":-4}')
     expect(takeDailyCall(5, h, day), 'mutation: a negative count accepted').toMatchObject({ ok: false, failure: 'quota_store' })
     expect(readDailyUsage(h, day)).toBe(0)
+  })
+})
+
+describe('the subagent context window on disk', () => {
+  const file = (h: string) => join(auditorDir(h), 'subagent.json')
+  const approval = (h: string) => join(auditorDir(h), 'subagent-approved.json')
+  const written = (h: string, tokens: number): string => {
+    writeSubagentContext(tokens, h)
+    const read = readSubagentContext(h)
+    if (read.kind !== 'present') throw new Error('not written')
+    return read.canonical
+  }
+
+  it('a value never set is absent, and reading it creates nothing', () => {
+    const h = tempHome()
+    expect(SUBAGENT_DEFAULT_CONTEXT).toBe(200_000)
+    expect(readSubagentContext(h)).toEqual({ kind: 'absent', path: file(h) })
+    expect(existsSync(join(h, '.rsct')), 'mutation: the reader creates the key folder').toBe(false)
+  })
+
+  it('writes the canonical form privately and reads it back', () => {
+    const h = tempHome()
+    expect(writeSubagentContext(150_000, h)).toBe(file(h))
+    expect(readFileSync(file(h), 'utf8'), 'mutation: the file not in its canonical form').toBe('{"format":1,"context_tokens":150000}\n')
+    expect(readSubagentContext(h)).toEqual({ kind: 'present', path: file(h), tokens: 150_000, canonical: '{"format":1,"context_tokens":150000}' })
+    if (POSIX) {
+      expect(statSync(file(h)).mode & 0o777, 'mutation: the file readable by others').toBe(0o600)
+      expect(statSync(auditorDir(h)).mode & 0o777).toBe(0o700)
+    }
+    expect(readdirSync(auditorDir(h)).filter((n) => n.endsWith('.lock')), 'mutation: a lock left behind').toEqual([])
+  })
+
+  it('the writer takes only whole numbers from 32000 to 2000000', () => {
+    const h = tempHome()
+    for (const bad of [31_999, 2_000_001, 150_000.5, Number.NaN]) {
+      expect(() => writeSubagentContext(bad, h), `mutation: ${bad} saved`).toThrow('a whole number of tokens from 32000 to 2000000')
+    }
+    expect(existsSync(join(h, '.rsct'))).toBe(false)
+    writeSubagentContext(32_000, h)
+    expect(readSubagentContext(h), 'mutation: the lowest value refused').toMatchObject({ kind: 'present', tokens: 32_000 })
+    writeSubagentContext(2_000_000, h)
+    expect(readSubagentContext(h), 'mutation: the highest value refused').toMatchObject({ kind: 'present', tokens: 2_000_000 })
+  })
+
+  it('reads a bad file as bad, with the reason, and never moves or replaces it', () => {
+    const h = tempHome()
+    mkdirSync(auditorDir(h), { recursive: true })
+    const cases: Array<[string, string, string]> = [
+      ['nope', 'not JSON', 'a corrupt file read as present'],
+      ['{"format":1,"context_tokens":15999}', 'field context_tokens', 'a value below the range read as present'],
+      ['{"format":1,"context_tokens":2000001}', 'field context_tokens', 'a value above the range read as present'],
+      ['{"format":1,"context_tokens":150000.5}', 'field context_tokens', 'a fraction read as present'],
+      ['{"format":2,"context_tokens":150000}', 'field format', 'another format read as present'],
+      ['{"format":1,"context_tokens":150000,"extra":true}', 'extra', 'unknown fields allowed'],
+      [`{"format":1,"context_tokens":150000}${' '.repeat(5000)}`, 'larger than 4 KB', 'a file of any size read'],
+    ]
+    for (const [text, reason, mutation] of cases) {
+      writeFileSync(file(h), text)
+      expect(readSubagentContext(h), `mutation: ${mutation}`).toMatchObject({ kind: 'bad', path: file(h), reason: expect.stringContaining(reason) })
+      expect(readFileSync(file(h), 'utf8')).toBe(text)
+      expect(readdirSync(auditorDir(h)), 'mutation: a bad file moved aside or replaced').toEqual(['subagent.json'])
+    }
+    const folder = tempHome()
+    mkdirSync(file(folder), { recursive: true })
+    expect(readSubagentContext(folder)).toMatchObject({ kind: 'bad', reason: 'unreadable (not a regular file)' })
+  })
+
+  it.runIf(POSIX)('a link is bad when read and refused when written, and its target is never touched', () => {
+    const h = tempHome()
+    mkdirSync(auditorDir(h), { recursive: true })
+    const target = join(h, 'target.json')
+    writeFileSync(target, '{"format":1,"context_tokens":150000}')
+    symlinkSync(target, file(h))
+    expect(readSubagentContext(h), 'mutation: a link followed by the reader').toMatchObject({ kind: 'bad', reason: 'unreadable (not a regular file)' })
+    expect(() => writeSubagentContext(300_000, h), 'mutation: a link replaced by the writer').toThrow(`${file(h)} was left as it is (it is a link), so nothing was saved`)
+    expect(lstatSync(file(h)).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe('{"format":1,"context_tokens":150000}')
+  })
+
+  it('an approval matches only the value it was given, and any rewrite clears it', () => {
+    const h = tempHome()
+    const canonical = written(h, 150_000)
+    expect(isSubagentContextApproved(canonical, h)).toBe(false)
+    expect(recordSubagentApproval(canonical, h, new Date('2026-12-25T10:00:00Z'))).toEqual({ ok: true })
+    expect(isSubagentContextApproved(canonical, h)).toBe(true)
+    const hash = createHash('sha256').update(`rsct-auditor-subagent/v1\n${canonical}`).digest('hex')
+    expect(JSON.parse(readFileSync(approval(h), 'utf8')), 'mutation: the approval hash without its domain or over another text').toEqual({ format: 1, hash, at: '2026-12-25T10:00:00.000Z' })
+    expect(subagentApprovalHash(canonical)).toBe(hash)
+    expect(isSubagentContextApproved('{"format":1,"context_tokens":160000}', h), 'mutation: any value taken as approved').toBe(false)
+    if (POSIX) expect(statSync(approval(h)).mode & 0o777).toBe(0o600)
+    const other = written(h, 160_000)
+    expect(isSubagentContextApproved(other, h), 'mutation: a new value reuses the old approval').toBe(false)
+    recordSubagentApproval(other, h)
+    expect(written(h, 160_000)).toBe(other)
+    expect(isSubagentContextApproved(other, h), 'mutation: an old approval survives a rewrite of the same value').toBe(false)
+    expect(existsSync(approval(h))).toBe(false)
+  })
+
+  it('a corrupt approval approves nothing', () => {
+    const h = tempHome()
+    const canonical = written(h, 150_000)
+    writeFileSync(approval(h), '{"format":1}')
+    expect(isSubagentContextApproved(canonical, h)).toBe(false)
+    writeFileSync(approval(h), JSON.stringify({ format: 2, hash: subagentApprovalHash(canonical) }))
+    expect(isSubagentContextApproved(canonical, h), 'mutation: the format of the approval not checked').toBe(false)
+  })
+
+  it('an approval for a value no longer on disk, or with nothing on disk, is refused', () => {
+    const h = tempHome()
+    const stale = '{"format":1,"context_tokens":150000}'
+    expect(recordSubagentApproval(stale, h), 'mutation: an approval recorded with no value set').toEqual({ ok: false, reason: 'the subagent context window on disk is no longer the one shown' })
+    written(h, 160_000)
+    expect(recordSubagentApproval(stale, h), 'mutation: an approval recorded for a value no longer on disk').toEqual({ ok: false, reason: 'the subagent context window on disk is no longer the one shown' })
+    expect(existsSync(approval(h))).toBe(false)
+  })
+
+  it.runIf(POSIX)('an approval is never written over a link', () => {
+    const h = tempHome()
+    const canonical = written(h, 150_000)
+    const target = join(h, 'approval-target.json')
+    writeFileSync(target, 'x')
+    symlinkSync(target, approval(h))
+    expect(recordSubagentApproval(canonical, h), 'mutation: an approval written over a link').toEqual({ ok: false, reason: `${approval(h)} was left as it is (it is a link)` })
+    expect(lstatSync(approval(h)).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe('x')
+  })
+
+  it('writing, approving and reset wait for the subagent lock', () => {
+    const h = tempHome()
+    const canonical = written(h, 150_000)
+    recordSubagentApproval(canonical, h)
+    broken.subagentLock = true
+    expect(() => writeSubagentContext(150_000, h), 'mutation: the writer clears the approval without the lock').toThrow('another RSCT process is updating the subagent approval, so nothing was saved')
+    expect(isSubagentContextApproved(canonical, h)).toBe(true)
+    expect(recordSubagentApproval(canonical, h), 'mutation: an approval recorded without the lock').toEqual({ ok: false, reason: 'another RSCT process is updating the subagent approval' })
+    const r = removeSubagentContext(h)
+    expect(r.kept, 'mutation: reset clears the approval without the lock').toEqual([{ path: approval(h), reason: 'another RSCT process is updating the subagent approval' }])
+    expect(r.removed).toEqual([file(h)])
+  })
+
+  it('reset removes the value and its approval, and says when nothing was there', () => {
+    const h = tempHome()
+    expect(removeSubagentContext(h)).toEqual({ removed: [], kept: [] })
+    expect(existsSync(join(h, '.rsct')), 'mutation: reset creates the key folder').toBe(false)
+    recordSubagentApproval(written(h, 150_000), h)
+    expect(removeSubagentContext(h), 'mutation: the approval left behind by reset').toEqual({ removed: [file(h), approval(h)], kept: [] })
+    expect(readSubagentContext(h).kind).toBe('absent')
+    expect(existsSync(approval(h))).toBe(false)
+    mkdirSync(file(h))
+    expect(removeSubagentContext(h).kept, 'mutation: a folder removed or an exception thrown').toEqual([{ path: file(h), reason: 'it is a folder, not a file' }])
+  })
+
+  it('set and off of the configured model leave the subagent files alone', () => {
+    const h = tempHome()
+    const canonical = written(h, 150_000)
+    recordSubagentApproval(canonical, h)
+    const before = [readFileSync(file(h), 'utf8'), readFileSync(approval(h), 'utf8')]
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, h)
+    expect([readFileSync(file(h), 'utf8'), readFileSync(approval(h), 'utf8')], 'mutation: set touches the subagent files').toEqual(before)
+    removeAuditorConfig(h)
+    expect([readFileSync(file(h), 'utf8'), readFileSync(approval(h), 'utf8')], 'mutation: off touches the subagent files').toEqual(before)
+    expect(isSubagentContextApproved(canonical, h)).toBe(true)
   })
 })

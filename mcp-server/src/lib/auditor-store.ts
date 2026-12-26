@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v3'
 import { ensureKeyFolder, errorCode, moveAside, readRegular, takeLock, writePrivateFile } from './notion-store.js'
+import { parseMachineSecret } from './auditor-secret.js'
 
 export const AUDITOR_PROVIDERS = ['openai-compatible', 'anthropic'] as const
 export type AuditorProviderName = (typeof AUDITOR_PROVIDERS)[number]
@@ -17,11 +18,19 @@ export const DEFAULT_DAILY_LIMIT = 50
 export const DEFAULT_TIMEOUT_REMOTE_S = 120
 export const DEFAULT_TIMEOUT_LOCAL_S = 600
 export const ANTHROPIC_DEFAULT_URL = 'https://api.anthropic.com'
+export const SUBAGENT_DEFAULT_CONTEXT = 200_000
+export const SUBAGENT_MIN_CONTEXT = 32_000
+export const SUBAGENT_MAX_CONTEXT = 2_000_000
 
 const MAX_CONFIG_BYTES = 64 * 1024
 const MAX_KEY_BYTES = 1024
 const MAX_SMALL_BYTES = 256 * 1024
+const MAX_SUBAGENT_BYTES = 4 * 1024
 const MAX_APPROVALS = 50
+const SUBAGENT_FILE = 'subagent.json'
+const SUBAGENT_APPROVAL_FILE = 'subagent-approved.json'
+const SUBAGENT_LOCK = 'subagent.lock'
+const SUBAGENT_BUSY = 'another RSCT process is updating the subagent approval'
 
 export const HOST_SHAPE = /^[a-z0-9.:-]{1,253}$/
 export const MODEL_SHAPE = /^[\x21-\x7e]{1,200}$/
@@ -42,6 +51,18 @@ const ConfigSchema = z.strictObject({
 })
 
 export type AuditorConfig = z.infer<typeof ConfigSchema>
+
+const SubagentSchema = z.strictObject({
+  format: z.literal(1),
+  context_tokens: z.number().int().min(SUBAGENT_MIN_CONTEXT).max(SUBAGENT_MAX_CONTEXT),
+})
+
+export type SubagentContextRead =
+  | { kind: 'absent'; path: string }
+  | { kind: 'bad'; path: string; reason: string }
+  | { kind: 'present'; path: string; tokens: number; canonical: string }
+
+export type FileRemoval = { removed: string[]; kept: Array<{ path: string; reason: string }> }
 
 export interface BaseUrl {
   url: string
@@ -196,7 +217,10 @@ export function writeAuditorConfig(config: AuditorConfig, key: string | null, ho
 }
 
 function underApprovalsLock(dir: string, work: () => void): boolean {
-  const lock = join(dir, 'approved.json.lock')
+  return underLock(join(dir, 'approved.json.lock'), work)
+}
+
+function underLock(lock: string, work: () => void): boolean {
   if (!takeLock(lock)) return false
   try {
     work()
@@ -206,16 +230,10 @@ function underApprovalsLock(dir: string, work: () => void): boolean {
   return true
 }
 
-export type RemovalMark = 'written' | 'none' | { failed: string }
-
-export function removeAuditorConfig(
-  home: string = auditorHome(),
-  now: Date = new Date(),
-): { removed: string[]; kept: Array<{ path: string; reason: string }>; mark: RemovalMark } {
-  const dir = auditorDir(home)
+function removeFiles(dir: string, names: readonly string[], locked: { name: string; lock: string; busy: string }): FileRemoval {
   const removed: string[] = []
   const kept: Array<{ path: string; reason: string }> = []
-  for (const name of ['config.json', 'key', 'approved.json']) {
+  for (const name of names) {
     const path = join(dir, name)
     try {
       if (lstatSync(path).isDirectory()) {
@@ -223,9 +241,9 @@ export function removeAuditorConfig(
         continue
       }
       const remove = (): void => rmSync(path, { force: true })
-      if (name !== 'approved.json') remove()
-      else if (!underApprovalsLock(dir, remove)) {
-        kept.push({ path, reason: 'another RSCT process is updating the approvals' })
+      if (name !== locked.name) remove()
+      else if (!underLock(join(dir, locked.lock), remove)) {
+        kept.push({ path, reason: locked.busy })
         continue
       }
       removed.push(path)
@@ -233,6 +251,14 @@ export function removeAuditorConfig(
       if (errorCode(err) !== 'ENOENT') kept.push({ path, reason: errorCode(err) })
     }
   }
+  return { removed, kept }
+}
+
+export type RemovalMark = 'written' | 'none' | { failed: string }
+
+export function removeAuditorConfig(home: string = auditorHome(), now: Date = new Date()): FileRemoval & { mark: RemovalMark } {
+  const dir = auditorDir(home)
+  const { removed, kept } = removeFiles(dir, ['config.json', 'key', 'approved.json'], { name: 'approved.json', lock: 'approved.json.lock', busy: 'another RSCT process is updating the approvals' })
   if (removed.length === 0) return { removed, kept, mark: 'none' }
   try {
     writePrivateFile(dir, 'removed.json', `${JSON.stringify({ format: 1, at: now.toISOString() })}\n`)
@@ -240,6 +266,94 @@ export function removeAuditorConfig(
   } catch (err) {
     return { removed, kept, mark: { failed: errorCode(err) } }
   }
+}
+
+function subagentCanonical(tokens: number): string {
+  return JSON.stringify({ format: 1, context_tokens: tokens })
+}
+
+export function subagentApprovalHash(canonicalText: string): string {
+  return createHash('sha256').update(`rsct-auditor-subagent/v1\n${canonicalText}`).digest('hex')
+}
+
+function notPlainFile(path: string): string | null {
+  try {
+    const info = lstatSync(path)
+    if (info.isFile()) return null
+    return info.isSymbolicLink() ? 'it is a link' : 'it is not a regular file'
+  } catch (err) {
+    return errorCode(err) === 'ENOENT' ? null : errorCode(err)
+  }
+}
+
+export function readSubagentContext(home: string = auditorHome()): SubagentContextRead {
+  const path = join(auditorDir(home), SUBAGENT_FILE)
+  const read = readRegular(path, MAX_SUBAGENT_BYTES)
+  if (read.kind === 'absent') return { kind: 'absent', path }
+  if (read.kind === 'unreadable') return { kind: 'bad', path, reason: `unreadable (${read.reason})` }
+  if (read.kind === 'too_large') return { kind: 'bad', path, reason: 'larger than 4 KB' }
+  let raw: unknown
+  try {
+    raw = JSON.parse(read.text.replace(/^\uFEFF/, ''))
+  } catch {
+    return { kind: 'bad', path, reason: 'not JSON' }
+  }
+  const parsed = SubagentSchema.safeParse(raw)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    return { kind: 'bad', path, reason: `field ${issue?.path.join('.') || '(root)'}: ${issue?.message ?? 'invalid'}` }
+  }
+  const tokens = parsed.data.context_tokens
+  return { kind: 'present', path, tokens, canonical: subagentCanonical(tokens) }
+}
+
+export function writeSubagentContext(tokens: number, home: string = auditorHome()): string {
+  if (!Number.isInteger(tokens) || tokens < SUBAGENT_MIN_CONTEXT || tokens > SUBAGENT_MAX_CONTEXT) {
+    throw new Error(`the context window must be a whole number of tokens from ${SUBAGENT_MIN_CONTEXT} to ${SUBAGENT_MAX_CONTEXT}`)
+  }
+  const dir = ensureKeyFolder('auditor', home)
+  const path = join(dir, SUBAGENT_FILE)
+  const done = underLock(join(dir, SUBAGENT_LOCK), () => {
+    const odd = notPlainFile(path)
+    if (odd !== null) throw new Error(`${path} was left as it is (${odd}), so nothing was saved`)
+    rmSync(join(dir, SUBAGENT_APPROVAL_FILE), { force: true })
+    writePrivateFile(dir, SUBAGENT_FILE, `${subagentCanonical(tokens)}\n`)
+  })
+  if (!done) throw new Error(`${SUBAGENT_BUSY}, so nothing was saved`)
+  return path
+}
+
+export function isSubagentContextApproved(canonicalText: string, home: string = auditorHome()): boolean {
+  const read = readJsonObject(join(auditorDir(home), SUBAGENT_APPROVAL_FILE))
+  return read.kind === 'object' && read.value.format === 1 && read.value.hash === subagentApprovalHash(canonicalText)
+}
+
+export function recordSubagentApproval(canonicalText: string, home: string = auditorHome(), now: Date = new Date()): { ok: true } | { ok: false; reason: string } {
+  let dir: string
+  try {
+    dir = ensureKeyFolder('auditor', home)
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+  const lock = join(dir, SUBAGENT_LOCK)
+  if (!takeLock(lock)) return { ok: false, reason: SUBAGENT_BUSY }
+  try {
+    const current = readSubagentContext(home)
+    if (current.kind !== 'present' || current.canonical !== canonicalText) return { ok: false, reason: 'the subagent context window on disk is no longer the one shown' }
+    const path = join(dir, SUBAGENT_APPROVAL_FILE)
+    const odd = notPlainFile(path)
+    if (odd !== null) return { ok: false, reason: `${path} was left as it is (${odd})` }
+    writePrivateFile(dir, SUBAGENT_APPROVAL_FILE, `${JSON.stringify({ format: 1, hash: subagentApprovalHash(canonicalText), at: now.toISOString() })}\n`)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, reason: errorCode(err) }
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}
+
+export function removeSubagentContext(home: string = auditorHome()): FileRemoval {
+  return removeFiles(auditorDir(home), [SUBAGENT_FILE, SUBAGENT_APPROVAL_FILE], { name: SUBAGENT_APPROVAL_FILE, lock: SUBAGENT_LOCK, busy: SUBAGENT_BUSY })
 }
 
 export function readAuditorRemoval(home: string = auditorHome()): { at: string } | null {
@@ -308,12 +422,6 @@ export function recordAuditorApproval(hash: string, home: string = auditorHome()
   }
 }
 
-function parseSecret(value: Record<string, unknown>): { id: string; secret: Buffer } | null {
-  if (value.format !== 1 || typeof value.id !== 'string' || !/^[0-9a-f]{16}$/.test(value.id)) return null
-  if (typeof value.secret !== 'string' || !/^[0-9a-f]{64}$/.test(value.secret)) return null
-  return { id: value.id, secret: Buffer.from(value.secret, 'hex') }
-}
-
 export function ensureMachineSecret(home: string = auditorHome(), now: Date = new Date()): SecretResult {
   let dir: string
   try {
@@ -328,7 +436,7 @@ export function ensureMachineSecret(home: string = auditorHome(), now: Date = ne
     const read = readJsonObject(path)
     if (read.kind === 'unreadable') return { ok: false, reason: `the machine secret at ${path} could not be read (${read.reason})` }
     if (read.kind === 'object') {
-      const found = parseSecret(read.value)
+      const found = parseMachineSecret(read.value)
       if (found !== null) return { ok: true, ...found, created: false, replaced: null }
     }
     const replaced = read.kind === 'absent' ? null : (moveAside(path) ?? path)
@@ -404,6 +512,7 @@ export interface AuditorNotice {
   model: string | null
   level: number
   kind?: 'fallback' | 'tampered'
+  declared_by?: 'agent'
 }
 
 const MAX_NOTICES_PER_REPO = 30
@@ -420,7 +529,8 @@ function isNotice(value: unknown): value is AuditorNotice {
     typeof n.cause === 'string' &&
     (n.model === null || typeof n.model === 'string') &&
     typeof n.level === 'number' &&
-    (n.kind === undefined || n.kind === 'fallback' || n.kind === 'tampered')
+    (n.kind === undefined || n.kind === 'fallback' || n.kind === 'tampered') &&
+    (n.declared_by === undefined || n.declared_by === 'agent')
   )
 }
 

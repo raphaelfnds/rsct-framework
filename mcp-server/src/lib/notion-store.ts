@@ -257,25 +257,77 @@ export function readStoredIds(rootId: string, home: string = notionHome(), moveC
   return { kind: 'corrupt', path, movedTo: moveAside(path) }
 }
 
+function lockStamp(lock: string): number | null {
+  const read = readRegular(lock, 256)
+  if (read.kind !== 'text') return null
+  try {
+    const value = JSON.parse(read.text) as unknown
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const at = (value as { at?: unknown }).at
+    return typeof at === 'number' && Number.isFinite(at) ? at : null
+  } catch {
+    return null
+  }
+}
+
+function lockAge(lock: string): number {
+  const stamp = lockStamp(lock)
+  if (stamp !== null) return Math.abs(Date.now() - stamp)
+  const info = lstatSync(lock)
+  return info.isFile() ? Date.now() - info.mtimeMs : 0
+}
+
+function isDeadLock(path: string): boolean {
+  try {
+    return lstatSync(path).isFile() && lockAge(path) > LOCK_STALE_MS
+  } catch {
+    return false
+  }
+}
+
+function createLock(path: string): void {
+  writeFileSync(path, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx', mode: 0o600 })
+}
+
+function removeQuietly(path: string): boolean {
+  try {
+    rmSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function takeGuard(guard: string): boolean {
+  try {
+    createLock(guard)
+    return true
+  } catch (err) {
+    if (errorCode(err) === 'EEXIST' && isDeadLock(guard)) removeQuietly(guard)
+    return false
+  }
+}
+
+function breakDeadLock(lock: string): boolean {
+  const guard = `${lock}.break`
+  if (!takeGuard(guard)) return false
+  try {
+    return isDeadLock(lock) && removeQuietly(lock)
+  } finally {
+    removeQuietly(guard)
+  }
+}
+
 export function takeLock(lock: string): boolean {
   const until = Date.now() + LOCK_WAIT_MS
   for (;;) {
     try {
-      writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
+      createLock(lock)
       return true
     } catch (err) {
       if (errorCode(err) !== 'EEXIST') return false
     }
-    let removed = false
-    try {
-      const info = lstatSync(lock)
-      if (info.isFile() && Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-        rmSync(lock)
-        removed = true
-      }
-    } catch {
-      removed = false
-    }
+    const removed = isDeadLock(lock) && breakDeadLock(lock)
     if (Date.now() > until) return false
     if (!removed) sleepSync(50)
   }

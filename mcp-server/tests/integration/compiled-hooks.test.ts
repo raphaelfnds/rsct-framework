@@ -12,7 +12,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
+import { bashAvailable } from '../bash/lib/bash-lint.js'
+import { bashBin } from '../bash/lib/resolve-bash.js'
+import { appendAuditorRecord, readAuditorRecords } from '../../src/lib/auditor-records.js'
+import { ensureMachineSecret } from '../../src/lib/auditor-store.js'
+import { AGENT_DESCRIPTION, auditorDefinitionText, EMBEDDED_DEFINITION_SHA256, pendingDir, sha256, SUBAGENT_TTL_MS, writePending } from '../../src/lib/auditor-subagent.js'
+import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
+import { AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK } from '../../src/lib/version-drift.js'
 
 const DIST_SCRIPTS = process.env.RSCT_TEST_HOOK_DIST ?? resolve(__dirname, '..', '..', 'dist', 'scripts')
 const TSUP_CONFIG = resolve(__dirname, '..', '..', 'tsup.config.ts')
@@ -20,7 +27,10 @@ const GUARD = 'edit-scope-guard.js'
 const SANITIZER = 'sanitize-permissions.js'
 const TERMINAL = 'terminal-guard.js'
 const GOVERNANCE = 'governance-guard.js'
-const LAUNCHED = [GUARD, SANITIZER, TERMINAL, GOVERNANCE]
+const AGENT_GUARD = 'auditor-agent-guard.js'
+const CALLER_GUARD = 'auditor-caller-guard.js'
+const START_HOOK = 'auditor-subagent-start.js'
+const LAUNCHED = [GUARD, SANITIZER, TERMINAL, GOVERNANCE, AGENT_GUARD, CALLER_GUARD, START_HOOK]
 const POISON_PILL = 'Bash(git commit:*)'
 
 const created: string[] = []
@@ -395,5 +405,131 @@ describe('compiled governance guard, launched as the installed hook', () => {
     expect(r.status).toBe(2)
     expect([files(root), files(home)], 'mutation: the guard writes a log, a marker or a moved list').toEqual(before)
     expect(readFileSync(list, 'utf8')).toBe('{ broken')
+  })
+})
+
+describe('compiled auditor hooks, launched as the installed hooks', () => {
+  const agentCall = (type: string): string => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: 's', tool_input: { description: 'd', prompt: 'p', subagent_type: type } })
+  const toolCall = (extra: Record<string, unknown> = {}): string => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'mcp__rsct__rsct_auditor_package', tool_input: { code: 'a'.repeat(32), page: 1 }, ...extra })
+  const started = (type: string): string => JSON.stringify({ hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: type, session_id: 's' })
+  const auditorOn = (root: string): void => writeFileSync(join(root, '.rsct.json'), '{ "rsct_version": "1.0.0", "app": { "name": "hooks-probe", "org": "probe" }, "auditor": { "enabled": true } }\n')
+
+  it('lets every call that is not the auditor\'s pass before reading anything, even with a .rsct.json it cannot read', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    writeFileSync(join(root, '.rsct.json'), '{ broken')
+    expect(launch(AGENT_GUARD, root, agentCall('general-purpose'), home).status, 'mutation: another subagent refused').toBe(0)
+    expect(launch(AGENT_GUARD, root, JSON.stringify({ tool_name: 'SendMessage', session_id: 's', tool_input: { to: 'x', message: 'm' } }), home).status, 'mutation: a message refused with no code waiting').toBe(0)
+    expect(launch(CALLER_GUARD, root, JSON.stringify({ tool_name: 'Read', tool_input: {} }), home).status).toBe(0)
+    expect(launch(START_HOOK, root, started('Explore'), home).status).toBe(0)
+  })
+
+  it('lets the auditor\'s calls pass while the project leaves the auditor off', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    expect(launch(AGENT_GUARD, root, agentCall('rsct-auditor'), home).status, 'mutation: the auditor checked with the auditor off').toBe(0)
+    expect(launch(CALLER_GUARD, root, toolCall(), home).status).toBe(0)
+  })
+
+  it('refuses the auditor subagent without the machine secret and its tools outside it, and the start hook never refuses', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    auditorOn(root)
+    const r = launch(AGENT_GUARD, root, agentCall('RSCT-Auditor'), home)
+    expect(r.status, 'mutation: the auditor started without a secret to check its code').toBe(2)
+    expect(r.stderr).toContain('no machine secret')
+    expect(launch(CALLER_GUARD, root, toolCall(), home).status, 'mutation: the main agent reads the package').toBe(2)
+    expect(launch(CALLER_GUARD, root, toolCall({ agent_id: 'a1', agent_type: 'rsct-auditor', tool_input: { code: 'a'.repeat(32), page: 1, caller: {} } }), home).status, 'mutation: a caller brought by the model').toBe(2)
+    expect(launch(START_HOOK, root, started('rsct-auditor'), home).status).toBe(0)
+  })
+
+  it('refuses a call to the auditor\'s tools it cannot read, and one to the Agent tool it cannot read only while a code waits', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    auditorOn(root)
+    expect(launch(CALLER_GUARD, root, '{ not json', home).status, 'mutation: an unreadable call to the package passes').toBe(2)
+    expect(launch(AGENT_GUARD, root, '{ not json', home).status, 'mutation: an unreadable Agent call refused with no code waiting').toBe(0)
+    expect(launch(START_HOOK, root, '{ not json', home).status).toBe(0)
+    mkdirSync(pendingDir(root), { recursive: true })
+    writeFileSync(join(pendingDir(root), `${'a'.repeat(64)}.json`), '{ not json')
+    expect(launch(AGENT_GUARD, root, '{ not json', home).status, 'mutation: an unreadable call passes while a code may be waiting').toBe(2)
+  })
+
+  it('accepts the open code when the project is reached through a link and the server wrote it through the real path', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    auditorOn(root)
+    mkdirSync(join(root, '.claude', 'agents'), { recursive: true })
+    writeFileSync(join(root, '.claude', 'agents', 'rsct-auditor.md'), auditorDefinitionText(RSCT_MCP_VERSION))
+    const real = realpathSync.native(root)
+    const now = new Date()
+    const until = new Date(now.getTime() + SUBAGENT_TTL_MS).toISOString()
+    const code = '0123456789abcdef0123456789abcdef'
+    const artifact = 'b'.repeat(64)
+    expect(ensureMachineSecret(home, now).ok).toBe(true)
+    const written = writePending(real, { format: 1, code, role: 'qa', artifact_hash: artifact, spec_slug: 'feat', pages: ['page one'], rules: [], roadmap_item: null, previous: [], verdict_body: {}, report: { task: 'feat', plan_hash: null, range: null, masked: [] }, until })
+    if (!written.ok) throw new Error(written.reason)
+    const pending = appendAuditorRecord(real, 'subagent_pending', 'feat', { role: 'qa', artifact_hash: artifact, code_sha256: sha256(code), package_sha256: written.sha, definition_sha256: EMBEDDED_DEFINITION_SHA256, pages: 1, until }, { home, now })
+    if (!pending.ok) throw new Error(pending.reason)
+    const link = linkTo(root)
+    expect(realpathSync.native(link)).not.toBe(resolve(link))
+    const call = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: 's', tool_input: { description: AGENT_DESCRIPTION, prompt: code, subagent_type: 'rsct-auditor' } })
+    const r = launch(AGENT_GUARD, link, call, home)
+    expect(r.status, `mutation: the project read through the link taken for another project (${r.stderr})`).toBe(0)
+    const read = readAuditorRecords(real, { home })
+    expect(read.foreign, 'mutation: the hook signed its record for another project').toBe(0)
+    expect(read.records.filter((x) => x.type === 'subagent_started'), 'mutation: the start not recorded for this project').toHaveLength(1)
+  })
+
+  it.skipIf(!bashAvailable())('refuses every Agent call and every call to the auditor\'s tools when node is missing from the PATH or fails', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    const given = bashBin()
+    const bash = isAbsolute(given) ? given : spawnSync(given, ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim()
+    expect(isAbsolute(bash), `bash not found as an absolute path: ${bash}`).toBe(true)
+    const empty = mkdtempSync(join(tmpdir(), 'rsct-hooks-no-node-'))
+    const failing = mkdtempSync(join(tmpdir(), 'rsct-hooks-bad-node-'))
+    created.push(empty, failing)
+    writeFileSync(join(failing, 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    const fire = (command: string, input: string, path: string): number | null => {
+      const env = hookEnv(root.replace(/\\/g, '/'))
+      for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
+      env.PATH = path
+      env.HOME = home
+      env.USERPROFILE = home
+      return spawnSync(bash, ['-c', command], { input, cwd: root, env, encoding: 'utf8', timeout: 20_000 }).status
+    }
+    for (const [path, what] of [[empty, 'without node'], [failing, 'with a node that fails']] as const) {
+      expect(fire(AUDITOR_AGENT_HOOK.command, agentCall('general-purpose'), path), `mutation: the registered line lets an Agent call through ${what}`).toBe(2)
+      expect(fire(AUDITOR_CALLER_HOOK.command, toolCall(), path), `mutation: the registered line lets a call to the auditor's tools through ${what}`).toBe(2)
+    }
+  })
+
+  it('writes nothing into the project or the home', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    auditorOn(root)
+    const files = (dir: string): string[] => readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort()
+    const before = [files(root), files(home)]
+    launch(AGENT_GUARD, root, agentCall('rsct-auditor'), home)
+    launch(CALLER_GUARD, root, toolCall({ agent_id: 'a1', agent_type: 'rsct-auditor' }), home)
+    launch(START_HOOK, root, started('rsct-auditor'), home)
+    expect([files(root), files(home)], 'mutation: a hook creates the secret, a record or a folder').toEqual(before)
+  })
+
+  it.skipIf(!bashAvailable())('refuses every Agent call and every call to the auditor\'s tools when the installed script is missing', () => {
+    const root = newProject(null)
+    const home = sandboxHome()
+    const fire = (command: string, input: string): number | null => {
+      const env = hookEnv(root.replace(/\\/g, '/'))
+      env.HOME = home
+      env.USERPROFILE = home
+      return spawnSync(bashBin(), ['-c', command], { input, cwd: root, env, encoding: 'utf8', timeout: 20_000 }).status
+    }
+    expect(fire(AUDITOR_AGENT_HOOK.command, agentCall('general-purpose')), 'the registered line runs the script').toBe(0)
+    rmSync(join(root, '.rsct', 'scripts', AGENT_GUARD))
+    rmSync(join(root, '.rsct', 'scripts', CALLER_GUARD))
+    expect(fire(AUDITOR_AGENT_HOOK.command, agentCall('general-purpose')), 'mutation: the registered line lets a call through without its script').toBe(2)
+    expect(fire(AUDITOR_CALLER_HOOK.command, toolCall()), 'mutation: the registered line lets a call through without its script').toBe(2)
   })
 })

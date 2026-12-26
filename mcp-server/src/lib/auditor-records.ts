@@ -1,8 +1,10 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { appendAuditEntry } from './audit-log.js'
 import { auditorHome, ensureMachineSecret } from './auditor-store.js'
-import { errorCode, renameWithRetry, takeLock } from './notion-store.js'
+import { errorCode, readRegular, renameWithRetry, takeLock } from './notion-store.js'
+import { readProjectAuditConfig } from './project-root.js'
 import { anchorFor, canonicalPath } from './repo-anchor.js'
 
 export const AUDITOR_RECORD_TYPES = [
@@ -20,6 +22,11 @@ export const AUDITOR_RECORD_TYPES = [
   'shown',
   'review_started',
   'run_started',
+  'subagent_pending',
+  'subagent_started',
+  'subagent_bound',
+  'subagent_page',
+  'subagent_invalid',
 ] as const
 export type AuditorRecordType = (typeof AUDITOR_RECORD_TYPES)[number]
 
@@ -41,6 +48,15 @@ export interface AuditorDeps {
   home?: string
   now?: Date
 }
+
+export interface MachineSecret {
+  id: string
+  secret: Buffer
+}
+
+export const AUDITOR_LOG_EVENTS: readonly string[] = AUDITOR_RECORD_TYPES.map((type) => `auditor.${type}`)
+
+const MIRRORED_FIELDS = ['role', 'artifact_hash', 'decision', 'level', 'mode', 'cause', 'from_level', 'to_level', 'what', 'code_sha256', 'agent_id', 'declared_by'] as const
 
 export function auditorStateDir(projectRoot: string): string {
   return join(anchorFor(projectRoot).root, '.rsct', 'auditor')
@@ -118,7 +134,7 @@ function completeLength(file: string): number | null {
   }
 }
 
-function signed(secret: { id: string; secret: Buffer }, projectRoot: string, type: AuditorRecordType, specSlug: string | null, body: Record<string, unknown>, now: Date): AuditorRecord {
+function signed(secret: MachineSecret, projectRoot: string, type: AuditorRecordType, specSlug: string | null, body: Record<string, unknown>, now: Date): AuditorRecord {
   const unsigned: Record<string, unknown> = {
     v: 1,
     type,
@@ -133,7 +149,7 @@ function signed(secret: { id: string; secret: Buffer }, projectRoot: string, typ
 
 function writeLocked(dir: string, write: () => void): { ok: true } | { ok: false; reason: string } {
   const lock = join(dir, 'records.lock')
-  if (!takeLock(lock)) return { ok: false, reason: 'another RSCT process is writing the auditor records' }
+  if (!takeLock(lock)) return { ok: false, reason: `another RSCT process is writing the auditor records (lock file: ${lock})` }
   try {
     write()
     return { ok: true }
@@ -153,6 +169,38 @@ function appendLine(dir: string, record: AuditorRecord): { ok: true } | { ok: fa
   })
 }
 
+function mirrorToAuditLog(projectRoot: string, record: AuditorRecord): void {
+  const fields: Record<string, unknown> = {}
+  for (const key of MIRRORED_FIELDS) {
+    const value = record[key]
+    if (value !== undefined && (value === null || typeof value !== 'object')) fields[key] = value
+  }
+  appendAuditEntry(projectRoot, { event: `auditor.${record.type}`, spec_slug: record.spec_slug, record_sig: record.sig, ...fields }, readProjectAuditConfig(projectRoot))
+}
+
+export function appendAuditorRecordWith(
+  secret: MachineSecret,
+  projectRoot: string,
+  type: AuditorRecordType,
+  specSlug: string | null,
+  body: Record<string, unknown>,
+  now: Date = new Date(),
+): { ok: true; record: AuditorRecord } | { ok: false; reason: string } {
+  const clash = Object.keys(body).find((k) => (ENVELOPE as readonly string[]).includes(k))
+  if (clash !== undefined) return { ok: false, reason: `"${clash}" belongs to the record envelope` }
+  let dir: string
+  try {
+    dir = ensureAuditorStateDir(projectRoot)
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+  }
+  const record = signed(secret, projectRoot, type, specSlug, body, now)
+  const written = appendLine(dir, record)
+  if (!written.ok) return written
+  mirrorToAuditLog(projectRoot, record)
+  return { ok: true, record }
+}
+
 export function appendAuditorRecord(
   projectRoot: string,
   type: AuditorRecordType,
@@ -164,15 +212,7 @@ export function appendAuditorRecord(
   if (clash !== undefined) return { ok: false, reason: `"${clash}" belongs to the record envelope` }
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), deps.now ?? new Date())
   if (!secret.ok) return { ok: false, reason: `the machine secret is not available (${secret.reason})` }
-  let dir: string
-  try {
-    dir = ensureAuditorStateDir(projectRoot)
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) }
-  }
-  const record = signed(secret, projectRoot, type, specSlug, body, deps.now ?? new Date())
-  const written = appendLine(dir, record)
-  return written.ok ? { ok: true, record } : written
+  return appendAuditorRecordWith(secret, projectRoot, type, specSlug, body, deps.now ?? new Date())
 }
 
 export function restoreAuditorRecord(projectRoot: string, record: AuditorRecord, deps: AuditorDeps = {}): { ok: true } | { ok: false; reason: string } {
@@ -183,7 +223,9 @@ export function restoreAuditorRecord(projectRoot: string, record: AuditorRecord,
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) }
   }
-  return appendLine(dir, record)
+  const written = appendLine(dir, record)
+  if (written.ok) mirrorToAuditLog(projectRoot, record)
+  return written
 }
 
 export interface AuditorRecordsRead {
@@ -212,7 +254,7 @@ function shaped(value: unknown): value is AuditorRecord {
 
 type LineRead = { kind: 'own'; record: AuditorRecord } | { kind: 'foreign' } | { kind: 'invalid'; why: 'shape' | 'signature' } | { kind: 'blank' }
 
-function readLine(line: string, secret: { id: string; secret: Buffer }, project: string): LineRead {
+function readLine(line: string, secret: MachineSecret, project: string): LineRead {
   if (line.trim().length === 0) return { kind: 'blank' }
   let parsed: unknown
   try {
@@ -237,14 +279,11 @@ export function verifyAuditorRecord(projectRoot: string, record: unknown, deps: 
 type FileRead = { kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'misplaced'; why: string } | { kind: 'failed'; why: string }
 
 function readRecordsFile(path: string): FileRead {
-  try {
-    const info = lstatSync(path)
-    if (!info.isFile()) return { kind: 'misplaced', why: 'not a regular file' }
-    if (info.size > MAX_RECORDS_BYTES) return { kind: 'misplaced', why: 'larger than 64 MB' }
-    return { kind: 'text', text: readFileSync(path, 'utf8') }
-  } catch (err) {
-    return errorCode(err) === 'ENOENT' ? { kind: 'absent' } : { kind: 'failed', why: errorCode(err) }
-  }
+  const read = readRegular(path, MAX_RECORDS_BYTES)
+  if (read.kind === 'absent') return { kind: 'absent' }
+  if (read.kind === 'too_large') return { kind: 'misplaced', why: 'larger than 64 MB' }
+  if (read.kind === 'unreadable') return read.reason === 'not a regular file' ? { kind: 'misplaced', why: read.reason } : { kind: 'failed', why: read.reason }
+  return { kind: 'text', text: read.text }
 }
 
 export function readAuditorRecords(projectRoot: string, deps: AuditorDeps = {}): AuditorRecordsRead {
@@ -253,12 +292,24 @@ export function readAuditorRecords(projectRoot: string, deps: AuditorDeps = {}):
   if (file.kind === 'absent') return out
   if (file.kind === 'misplaced') return { ...out, unreadable: file.why, misplaced: true }
   if (file.kind === 'failed') return { ...out, unreadable: file.why }
-  const lines = file.text.split('\n')
-  const last = lines.pop() ?? ''
-  if (last.length > 0) out.partial = true
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), deps.now ?? new Date())
   if (!secret.ok) return { ...out, unreadable: `the machine secret is not available (${secret.reason})` }
-  const project = projectIdentity(projectRoot)
+  return parseRecordsText(file.text, secret, projectIdentity(projectRoot), out)
+}
+
+export function readAuditorRecordsWith(secret: MachineSecret, projectRoot: string): AuditorRecordsRead {
+  const out: AuditorRecordsRead = { records: [], invalid: [], foreign: 0, partial: false, unreadable: null, misplaced: false }
+  const file = readRecordsFile(join(auditorStateDir(projectRoot), 'records.jsonl'))
+  if (file.kind === 'absent') return out
+  if (file.kind === 'misplaced') return { ...out, unreadable: file.why, misplaced: true }
+  if (file.kind === 'failed') return { ...out, unreadable: file.why }
+  return parseRecordsText(file.text, secret, projectIdentity(projectRoot), out)
+}
+
+function parseRecordsText(text: string, secret: MachineSecret, project: string, out: AuditorRecordsRead): AuditorRecordsRead {
+  const lines = text.split('\n')
+  const last = lines.pop() ?? ''
+  if (last.length > 0) out.partial = true
   lines.forEach((line, i) => {
     const read = readLine(line, secret, project)
     if (read.kind === 'own') out.records.push(read.record)
@@ -273,7 +324,12 @@ export function lastIndexOf(records: readonly AuditorRecord[], match: (r: Audito
   return -1
 }
 
-const PASSAGE_TYPES: ReadonlySet<string> = new Set(['verdict', 'opinion', 'fallback', 'self_review', 'released'])
+const PASSAGE_TYPES: ReadonlySet<string> = new Set(['verdict', 'opinion', 'fallback', 'self_review', 'released', 'subagent_pending', 'subagent_started', 'subagent_bound'])
+
+export function fellFrom(record: AuditorRecord, level: 1 | 2): boolean {
+  if (record.type !== 'fallback' || record.from_level !== level) return false
+  return level === 1 || typeof record.code_sha256 !== 'string' || record.declared_by === 'agent'
+}
 
 export function grantsPassage(record: AuditorRecord): boolean {
   return PASSAGE_TYPES.has(record.type) && !(record.type === 'verdict' && record.decision === 'reject')
@@ -299,6 +355,7 @@ export function isolateAuditorRecords(projectRoot: string, deps: AuditorDeps = {
   const path = join(dir, 'records.jsonl')
   const project = projectIdentity(projectRoot)
   let isolated: string | null = null
+  let marker: AuditorRecord | null = null
   const written = writeLocked(dir, () => {
     const file = readRecordsFile(path)
     if (file.kind === 'absent' || file.kind === 'failed') return
@@ -319,6 +376,9 @@ export function isolateAuditorRecords(projectRoot: string, deps: AuditorDeps = {
     isolated = aside
     const record = signed(secret, projectRoot, 'tampered', null, { what: 'signature', path: 'records.jsonl', isolated_to: aside.slice(dir.length + 1) }, now)
     writeFileSync(path, [...kept, canonicalJson(record)].map((l) => `${l}\n`).join(''), { encoding: 'utf8', flag: 'wx' })
+    marker = record
   })
-  return written.ok ? { ok: true, isolated_to: isolated } : written
+  if (!written.ok) return written
+  if (marker !== null) mirrorToAuditLog(projectRoot, marker)
+  return { ok: true, isolated_to: isolated }
 }

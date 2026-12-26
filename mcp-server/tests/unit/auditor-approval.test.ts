@@ -1,8 +1,20 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { approvalDialog, approvedAuditorConfig } from '../../src/lib/auditor-approval.js'
-import { auditorApprovalHash, auditorDir, isAuditorConfigApproved, keyFingerprint, parseBaseUrl, writeAuditorConfig, type AuditorConfig } from '../../src/lib/auditor-store.js'
+import { approvalDialog, approvedAuditorConfig, subagentContextTokens } from '../../src/lib/auditor-approval.js'
+import {
+  auditorApprovalHash,
+  auditorDir,
+  isAuditorConfigApproved,
+  isSubagentContextApproved,
+  keyFingerprint,
+  parseBaseUrl,
+  readSubagentContext,
+  recordSubagentApproval,
+  writeAuditorConfig,
+  writeSubagentContext,
+  type AuditorConfig,
+} from '../../src/lib/auditor-store.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 import { ANTHROPIC_CONFIG, API_KEY, LOCAL_CONFIG, OPENAI_CONFIG, cleanHomes, tempHome } from './auditor-fixture.js'
 
@@ -125,5 +137,96 @@ describe('approvedAuditorConfig', () => {
     writeFileSync(join(auditorDir(badKey), 'key'), 'x y')
     expect(await approvedAuditorConfig({ home: badKey, promptFn: never.promptFn })).toMatchObject({ ok: false, failure: 'key_unreadable' })
     expect(never.shown).toHaveLength(0)
+  })
+})
+
+describe('subagentContextTokens', () => {
+  const NOW = new Date('2026-12-25T10:00:00Z')
+  const approvalFile = (h: string) => join(auditorDir(h), 'subagent-approved.json')
+  const canonicalOf = (h: string): string => {
+    const read = readSubagentContext(h)
+    if (read.kind !== 'present') throw new Error('not set')
+    return read.canonical
+  }
+
+  it('a value never set gives 200000 and opens no window, even where one may open', async () => {
+    const h = tempHome()
+    const never = answering('yes')
+    expect(await subagentContextTokens({ home: h, now: NOW, promptFn: never.promptFn, canPrompt: true })).toEqual({ tokens: 200_000, approved: false, source: 'default', detail: 'no subagent context window is set on this machine; 200000 tokens are used' })
+    expect(never.shown, 'mutation: a window for a value never set').toHaveLength(0)
+    expect(existsSync(join(h, '.rsct')), 'mutation: the key folder created by a read').toBe(false)
+  })
+
+  it('a bad file gives 200000 with its reason, opens no window and is left as it is', async () => {
+    const h = tempHome()
+    mkdirSync(auditorDir(h), { recursive: true })
+    const text = '{"format":1,"context_tokens":3000000}'
+    writeFileSync(join(auditorDir(h), 'subagent.json'), text)
+    const never = answering('yes')
+    const r = await subagentContextTokens({ home: h, now: NOW, promptFn: never.promptFn, canPrompt: true })
+    expect(r, 'mutation: a value out of range used').toMatchObject({ tokens: 200_000, approved: false, source: 'default' })
+    expect(r.detail, 'mutation: the reason left out').toContain('is not used (field context_tokens')
+    expect(never.shown, 'mutation: a window for a bad file').toHaveLength(0)
+    expect(readdirSync(auditorDir(h)), 'mutation: a bad file moved or an approval created').toEqual(['subagent.json'])
+    expect(readFileSync(join(auditorDir(h), 'subagent.json'), 'utf8')).toBe(text)
+  })
+
+  it('an approved value is used with no window', async () => {
+    const h = tempHome()
+    writeSubagentContext(150_000, h)
+    recordSubagentApproval(canonicalOf(h), h)
+    const never = answering('no')
+    expect(await subagentContextTokens({ home: h, promptFn: never.promptFn, canPrompt: true }), 'mutation: an approved value ignored').toMatchObject({ tokens: 150_000, approved: true, source: 'approved' })
+    expect(never.shown, 'mutation: the window on every use').toHaveLength(0)
+  })
+
+  it('a value not approved gives 200000 and never opens a window when the caller cannot prompt', async () => {
+    const h = tempHome()
+    writeSubagentContext(150_000, h)
+    const yes = answering('yes')
+    expect(await subagentContextTokens({ home: h, promptFn: yes.promptFn, canPrompt: false }), 'mutation: a value not approved used').toMatchObject({ tokens: 200_000, approved: false, source: 'default' })
+    expect(yes.shown, 'mutation: a window opened by a caller that cannot prompt').toHaveLength(0)
+    expect(existsSync(approvalFile(h))).toBe(false)
+  })
+
+  it('Yes in the forced window saves the approval, and the value is used from then on without a window', async () => {
+    const h = tempHome()
+    writeSubagentContext(150_000, h)
+    const yes = answering('yes')
+    expect(await subagentContextTokens({ home: h, now: NOW, promptFn: yes.promptFn, canPrompt: true })).toEqual({ tokens: 150_000, approved: true, source: 'approved', detail: 'the subagent context window of 150000 tokens is approved on this machine' })
+    expect(yes.shown).toHaveLength(1)
+    expect(yes.shown[0]!.title).toBe('RSCT: approve the subagent context window')
+    for (const line of ['Context window: 150000 tokens', 'the subagent level is skipped for big changes', 'the package may not fit the real model', 'Approve only if you ran the command yourself.']) {
+      expect(yes.shown[0]!.message, `mutation: ${line} left out of the window`).toContain(line)
+    }
+    expect(isSubagentContextApproved(canonicalOf(h), h), 'mutation: the Yes not saved').toBe(true)
+    expect(JSON.parse(readFileSync(approvalFile(h), 'utf8')).at, 'mutation: the time of the approval not the one given').toBe('2026-12-25T10:00:00.000Z')
+    expect(await subagentContextTokens({ home: h, promptFn: yes.promptFn, canPrompt: false })).toMatchObject({ tokens: 150_000, approved: true })
+    expect(yes.shown).toHaveLength(1)
+  })
+
+  it('No, no window and a failed window give 200000 for this call, save nothing, and the window comes back', async () => {
+    for (const response of ['no', 'no-channel', 'failed'] as const) {
+      const h = tempHome()
+      writeSubagentContext(150_000, h)
+      const r = await subagentContextTokens({ home: h, promptFn: answering(response).promptFn, canPrompt: true })
+      expect(r, `mutation: ${response} taken as Yes`).toMatchObject({ tokens: 200_000, approved: false, source: 'default' })
+      expect(r.detail).toContain(response === 'no' ? 'the developer declined' : 'the approval window could not be shown (no display)')
+      expect(existsSync(approvalFile(h)), `mutation: ${response} saved as approval`).toBe(false)
+      const again = answering('yes')
+      expect(await subagentContextTokens({ home: h, promptFn: again.promptFn, canPrompt: true })).toMatchObject({ tokens: 150_000, approved: true })
+      expect(again.shown, `mutation: ${response} remembered, so the window does not come back`).toHaveLength(1)
+    }
+  })
+
+  it('a value changed while the window was open is not approved', async () => {
+    const h = tempHome()
+    writeSubagentContext(150_000, h)
+    const promptFn = async (): Promise<DialogResult> => {
+      writeSubagentContext(1_500_000, h)
+      return { response: 'yes', channel: 'linux-zenity' }
+    }
+    expect(await subagentContextTokens({ home: h, promptFn, canPrompt: true }), 'mutation: a Yes for one value approves another').toMatchObject({ tokens: 200_000, approved: false, source: 'default', detail: expect.stringContaining('the approval could not be saved') })
+    expect(existsSync(approvalFile(h))).toBe(false)
   })
 })

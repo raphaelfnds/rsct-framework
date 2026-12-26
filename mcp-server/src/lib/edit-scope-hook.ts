@@ -8,7 +8,8 @@ import type { HookDecision } from './memory-command.js'
 import { resolveProjectRoot } from './project-root.js'
 import { judgeProtectedPath, pathComponents } from './protected-paths.js'
 import { canonicalPath } from './repo-anchor.js'
-import { addedText, judgeClaudeAssetWrite, judgeClaudeConfigFile, judgeRsctConfigWrite, judgeSettingsWrite } from './settings-write-guard.js'
+import { addedText, judgeAuditorAssetWrite, judgeClaudeAssetWrite, judgeClaudeConfigFile, judgeRsctConfigWrite, judgeSettingsWrite } from './settings-write-guard.js'
+import { effectiveAuditor } from './auditor-project.js'
 
 function samePath(a: string, b: string): boolean {
   return pathComponents(canonicalPath(a)).join('/') === pathComponents(canonicalPath(b)).join('/')
@@ -65,6 +66,8 @@ export function decide(
       if (configWrite.block) return { exitCode: 2, message: `[rsct] Edit blocked (rsct_config): ${configWrite.reason}` }
       const asset = judgeClaudeAssetWrite(toolName, toolInput, absolute, undefined, configDirs)
       if (asset.block) return { exitCode: 2, message: `[rsct] Edit blocked (claude_settings): ${asset.reason}` }
+      const auditorAsset = judgeAuditorAssetWrite(toolName, toolInput, absolute, () => effectiveAuditor(resolveProjectRootFromArgs({ argv: [], env, cwd: cwdForResolve })).enabled, undefined, configDirs)
+      if (auditorAsset.block) return { exitCode: 2, message: `[rsct] Edit blocked (claude_settings): ${auditorAsset.reason}` }
     }
     const projectRoot = resolveProjectRootFromArgs({ argv: [], env, cwd: cwdForResolve })
     const resolution = resolveProjectRoot(projectRoot)

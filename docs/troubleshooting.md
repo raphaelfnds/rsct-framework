@@ -705,10 +705,29 @@ approved or the developer released. Its qa or reviewer done by the agent itself,
 verdict, a submodule pointer, a file mode or a new executable file makes the commit need a per-action
 `dev_approval`, whose dialog the developer answers.
 
+## `rsct_auditor_run` answers `subagent`
+
+The auditor could not do the role, and the project has the subagent mode. Start the subagent with the Agent
+tool: `subagent_type` `"rsct-auditor"`, `description` `"RSCT auditor"`, the code as the whole prompt, and no other parameter (a `model`, a
+`name` or an `isolation` closes the code). Then call `rsct_auditor_run` again: it answers `in_progress` while
+the subagent works (do not start it again), and its verdict once it answered. Do not send the subagent messages while it works: they
+are refused, and a message that resumes it closes the code. If the subagent cannot run or stopped with no
+verdict, call `rsct_auditor_run` with `subagent_failed` and one sentence saying why, also after RSCT closed
+the code; the developer sees it as declared by you, and the role falls to your own review. For the
+acceptance, add `role "acceptance"` and the same `source` to each of these calls.
+
+## Every Agent call is refused by the hook of the subagent mode
+
+The hook of the subagent mode refuses only the `rsct-auditor` subagent; when every subagent is refused, with
+the shell's or Node's own error (`node: command not found`, `Cannot find module`), the hook cannot run (no
+`node`, the script `.rsct/scripts/auditor-agent-guard.js` missing or broken). Run
+`/rsct-setup`; or, in your own editor, remove the entries that run `auditor-agent-guard.js`,
+`auditor-caller-guard.js` and `auditor-subagent-start.js` from `.claude/settings.json`.
+
 ## `rsct_auditor_run` answers `fallback`
 
 The auditor could not do the role, and the work goes on with your own review (`rsct_auditor_self_review`).
-`causes[0].cause` says why:
+`causes[0].cause` says why the auditor did not do it:
 
 - `unconfigured`, `invalid_config`, `key_unreadable`: run `rsct-mcp auditor set` (or `show`, to see what is
   wrong) in your own terminal.
@@ -725,7 +744,49 @@ The auditor could not do the role, and the work goes on with your own review (`r
 - Any other cause is the server's (address, key, limit, time, invalid answers); `rsct-mcp auditor test`
   shows it.
 
-`rsct_load_context` lists the roles the auditor did not do, so the fall is never silent.
+`causes[1].cause` says why the `rsct-auditor` subagent did not do it either:
+
+- `hooks_missing`, `definition_changed`: the subagent mode is not installed, or its definition
+  `.claude/agents/rsct-auditor.md` is missing or edited; run `/rsct-setup`. The same cause comes when another
+  markdown file under a `.claude/agents` folder (the project's, its parents' up to the top of the repository,
+  or your home's) names `rsct-auditor` in its front matter, holds a front matter line with a double quote and
+  a backslash, or cannot be read: the answer's message names the file; rename it, or take the name or the
+  escape out of its front matter.
+- `client_version`: Claude Code is older than 2.1.271, or did not say its version.
+- `too_large_body`, `too_large_change`: the package does not fit the subagent's context (200,000 tokens
+  unless declared). Declare the context of the model the session uses, in your own terminal:
+  `rsct-mcp auditor subagent --context <tokens>`; the next audit asks you to approve it in a dialog. With no
+  desktop dialog (WSL without `zenity`, for one) the value stays 200,000. Run the command in the environment
+  where Claude Code runs: on Windows with Claude Code inside WSL, inside WSL.
+- `subagent_stopped_after_package`: a subagent already read this change's package and stopped with no verdict;
+  a new draw of the same change is not given. Change the work, or do your own review. The records and the
+  audit log say how its code ended: `subagent_timeout` (no verdict in 30 minutes), `subagent_invalid` (two
+  invalid verdicts), `subagent_call_refused`, `subagent_duplicate`, `subagent_resumed` (a start with other
+  parameters, a second subagent or a code started twice, a message to it), `no_caller` (its tools called
+  without the hooks). The same ends before any page was read are not a fall: the next run gives a new code.
+- `no_secret`, `pending_unwritable`: the machine secret or the pending file could not be had; the message
+  names why.
+
+When the agent declared that the subagent cannot run, `causes` holds that one cause, `subagent_unavailable`,
+and the developer's notice says it was declared by the agent.
+
+`rsct_load_context` lists the roles the auditor did not do, and those the subagent did in its place, so the
+fall is never silent.
+
+## The auditor records cannot be written, or a message is refused while an auditor code waits
+
+- **"another RSCT process is writing the auditor records (lock file: …)"** — RSCT waits 5 seconds for the
+  lock, and takes over one older than 30 seconds by the time written inside it. When no RSCT process is
+  running and the answer stays, a process died while it created the lock and the time inside was never
+  written; inside WSL with the project on the Windows disk (`/mnt/c`), or on Windows with the project inside
+  WSL (`\\wsl.localhost\…`), the file's own time comes from the other side's clock. Delete the file the
+  message names. A project kept on WSL's own disk, with Claude Code inside WSL, keeps every file on one side.
+- **"a message cannot be checked: the folder of the auditor codes (…) cannot be listed"** — that folder is a
+  link, a file, or cannot be read, so every message is refused while the auditor is on. Make it a plain folder
+  RSCT can read, or delete it; RSCT makes it again when it gives the next code.
+- **"a message cannot be checked while an auditor code is waiting (codes in …)"** — the auditor records or the
+  machine secret cannot be read while a code waits in that folder. The message lasts until the code's time
+  ends (30 minutes); the cause after the colon says what could not be read.
 
 ## `rsct_auditor_self_review` answers `not_yet`
 

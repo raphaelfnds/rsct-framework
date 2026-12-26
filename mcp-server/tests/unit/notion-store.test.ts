@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,6 +11,7 @@ import {
   notionKeyPath,
   readNotionKey,
   readStoredIds,
+  takeLock,
   updateStoredIds,
   writeNotionKey,
 } from '../../src/lib/notion-store.js'
@@ -240,4 +242,56 @@ describe('the list of governance page ids', () => {
     expect(updateStoredIds(ROOT, { seen: seen(ROOT), complete: true }, h)).toMatchObject({ ok: true })
     expect(existsSync(lock), 'mutation: the lock left behind').toBe(false)
   })
+})
+
+describe('takeLock — the age comes from the stamp its holder wrote (#166)', () => {
+  const HOUR = 60 * 60_000
+  const lockIn = (): string => join(home(), 'x.lock')
+  const stamped = (lock: string, at: number, mtime: number): void => {
+    writeFileSync(lock, JSON.stringify({ pid: 99999, at }))
+    utimesSync(lock, new Date(mtime), new Date(mtime))
+  }
+
+  it('writes its own stamp into the lock', () => {
+    const lock = lockIn()
+    expect(takeLock(lock)).toBe(true)
+    const held = JSON.parse(readFileSync(lock, 'utf8')) as { pid: unknown; at: unknown }
+    expect(held.pid, 'mutation: the holder not written').toBe(process.pid)
+    expect(Math.abs(Number(held.at) - Date.now()), 'mutation: the lock written without a stamp').toBeLessThan(5_000)
+  })
+
+  it('takes a lock whose stamp is old even when its file time is in the future', () => {
+    const lock = lockIn()
+    stamped(lock, Date.now() - 60_000, Date.now() + HOUR)
+    expect(takeLock(lock), 'mutation: the age still read from the file time').toBe(true)
+  })
+
+  it('takes a lock whose stamp is far in the future', () => {
+    const lock = lockIn()
+    stamped(lock, Date.now() + HOUR, Date.now())
+    expect(takeLock(lock), 'mutation: a stamp ahead of the clock never goes stale').toBe(true)
+  })
+
+  it('leaves a lock whose stamp is fresh even when its file time is old', () => {
+    const lock = lockIn()
+    stamped(lock, Date.now(), Date.now() - HOUR)
+    expect(takeLock(lock), 'mutation: the file time consulted despite a valid stamp').toBe(false)
+    expect(JSON.parse(readFileSync(lock, 'utf8')), 'mutation: the live lock replaced').toMatchObject({ pid: 99999 })
+  }, 15_000)
+
+  it('reads a bare number as no stamp, and falls back to the file time', () => {
+    const lock = lockIn()
+    writeFileSync(lock, '12345')
+    expect(takeLock(lock), 'mutation: a bare number taken for a stamp from 1970, or an unreadable lock counted as stale').toBe(false)
+    expect(readFileSync(lock, 'utf8')).toBe('12345')
+  }, 15_000)
+
+  it.skipIf(!POSIX || spawnSync('mkfifo', ['--help']).error !== undefined)('gives up on a pipe at the lock path without blocking on it', () => {
+    const lock = lockIn()
+    expect(spawnSync('mkfifo', [lock]).status).toBe(0)
+    const started = Date.now()
+    expect(takeLock(lock), 'mutation: a pipe at the lock path taken for a lock').toBe(false)
+    expect(Date.now() - started, 'mutation: the pipe opened as a lock').toBeLessThan(10_000)
+    expect(statSync(lock).isFIFO(), 'mutation: the pipe removed').toBe(true)
+  }, 15_000)
 })

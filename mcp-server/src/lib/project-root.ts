@@ -243,6 +243,18 @@ export function __resetPlaceholderWarnings(): void {
   warnedSources.clear()
 }
 
+export function readProjectAuditConfig(projectRoot: string): RsctAuditConfig | undefined {
+  let raw: string
+  try {
+    raw = readFileSync(join(projectRoot, '.rsct.json'), 'utf8')
+  } catch {
+    return undefined
+  }
+  const parsed = parseRsctConfigText(raw)
+  if (!parsed.ok) return undefined
+  return memoryEnabled(parsed.config) ? { ...parsed.config.audit, stamp_origin: true } : parsed.config.audit
+}
+
 function readRsctConfig(projectRoot: string): RsctConfig | null {
   const path = join(projectRoot, '.rsct.json')
   if (!existsSync(path)) return null

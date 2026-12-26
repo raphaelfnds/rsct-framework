@@ -134,6 +134,18 @@ describe('comment-sweep git reads', () => {
     expect(predicted).toBe(readStagedBlobId(r, 'a.ts'))
   })
 
+  it('matches git add for a new CRLF file under core.autocrlf=true', () => {
+    const root = repo()
+    git(root, 'config', 'core.autocrlf', 'true')
+    write(root, 'b.ts', 'export const b = 1\r\nexport const c = 2\r\n')
+    const r = openSweepRepo(root)!
+    const predicted = readWorkingBlobIds(r, ['b.ts'])!.get('b.ts')
+    git(root, 'add', 'b.ts')
+    const stored = readStagedBlobId(r, 'b.ts')
+    expect(stored, 'the line endings were not converted, so the test proves nothing').not.toBe(git(root, 'hash-object', '--no-filters', '--', 'b.ts').trim())
+    expect(predicted, 'mutation: core.autocrlf pinned to false in the temporary index').toBe(stored)
+  })
+
   it('skips submodule gitlinks in staged and committed paths', () => {
     const root = repo()
     write(root, 'a.ts', 'x\n')

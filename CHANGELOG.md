@@ -55,6 +55,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is refused too (`auditor_acceptance_rejected`) unless `override_auditor_acceptance` takes it to the developer's
   dialog, which never covers a missing verdict. A push to a working branch skips a plan that is still open, and
   says so in the dialog. When the auditor cannot run, the agent's own review counts, said as such.
+- **The auditor subagent** (#166, ADR-064). Where the project has the subagent mode and the machine auditor
+  cannot do a role, `rsct_auditor_run` answers `subagent` with a one-time code: the agent starts the
+  `rsct-auditor` subagent with that code as its whole prompt, the subagent reads the package with
+  `rsct_auditor_package` and answers with `rsct_auditor_verdict`, and the verdict is recorded at level 2 and
+  locks like the auditor's. Three hooks check that only that subagent, started with that code, reads and
+  answers, and that no message reaches it while it works. A failure never stops the work: the code expires
+  after 30 minutes, the agent can declare the failure (`subagent_failed`, shown to the developer as declared),
+  and every cause falls to the agent's own review, named. Once a subagent read the package of a change, a stop
+  with no verdict leaves that change to the agent's own review. `rsct-mcp auditor subagent --context <tokens>`
+  declares the subagent's context, used once the developer approves it in a dialog. With the audit log on,
+  every auditor record is copied there. The catalog goes from 46 to 48 tools.
+
+### Changed
+
+- **A lock RSCT leaves behind expires by the time written inside it** (#166, ADR-064). The locks of the auditor
+  and of the saved Notion list hold the time they were taken, and a lock older than 30 seconds by that time is
+  taken over, also when its file time is ahead or behind, as across the WSL boundary; a lock from an older
+  version keeps the file-time rule. One process at a time takes over a dead lock, under a guard file
+  (`<lock>.break`). A busy auditor record names its lock file.
+- **WSL coverage of #166 is simulated.** The auditor's parts run on real Linux, Windows (Git Bash) and macOS
+  runners; the conditions of WSL (a root through a link, a Windows root written with other slashes and case, a PATH without
+  `node` or with one that fails, `core.autocrlf=true`, a lock whose file time disagrees with its own) are
+  simulated there. Nothing was run on a real WSL machine; what stays unmeasured is listed in ADR-064.
 
 ## [2.32.0] - 2026-12-20
 

@@ -12,6 +12,10 @@ import { auditorApprovalHash, auditorDir, readAuditorNotices, recordAuditorAppro
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 import type { RsctConfig } from '../../src/lib/project-root.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { auditorDefinitionText } from '../../src/lib/auditor-subagent.js'
+import { AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK, AUDITOR_START_HOOK } from '../../src/lib/version-drift.js'
+import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
+import { auditorPackageHandler } from '../../src/tools/auditor-package.js'
 import { auditorRunHandler } from '../../src/tools/auditor-run.js'
 import { auditorSelfReviewHandler } from '../../src/tools/auditor-self-review.js'
 import { requestCommitHandler } from '../../src/tools/request-commit.js'
@@ -389,7 +393,7 @@ describe('the acceptance an integration needs', () => {
     const hash = acceptanceHash(treeOf(tip), plan)
     rec('fallback', { role: 'acceptance', artifact_hash: hash, from_level: 1, to_level: 2, cause: 'source_missing' })
     expect(acceptanceGate(root, null, ask({ tip }), deps())?.refusal?.reject_kind, 'mutation: one fall passes').toBe('auditor_acceptance_missing')
-    rec('fallback', { role: 'acceptance', artifact_hash: hash, from_level: 2, to_level: 3, cause: 'level2_unavailable' })
+    rec('fallback', { role: 'acceptance', artifact_hash: hash, from_level: 2, to_level: 3, cause: 'hooks_missing' })
     rec('self_review', { role: 'acceptance', artifact_hash: hash, text_sha256: 'x', report: null, plan_hash: plan })
     const gate = acceptanceGate(root, null, ask({ tip }), deps())
     expect(gate?.refusal).toBeNull()
@@ -708,5 +712,29 @@ describe('the acceptance run', () => {
     const done = await auditorSelfReviewHandler({ project_root: root, role: 'acceptance', source: 'feat/x', review: 'The plan copy is gone; the change stamps UTC as asked. approve' }, d)
     expect(done.status).toBe('recorded')
     expect(acceptanceGate(root, null, ask({ tip }), deps())?.refusal, 'mutation: the own review does not count for the integration').toBeNull()
+  })
+})
+
+describe('the acceptance at level 2', () => {
+  it('names the role and the source in every call the subagent answer asks for', async () => {
+    const plan = frozen()!
+    put('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK].map((h) => ({ matcher: h.matcher, hooks: [{ type: 'command', command: h.command, onFailure: h.onFailure }] })), SubagentStart: [{ matcher: AUDITOR_START_HOOK.matcher, hooks: [{ type: 'command', command: AUDITOR_START_HOOK.command, onFailure: AUDITOR_START_HOOK.onFailure }] }] } }))
+    put('.claude/agents/rsct-auditor.md', auditorDefinitionText(RSCT_MCP_VERSION))
+    git('add', '-A')
+    git('commit', '-q', '-m', 'subagent mode')
+    git('checkout', '-q', '-b', 'feat/x')
+    linkedCommit(plan, 'src/clock.ts')
+    git('checkout', '-q', 'main')
+    const d = deps({ claudeHome: home, clientVersion: () => '2.1.358', promptFn: async () => ({ response: 'no', channel: 'windows' }) })
+    const early = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x', subagent_failed: 'none yet' }, d)
+    expect(early, 'mutation: the next call sent to the phase role').toMatchObject({ status: 'no_subagent', message: expect.stringContaining('Call rsct_auditor_run with role "acceptance" and source "feat/x" without subagent_failed') })
+    const out = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x' }, d)
+    expect(out.status, 'mutation: the subagent level not offered for the acceptance').toBe('subagent')
+    expect(out.message, 'mutation: the next run sent to the phase role').toContain('call rsct_auditor_run with role "acceptance" and source "feat/x" again')
+    expect(out.message, 'mutation: the declaration sent to the phase role').toContain('rsct_auditor_run with role "acceptance", source "feat/x" and subagent_failed set to the reason')
+    const bare = await auditorPackageHandler({ project_root: root, code: String(out.code), page: 1 }, d)
+    expect(JSON.stringify(bare), 'mutation: the tool sends the declaration to the phase role').toContain('rsct_auditor_run with role \\"acceptance\\", the same source and subagent_failed')
+    const declared = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x', subagent_failed: 'no subagent here' }, d)
+    expect(declared).toMatchObject({ status: 'fallback', level: 3 })
   })
 })

@@ -269,7 +269,11 @@ export function expectedRoadmapItem(plan: PackageInput['plan']): string | null {
   return line.line.relation === 'outside' ? 'outside' : line.line.item
 }
 
-export async function buildAuditPackage(input: PackageInput, contextTokens: number): Promise<PackageResult> {
+export async function buildAuditPackage(
+  input: PackageInput,
+  contextTokens: number,
+  reserve: { reserved: number; larger: string } = { reserved: ANTHROPIC_MAX_TOKENS, larger: 'the developer chooses a model with a larger context with `rsct-mcp auditor set`' },
+): Promise<PackageResult> {
   const gathered = await gather(input, false)
   if (!gathered.ok) return { ok: false, cause: gathered.cause, detail: gathered.detail }
   const g = gathered.g
@@ -289,7 +293,7 @@ export async function buildAuditPackage(input: PackageInput, contextTokens: numb
     ...(input.previous.length > 0 ? [block(marker, 'source="earlier blocks" kind="earlier-blocks"', previous)] : []),
   ]
   const changeBlocks = g.change === null ? [] : [block(marker, 'source="the change" kind="change"', change)]
-  const budget = contextTokens - ANTHROPIC_MAX_TOKENS
+  const budget = contextTokens - reserve.reserved
   const bodyChars = system.length + bodyBlocks.reduce((n, b) => n + b.length + 2, 0)
   const changeChars = changeBlocks.reduce((n, b) => n + b.length + 2, 0)
   const tokens = { body: tokensOf(bodyChars), change: tokensOf(changeChars), budget }
@@ -297,7 +301,7 @@ export async function buildAuditPackage(input: PackageInput, contextTokens: numb
     return {
       ok: false,
       cause: 'too_large_body',
-      detail: `the project's rules alone take about ${tokens.body} tokens and the model's context holds ${budget} after the reserved answer: the developer chooses a model with a larger context with \`rsct-mcp auditor set\`, or this repeats in every phase`,
+      detail: `the project's rules alone take about ${tokens.body} tokens and the model's context holds ${budget} after the reserved answer: ${reserve.larger}, or this repeats in every phase`,
     }
   }
   if (tokens.body + tokens.change > budget) {

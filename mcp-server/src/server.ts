@@ -12,6 +12,7 @@ import pino from 'pino'
 import { TOOLS, HANDLERS } from './catalog.js'
 import { RESOURCE_TEMPLATES, STATIC_RESOURCES, readResource } from './resources.js'
 import { RSCT_MCP_VERSION } from './lib/version.js'
+import { setClientInfo } from './lib/client-info.js'
 
 const SERVER_NAME = 'rsct-mcp'
 const SERVER_VERSION = RSCT_MCP_VERSION
@@ -30,6 +31,8 @@ async function main(): Promise<void> {
     { name: SERVER_NAME, version: SERVER_VERSION },
     { capabilities: { tools: {}, resources: {} } },
   )
+
+  server.oninitialized = () => setClientInfo(server.getClientVersion())
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
 

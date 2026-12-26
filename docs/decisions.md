@@ -5431,8 +5431,8 @@ list, and that a rejection could be drawn again on the same change.
     last `plan_frozen` of the task, when it rejected and was not released, as `P1`, `P2`…
 13. **The fall.** Any failure of level 1 (no configuration, one not approved, `local_only`, `require_eval`
     with no evaluation, a source missing, the change moved, too large, a server error, the daily limit, two
-    invalid answers) is recorded as a `fallback` with its cause; level 2 is not there yet, so a second
-    `fallback` (`level2_unavailable`) follows. `require_eval` is checked before any approval window, and in run
+    invalid answers) is recorded as a `fallback` with its cause, and RSCT tries level 2 (ADR-064); when that
+    cannot run either, a second `fallback` names its own cause. `require_eval` is checked before any approval window, and in run
     alone the approval is read with no window. A notice goes to `~/.rsct/keys/auditor/notices.json`, per
     repository (the last 30, for 20 repositories), and `rsct_load_context` shows the last five; when the
     notice cannot be written, the answer tells the agent to tell the developer. The report goes to the
@@ -5462,7 +5462,7 @@ servers was read only in summary; the documentation does not say whether a serve
 
 **What is given up, by name (1b-2)**:
 - No phase waited for a verdict in this part; part 1b-3 locks V, T and REVIEW.
-- Until the subagent mode exists, every fall ends at the agent's own review.
+- Where the subagent mode is not installed (ADR-064), every fall ends at the agent's own review.
 - A line written into the content can ask the auditor to approve; the quote protects blocks, not approvals.
 - The auditor can call an earlier block resolved when it is not.
 - A secret that matches no pattern is sent; a value after a word such as `token =` is masked even in code, and
@@ -5713,6 +5713,313 @@ at the tip), `comment-sweep/git-reads.ts` (`readRangeEntries`, `readRangeDiff`),
 (`progressOpenCount`), `dev-approval.ts` and `request-gate.ts` (`override_auditor_acceptance`),
 `request-commit.ts`, `request-push.ts`, `request-merge.ts`, `request-rebase.ts`, `tools/auditor-run.ts`,
 `tools/auditor-self-review.ts`. Tests: `auditor-acceptance.test.ts`.
+
+### ADR-064 — The auditor subagent: level 2 runs inside Claude Code, behind three hooks (#166)
+**Status**: active. Part 2a of #166 (the server and the hooks); `/rsct-setup` installs them in part 2b.
+**Tags**: auxiliary-ai, hooks, records, gates
+
+**Context**: ADR-063 left level 2 empty, so every failure of the machine auditor fell to the agent's own
+review. The maintainer asked (2026-12-21) that, with no auditor configured or with it failing, the main agent
+call a subagent to do the role, and that a failure never stop the work. A subagent is the same model in the
+same session: the design is about how little of the session can steer it. The V of part 2 (2026-12-24) and
+live measurements (2026-12-25) shaped what follows.
+
+**Measured** (Claude Code 2.1.358, Linux, `claude -p` in a throwaway project, 2026-12-25):
+- M1: `agent_id` and `agent_type` reach the PreToolUse hook of an MCP tool called inside a subagent, and are
+  absent in the main agent.
+- M2: `updatedInput` from a PreToolUse hook reaches the MCP server in the default and the auto permission
+  modes; without `permissionDecision: "allow"`, the auto mode leaves the call to its classifier.
+- M3: PreToolUse fires for SendMessage, and a refusal holds while the subagent runs and after it ended. A
+  message to a finished subagent resumes it with the same `agent_id`, and SubagentStart fires again.
+- M4: SubagentStart carries `agent_id`, `agent_type`, `session_id`, `cwd`, `transcript_path` and `prompt_id`;
+  no prompt and no tool-use id. SubagentStop fires too.
+- M5: `omitClaudeMd: true` in a definition keeps CLAUDE.md out of that subagent; the main agent and another
+  subagent see it.
+- M6: the Agent tool sends `description`, `prompt`, `subagent_type` and `run_in_background` by default.
+- M7: an MCP call of 600 s is not cut. In `claude -p`, background tasks end 10 minutes after the last turn
+  unless `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`.
+- M8: `subagent_type` reaches the hook as the model wrote it (`RSCT-Auditor`); Claude Code resolves it
+  without case, and SubagentStart reports the definition's name.
+- M9, M10: a skill with `context: fork` and `agent:`, and a Workflow `agent(..., {agentType})`, open the
+  subagent with no PreToolUse(Agent); SubagentStart fires on all three paths.
+- M11: only the full `agent_id` reaches a subagent by SendMessage; a prefix, the description, the type name and
+  the pin `ref` answer "not reachable".
+- M12: the transcript keeps the model's own input, never the `updatedInput` a hook injected.
+- M13: `_meta["anthropic/maxResultSizeChars"]` on a tool's definition keeps an answer of 80,000 characters
+  inline (500,000 at most); without it the answer goes to a file.
+- M14: the git status snapshot reaches a subagent even with `omitClaudeMd`.
+- A folder not trusted in `-p` ignores the project's `permissions.allow` but runs its hooks; Claude Code calls
+  `server/discover` before `initialize`.
+- M15 (same version and day, `claude -p` with a throwaway home against a local fake API that logged each request
+  and gave scripted replies; this measures what Claude Code sends, not how a model reacts): the start of Claude
+  Code's auto memory index (`MEMORY.md`) reaches the main agent and a subagent without `omitClaudeMd`, and not a
+  subagent with it; the auditor's definition without that line receives it, so the setting keeps it out, not
+  the tool list. A subagent gets the index as it was when the session started: a line the main agent wrote to
+  it during the session did not reach a subagent started after the write.
+
+**Decision**:
+
+1. Level 2 runs after level 1 fails. Its preconditions, each with its own cause and a fall to level 3: the
+   three hooks of the subagent mode registered as RSCT writes them and `disableAllHooks` off
+   (`hooks_missing`); `.claude/agents/rsct-auditor.md` a regular file whose body (LF, without its first plain
+   `rsct_version: <version>` line in the front matter; any other version line counts) is the one this version
+   ships, and no other markdown file under `.claude/agents/**` from the project folder (its real path) to the
+   top of the worktree or in `~/.claude/agents/**`, links followed, whose
+   front matter names `rsct-auditor` in any case or spelling, holds a line with a double quote and a backslash
+   (a YAML escape may spell the name), or whose `name` or `agent` holds a backslash or an alias; a file there
+   that cannot be read fails the check too, and a larger one is read up to 256 KB, where its front matter
+   starts (`definition_changed`); the machine secret (`no_secret`); Claude Code 2.1.271 or
+   later, as the client says at `initialize` (`client_version`); a package that fits the subagent's context
+   less 24,000 tokens of headroom, taken instead of the level-1 answer reserve (`too_large_body`, whose detail
+   names `rsct-mcp auditor subagent --context`, and `too_large_change`); no subagent that already read the
+   package of this change and stopped with no verdict (`subagent_stopped_after_package`); the pending file
+   written (`pending_unwritable`).
+2. The package is the auditor's (ADR-063 items 8–11) with the verdict's schema, cut in pages of up to 40,000
+   serialized characters and kept in `.rsct/auditor/pending/<sha256 of the code>.json`, mode 0600. A
+   `subagent_pending` record holds the role, the change, the hashes of the code, the package and the
+   definition, the page count and `until` (30 minutes from when the code is given, after the context dialog). The answer `subagent` gives the agent a code of 128
+   random bits; a call before `until` gives the same code while no subagent started with it and at least 15
+   minutes of it are left (hook 1 takes a start with 10, so the agent has 5 minutes to start it), and
+   `in_progress` once one did (wait, or declare the failure: item 8). With less left and no start, the code
+   closes as `subagent_timeout` and the run gives a new one.
+3. The subagent's context comes from `~/.rsct/keys/auditor/subagent.json` (`rsct-mcp auditor subagent
+   --context <n>`, 32,000 to 2,000,000, so 8,000 tokens at least stay for the package), used only after the developer approves it in an OS dialog (the sha256
+   of `rsct-auditor-subagent/v1\n` and the canonical text, in `subagent-approved.json`); with no file, no
+   approval, no dialog or in run alone, 200,000. The command never approves.
+4. **Hook 1** (PreToolUse `^(Agent|Task|SendMessage)$`). A call whose `subagent_type` is not `rsct-auditor`
+   in any case (spaces around it are not trimmed: Claude Code resolves the name without case, M8, and a name
+   it may not resolve must not record a start) passes before anything is read. An `rsct-auditor` call passes only with an open code as its whole prompt, as written (M8), with nothing
+   around it (a padded prompt is refused before anything is recorded),
+   and only the keys `prompt`, `description`, `subagent_type` and `run_in_background`, and records
+   `subagent_started` with the session. Other keys, or a second start with the same code, close the code
+   (`subagent_call_refused`); an expired code, or one with less than 10 minutes left, closes as
+   `subagent_timeout`; a definition that changed, as
+   `definition_changed`. A `description` other than `RSCT auditor` is refused and the code stays open: nothing
+   started, and the run's answer gives that description. A refusal that closes a code says so only when the end
+   was recorded. While the code is open, SendMessage is refused, from any session, to a target that
+   holds the bound `agent_id` or is a prefix of it of 4 characters or more (without case, a trailing `[ref]`
+   left out), and, in the session of the start, to anyone while the started code is not bound yet and the
+   start is less than 2 minutes old; that refusal names `subagent_failed` as the way out when the subagent
+   never started.
+5. **Hook 3** (SubagentStart, matcher `rsct-auditor` without case). A SubagentStart of an `agent_id` already
+   bound to an open code, a resume by message, closes that code (`subagent_resumed`). An `agent_id` bound
+   before only to codes that closed is a resume too (ids are new at each creation, M3): it is bound to
+   nothing, and every open code started in its session closes (`subagent_resumed`). Otherwise it binds the
+   `agent_id` to the latest open, unbound `subagent_started` of the same session made in the last 2 minutes
+   (`subagent_bound`); an unbound start older than that, met by a SubagentStart, is a subagent never bound and
+   resumed by a message, so it closes (`subagent_resumed`). An
+   `rsct-auditor` that starts with no such start waiting, by a skill fork or a workflow (M9/M10), closes every
+   bound code of the session that is still open (`subagent_duplicate`) and is bound to nothing. An empty
+   `agent_id` binds nothing. It never refuses.
+6. **Hook 2** (PreToolUse `^mcp__rsct__rsct_auditor_(package|verdict)$`). It refuses a call with no
+   `agent_id`, with another `agent_type`, with a `caller` key in its input, with a code that is not open, or
+   from an `agent_id` that is not the bound one. A code with two starts or two bindings, a race between two
+   hooks, closes (`subagent_duplicate`). Otherwise it adds `caller` by `updatedInput`, with
+   `permissionDecision: "allow"`: `agent_id`, `agent_type`, `code_sha256`, `tool_name`, the page or the sha256
+   of the canonical verdict, the project identity and `ts`, signed with HMAC under `rsct-auditor-caller/v1`.
+7. **The two tools.** `rsct_auditor_package` and `rsct_auditor_verdict` check the caller (signature, fields,
+   10 minutes back and 60 s ahead, used once), the open code (an expired one closes as `subagent_timeout`),
+   that no other code is open for the same change (two runs at once: both close as `subagent_duplicate`), the
+   start, a single start and binding (two close it as `subagent_duplicate`), the binding, the pending file
+   against its recorded hash (otherwise `tampered`, the file removed, the code closed; a tool or a run that
+   cannot record that mark refuses or stops with `record_failed` and keeps the file; the run reads the records
+   again for each code before it takes a missing file for tampering) and the definition. The
+   pending file is read before the records, and every close records its end before it removes the file, so a
+   close that lands between the two reads refuses the call as closed instead of `tampered`. A call with no
+   caller for an open code means the hooks do not run: the code closes (`no_caller`). As in the hooks, a refusal
+   that closes a code says so only when the end was recorded. Each page served is
+   recorded (`subagent_page`) with the subagent. Right before it records a page or the verdict, the tool reads
+   the records again: a code another process closed in the meantime (a hook, another session) refuses the
+   call. A page out of range, or a verdict before every page was read
+   by the same `agent_id` (the answer names the pages missing), answers `retry`, not a refusal: the subagent
+   goes on and the code stays open. The verdict is checked as the auditor's (the quote rule, the roadmap item,
+   the earlier blocks), gets one more try (`subagent_invalid`), and is recorded as `verdict` with `level: 2`,
+   `mode: 'subagent'`, `provider: 'subagent'`, the `agent_id` and the report; a rejection is anchored in the
+   key folder; when that fails, the next run tries again and tells the agent while it keeps failing. When the
+   developer's level-2 notice cannot be written, the answer tells the subagent to pass that on in its reply.
+   The dialog that releases a level-2 rejection says it came from the auditor subagent.
+   Each `rsct_auditor_run` removes the pending files of codes that closed or expired; a file with no record
+   (another run may be writing it) goes only once the `until` written in it is past, or, when it cannot be
+   read, once it was last written more than 30 minutes before. The server
+   never returns `caller` (M12). The phases and the integrations take a level-2
+   verdict as a verdict (ADR-063).
+8. **A failure the agent declares.** `rsct_auditor_run({ subagent_failed })` closes an open or expired code as
+   `subagent_unavailable` with `declared_by: 'agent'` and the reason (up to 300 characters, withheld when a
+   line looks like a credential), and the developer's notice says "declared by the agent". The same holds for
+   the last code of the change when a hook or a tool closed it (`no_caller` among them): the declaration is
+   recorded on it. The run reads the records again right before it records the declaration: a verdict that
+   landed in the meantime is returned as the run's answer. With no code for the change, or when the fall is
+   already recorded, the answer is `no_subagent` and nothing is written; when level 2 already fell for the change
+   as it is now, that answer sends the agent to its own review, not back to the run. Every call these answers ask for names `role "acceptance"` and its
+   `source` when the role is the acceptance; the hooks and the tools, which do not keep the source, ask for
+   `role "acceptance"` and the same source. This changes item 47 of the spec ("the agent never
+   picks the level"), with the maintainer's OK of 2026-12-24.
+9. **One draw per change.** Once a page of the package was served, any end with no verdict spends level 2 for
+   that role and change: the next run goes from level 1 to level 3 (`subagent_stopped_after_package`), and the
+   served pages survive the setting aside of tampered records. The run reads the records again for served pages
+   when level 2 starts and again after the context dialog and the package, just before it writes a new code,
+   so a run that overlapped another's page gives no second draw. A run that finds there another run's open code
+   for the same change answers about that code (the code, or `in_progress`) instead of giving its own, and a
+   level-1 fall never closes a level-2 code, nor does the end of another code of the same change: only a
+   level-2 fall with no code (a precondition, a spent draw) or a verdict closes every code of the change. The run
+   works on the latest open code of the change, so a later code that closed does not hide an older one still
+   open, and a call that goes back to another run's code does not run level 1 again. Before the first page, a code closed by a hook,
+   by a tool or by its time leaves level 2 open: the next run gives a new code. Only a fall of level 2 itself
+   (a precondition, or a spent draw) or the agent's declaration opens the agent's own review and lets the step
+   pass on it; each of those writes the developer's notice.
+10. **The hooks fail closed, with limits.** They read the secret without creating it, read the records with
+    no lock and never set aside what they cannot verify, open files with `O_NONBLOCK` and check them through
+    the descriptor, and append records with the secret they read. A hook that cannot run refuses, through
+    `|| exit 2`, every Agent, Task and SendMessage call and every call to the two tools. An error inside hook 1
+    refuses only an `rsct-auditor` call, and a SendMessage, or a call whose input cannot be read, only while a
+    pending file is within its time, or cannot be read and was written in the last 30 minutes, or while the
+    folder of the pending files cannot be listed. Hook 2 answers on stdout and lets the process end on its own, so the answer is not cut. With the
+    auditor off, all three pass without reading.
+11. **The definition and the scripts.** With the auditor on, the editor guard refuses any write to
+    `.claude/agents/**/rsct-auditor.md`, and any write to an agent, skill or command whose front matter names
+    `rsct-auditor` before or after; for an agent it reads the front matter as the definition check does (item
+    1, `auditor-frontmatter.ts`). It judges the path written, while the check follows links (a limit below). The three scripts join `RSCT_HOOK_MARKERS` and the shipped copies that need
+    no REVIEW, but stay out of the `⚠ SECURITY` notice: with the auditor on and a hook or the definition
+    missing, the install notice suggests `/rsct-setup`.
+12. **The audit log.** With it on, every auditor record is copied there as `auditor.<type>` with the fields
+    that say what happened (role, change hash, decision, level, mode, cause, levels, what, code hash, agent id
+    and who declared it) and its signature; free text such as the agent's reason stays out, and the retention cut keeps those lines (the gap left by part 1b).
+13. **A lock carries its holder's clock.** `takeLock` (`notion-store.ts`, private before #166, now shared by
+    the auditor's locks and the Notion list) writes `{"pid","at"}` into the lock it creates, and judges the age
+    of a lock it finds by that stamp, in both directions (`Math.abs`, as the retention lock does), with the same
+    30 seconds and 5 seconds of waiting. The mtime, read after the content, decides only when the content is not
+    such an object: a lock of
+    an older RSCT, which holds only the pid, or the instant between creating the file and writing it. The reason
+    is `records.lock`, which sits in the project folder: in WSL combinations 2 and 3 that folder crosses the
+    VM boundary, where the mtime may come from the other side's clock. Measured with the old rule by `utimesSync`:
+    a dead lock 1 hour in the future refused every record for the whole 5 seconds, and a live lock 1 hour in the
+    past was taken at once. A dead lock is taken over under a guard, `<lock>.break`, made with `wx` and judged by
+    the same rule: holding it, the process judges the lock again and only then removes it, so two processes that
+    find the same dead lock at once do not both take it (with 8 processes on one dead lock, Linux, 40 rounds:
+    18 double holders without the guard, none with it; none in 100 more rounds). The busy reason names the lock file, and a SendMessage refused while a code waits
+    names the folder of the codes. The age of an unreadable pending file stays on its mtime: an age taken in
+    both directions would let a message through where it is refused now.
+
+**Direction**: stricter where the subagent mode is installed; elsewhere every fall goes to level 3 as before,
+now with its cause named.
+
+**Alternatives considered**:
+- Hook 1 open on failure, with SendMessage in hook 2: the first guard that opens on failure, and a window to
+  stop the right subagent before its binding, break the script and launch a steered one.
+- The binding read from the subagent's transcript: SubagentStart fires on all three paths (M10) and carries
+  the `agent_id`.
+- No limit on draws, or N draws: the subagent runs in the background with a readable transcript, and a new draw
+  after reading is a cheap way to fish for an approval.
+- A lens only, whose opinion never locks: kept for the case where SendMessage cannot be refused, which M3
+  ruled out.
+- The context in the level-1 configuration: its schema is strict, its hash is what the developer approved, and
+  `auditor set` saves only after a test call.
+
+**What is given up, by name**:
+- The subagent is the same model, in the same session. Its definition keeps out the session's instructions, the
+  user, project and local CLAUDE.md files (M5 measured the project's) and Claude Code's auto memory (M15);
+  managed policy files still load. Claude Code documents this for CLAUDE.md, not for the auto memory, so a later
+  version may change it. A subfolder's CLAUDE.md loads only when a subagent works with files there, which the
+  auditor's two tools never do. It does not keep out the git status snapshot (M14) or what the package itself
+  carries.
+- A hook that cannot run (no `node`, a script missing or broken, a timeout) refuses every Agent, Task and
+  SendMessage call until `/rsct-setup` repairs it or the developer removes the entry; entries an older
+  uninstall left do the same. ADR-028 accepts the class.
+- A script rewritten from the terminal, a definition written by the shell, and `claude -p --agents` are
+  outside the editor guard (ADR-051); the definition check sees `.claude/agents`, not a definition passed on
+  the command line.
+- A hook script run from the terminal with a forged `agent_id` signs a caller (the class of ADR-056).
+- The binding is by order: of two `rsct-auditor` starts of one session that are not bound yet, the latest is
+  bound first. A subagent bound to the other code is refused by hook 2 when it presents its own, and that code
+  ends by its time or by the agent's declaration.
+- A start that hook 1 recorded and that never became a subagent (the call denied after the hook, by the
+  developer or by the auto mode) waits until its time. An `rsct-auditor` opened in that window by a skill fork
+  or a workflow, which hook 1 does not see (M9/M10), is bound to it, and the main agent can hand it the code.
+  That is an evasion the agent chooses, not a habit; it stays recorded (the start, the binding, the pages).
+- No lock spans the processes: each side reads the records again right before it appends, and a declaration
+  and a verdict that land within that instant are both recorded. The phase passes on the verdict, and the
+  developer sees both notices.
+- The two starts of a race are told apart only by count: the second start or binding is caught when a tool is
+  called, which closes the code; until then nothing is refused.
+- The editor guard judges a write by the path written, and the definition check follows links: a write to
+  the target of a link that sits in `.claude/agents` is not seen as an agent write, and when it names
+  `rsct-auditor` level 2 falls with `definition_changed`, which the developer's notice shows.
+- If Claude Code reads the agent definitions once at the start of the session, a definition changed and then
+  put back between two checks is not seen.
+- The server does not read `CLAUDE_CONFIG_DIR` (the #73 boundary, ADR-044 item 5): a definition in its
+  `agents` folder and `disableAllHooks` in its `settings.json` are not seen by the check. The edit guard
+  refuses agent edits in that folder (ADR-044); hooks turned off there leave the tools without a signed
+  caller, so they answer `no_caller`, close the code, and the agent declares the failure.
+- The definition check reads 256 KB of each file and at most 2,000 entries: a front matter longer than that
+  is read up to there (the editor guard still sees the whole of a write), and 2,000 files written under
+  `.claude/agents` turn level 2 off with `definition_changed`, which the developer's notice shows.
+- `client_version` reads the version the client gives at `initialize`, not its name: another client with a
+  version of 2.1.271 or later is offered the subagent; without the hooks its tools answer `no_caller`, and the
+  agent declares the failure.
+- Hook 1 reads the records for a SendMessage only while a pending file exists: a pending file moved away from
+  the terminal lets a message through (the class of ADR-051).
+- Hook 1 sees only the calls of sessions that load this project's hooks: a message sent to the running subagent
+  from a session that does not (if Claude Code lets one through) is not refused; the subagent still answers
+  only through the tools, with its own caller.
+- Hook 3 never refuses and writes each record once. When the records lock stays busy past its 5 seconds (a
+  holder that died within its 30 seconds; a lock left without its stamp, by a holder that died before writing
+  it or by an older RSCT, with clocks apart across the VM boundary; a lock file someone made), a resume whose
+  close is not recorded leaves the code bound to the resumed subagent until its time, a verdict, the agent's
+  declaration or another close, and a binding not recorded leaves the start waiting, so a resume within its 2
+  minutes is bound to it. The resume needs the message of the limit above, which reaches the running subagent
+  with no busy lock; the lost binding needs a message from any other session, since hook 1 refuses messages to
+  an unbound start only in the session of the start. The subagent still answers only through the tools, each
+  page recorded.
+- The hooks take the project folder from `CLAUDE_PROJECT_DIR`, as the edit guard does, while
+  `rsct_auditor_run` called without `project_root` walks up to the folder with `.rsct.json`: in a session
+  opened in a subfolder, hook 1 looks for the definition in the subfolder, closes the code
+  (`definition_changed`), and the agent declares the failure.
+- An entry of the three hooks without `onFailure: block` lets a call through when the hook times out; the
+  tools still refuse with no start, no binding or no caller.
+- The front matter check reads text, not YAML: a name spelled through a YAML form it does not see (a tag
+  that encodes the value) is found neither by this check nor by the editor guard; one spelled with a backslash
+  escape is caught by both (ADR-044 for the editor guard).
+- A change to the work, even cosmetic, gives level 2 a new draw; each stop stays recorded.
+- In `claude -p`, a background subagent ends 10 minutes after the last turn unless
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; the code then expires and falls (`subagent_timeout`).
+- Whether the developer sees the subagent running was not measured (no screen); Windows and macOS were not
+  measured with a live Claude Code: the hooks are Node scripts like the other guards.
+- The code sits in clear in the pending file and in the main agent's context; without the hook's caller, which
+  needs the bound `agent_id`, it opens nothing.
+- With a pending code, hook 1 reads the records on every SendMessage of the session.
+- **WSL was not run on a real machine.** The parts of #166 run on real Linux, Windows (Git Bash) and macOS
+  runners; the conditions of WSL are simulated there: a root reached through a link, a Windows root
+  written with other slashes and case (a drive path against a drive path, a UNC path against a UNC path), a PATH without `node` or with a `node` that fails, `core.autocrlf=true`, and a
+  lock whose mtime disagrees with its stamp. Not measured, and so not claimed: modes on drvfs (no auditor
+  reader checks them), renames on a 9p share, the form `CLAUDE_PROJECT_DIR` takes in combination 3 and the
+  `\\wsl$` and `\\wsl.localhost` names of one share, letter case on `/mnt/c`, zenity or WSLg, NAT, `node.exe`
+  run from WSL, Windows and WSL git on one clone, and links seen from `/mnt/c`. Combination 1 keeps every
+  file on one side.
+- Another spelling of the project folder (the two share names above, or other letter case on `/mnt/c`, where
+  `realpath` keeps the case as typed) is another project: the hooks and the server disagree, the tools refuse,
+  and level 2 falls to the agent's own review. The rejections kept in the home folder are keyed by the same
+  identity, so under the other spelling a rejected change can be audited again.
+- A process that dies holding a lock between creating it and writing the stamp leaves the mtime rule in charge
+  for that lock; across the VM boundary with clocks apart, record writes fail for as long as the clocks differ.
+  A jump of the local clock of more than 30 seconds while a lock is held lets another process take it. The way
+  out of a stuck lock is to delete the file the reason names (`.rsct/auditor/records.lock`).
+- A process that dies holding the guard of a takeover leaves it for 30 seconds, while a dead lock waits; two
+  processes that find the same dead guard at the same instant can both take it, and then both take the lock.
+  The guard has the same instant between creating it and writing its stamp, so with clocks apart across the VM
+  boundary a live guard can look old, as in the limit above. A guard that is not a file (a folder, a link) keeps
+  a dead lock until someone deletes one of them; the way out stays deleting the lock file the reason names.
+
+**Consequences**: `src/lib/auditor-subagent.ts`, `src/lib/auditor-frontmatter.ts`, `src/lib/auditor-subagent-tools.ts`,
+`src/lib/auditor-hooks.ts`, `src/lib/auditor-secret.ts`, `src/lib/client-info.ts`; `auditor-run.ts` (level 2,
+`subagent_failed`), `auditor-records.ts` (types, `*With`, the audit-log copy), `audit-retention.ts`,
+`auditor-store.ts` and `auditor-approval.ts` (the subagent's context), `cli/auditor.ts` (`auditor subagent`),
+`version-drift.ts` (the three hooks, `auditorHooksState`, `auditorSetupHint`), `settings-write-guard.ts` and
+`edit-scope-hook.ts` (`judgeAuditorAssetWrite`), `auditor-locks.ts` and `load-context.ts` (the notices),
+`server.ts` (the client version), `notion-store.ts` (the stamped lock); `src/scripts/auditor-agent-guard.ts`, `auditor-caller-guard.ts`,
+`auditor-subagent-start.ts`; `tools/auditor-package.ts`, `tools/auditor-verdict.ts`. Tests:
+`auditor-level-two.test.ts`, `auditor-subagent.test.ts`, `auditor-secret.test.ts`, `auditor-hooks.test.ts`,
+`compiled-hooks.test.ts`, `notion-store.test.ts`, `take-lock-race.test.ts`, `auditor-records.test.ts`,
+`comment-sweep-git.test.ts`, `auditor-cli.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

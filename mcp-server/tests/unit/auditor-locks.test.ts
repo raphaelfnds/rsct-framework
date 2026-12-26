@@ -560,6 +560,15 @@ describe('the release', () => {
     expect(await auditorReleaseHandler({ project_root: root, reason: 'again' }, deps({ promptFn: answer('yes') }))).toMatchObject({ status: 'already_released' })
   })
 
+  it('says when the rejection came from the auditor subagent', async () => {
+    frozen()
+    phase('test')
+    put('src/a.ts', 'export const a = 1\n')
+    rec('verdict', { role: 'qa', level: 2, mode: 'subagent', provider: 'subagent', model: null, decision: 'reject', artifact_hash: changeNow(), findings: [BLOCK] })
+    await auditorReleaseHandler({ project_root: root, reason: 'the developer accepts it' }, deps({ promptFn: answer('no') }))
+    expect(dialogs[0]!.message, 'mutation: the developer not told the subagent rejected').toContain('The auditor subagent (the same model as the agent, in its own context) rejected the qa step')
+  })
+
   it('keeps the rejection on No and with no dialog', async () => {
     rejectedT()
     expect(await auditorReleaseHandler({ project_root: root, reason: 'why not' }, deps({ promptFn: answer('no') }))).toMatchObject({ status: 'declined' })
@@ -669,7 +678,7 @@ describe('the plan token needs proof', () => {
     git('add', 'src/a.ts')
     const hash = changeNow()
     rec('fallback', { role: 'qa', artifact_hash: hash, from_level: 1, to_level: 2, cause: 'quota' })
-    rec('fallback', { role: 'qa', artifact_hash: hash, from_level: 2, to_level: 3, cause: 'level2_unavailable' })
+    rec('fallback', { role: 'qa', artifact_hash: hash, from_level: 2, to_level: 3, cause: 'hooks_missing' })
     rec('self_review', { role: 'qa', artifact_hash: hash })
     frozen()
     expect(changeNow()).toBe(hash)
@@ -691,7 +700,7 @@ describe('the plan token needs proof', () => {
     git('add', 'src/a.ts')
     const own = changeNow()
     rec('fallback', { role: 'qa', artifact_hash: own, from_level: 1, to_level: 2, cause: 'quota' })
-    rec('fallback', { role: 'qa', artifact_hash: own, from_level: 2, to_level: 3, cause: 'level2_unavailable' })
+    rec('fallback', { role: 'qa', artifact_hash: own, from_level: 2, to_level: 3, cause: 'hooks_missing' })
     rec('self_review', { role: 'qa', artifact_hash: own })
     frozen()
     put('src/a.ts', 'export const a = 2\n')
@@ -801,7 +810,7 @@ describe('what the developer sees', () => {
 
   it('lists the notices only with the auditor on', () => {
     notice('quota')
-    expect(pendingNotices(root, deps()).text, 'mutation: the notice not listed').toContain("qa of 'feat': the auditor (m) failed (quota)")
+    expect(pendingNotices(root, deps()).text, 'mutation: the notice not listed').toContain("qa of 'feat': the auditor (m) and the auditor subagent failed (quota); the agent did the role itself, without guarantee")
     switchedOff()
     expect(pendingNotices(root, deps()), 'mutation: notices listed with the auditor off').toEqual({ text: '', shown: [] })
   })

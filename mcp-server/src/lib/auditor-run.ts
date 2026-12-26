@@ -1,16 +1,39 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { approvedAuditorConfig, auditorMachineState } from './auditor-approval.js'
+import { approvedAuditorConfig, auditorMachineState, subagentContextTokens } from './auditor-approval.js'
 import { changeManifest, planArtifactHash, readPlanArtifact, type ChangeEntry, type PlanPart } from './auditor-hash.js'
 import { buildAuditPackage, buildSelfReviewPackage, expectedRoadmapItem, type PackageInput, type SelfReviewPackage } from './auditor-package.js'
 import { effectiveTier, isolateFrozenPlan, planFolder, readFrozenPlan } from './auditor-plan.js'
 import { effectiveAuditor, type AuditorTier, type EffectiveAuditor } from './auditor-project.js'
-import { auditorFailureMessage, createAuditorProvider, requestVerdict, type AuditorRole, type AuditorVerdict } from './auditor-provider.js'
-import { appendAuditorRecord, ensureAuditorStateDir, lastIndexOf, makeFolder, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { auditorFailureMessage, createAuditorProvider, requestVerdict, VERDICT_JSON_SCHEMA, type AuditorRole, type AuditorVerdict } from './auditor-provider.js'
+import { appendAuditorRecord, ensureAuditorStateDir, fellFrom, lastIndexOf, makeFolder, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
 import { loadAuditorState, noteTampered } from './auditor-state.js'
 import type { SourceDeps } from './auditor-sources.js'
-import { addAuditorNotice, anchorRejection, auditorHome, takeDailyCall, type AnchoredRejection } from './auditor-store.js'
+import { addAuditorNotice, anchorRejection, auditorHome, ensureMachineSecret, takeDailyCall, type AnchoredRejection } from './auditor-store.js'
+import {
+  AGENT_DESCRIPTION,
+  checkAuditorDefinition,
+  codeState,
+  compareVersions,
+  MIN_CLIENT_VERSION,
+  newCode,
+  readPending,
+  removePending,
+  runCallWith,
+  sha256,
+  splitPages,
+  startedRecord,
+  SUBAGENT_HANDOUT_MARGIN_MS,
+  SUBAGENT_HEADROOM_TOKENS,
+  sweepPending,
+  SUBAGENT_TTL_MS,
+  tooLateToStart,
+  writePending,
+  type PendingPackage,
+} from './auditor-subagent.js'
+import { getClientInfo } from './client-info.js'
 import { checkVerdict, previousBlocks, ruleIndex, type PreviousBlock } from './auditor-verdict.js'
 import { openSweepRepo, readHeadFile, type SweepRepo } from './comment-sweep/git-reads.js'
 import type { GovernanceGit } from './governance-source.js'
@@ -20,7 +43,8 @@ import type { DialogOptions, DialogResult } from './os-dialog.js'
 import { readPhaseState } from './phase-scope.js'
 import { memoryEnabled, parseRsctConfigText, type RsctConfig } from './project-root.js'
 import { readRunAlone } from './run-alone.js'
-import { compileExtraPatterns } from './secrets.js'
+import { compileExtraPatterns, someLineLooksSecret } from './secrets.js'
+import { auditorHooksState } from './version-drift.js'
 
 export interface AuditorRunDeps {
   home?: string
@@ -34,7 +58,17 @@ export interface AuditorRunDeps {
   governanceGit?: GovernanceGit
   universeHome?: string
   random?: (bytes: number) => Buffer
+  claudeHome?: string
+  clientVersion?: () => string | null
 }
+
+export interface RunRequest {
+  subagentFailed?: string
+  reread?: string
+  levelOneFell?: { cause: string; detail: string; model: string | null }
+}
+
+export const SUBAGENT_FAILED_MAX = 300
 
 const PHASE_ROLE: Readonly<Record<string, AuditorRole>> = { verification: 'pm', test: 'qa', review: 'reviewer' }
 const SHOWN_FINDINGS_CHARS = 8_000
@@ -81,7 +115,9 @@ export interface ShownFinding {
 
 export type RunOutcome =
   | Unavailable
-  | { status: 'approved' | 'rejected'; role: AuditorRole; artifact_hash: string; level: 1; model: string; findings: ShownFinding[]; findings_left_out: number; previous_blocks: Array<{ title: string; resolved: boolean }> | null; report: string | null; message: string }
+  | { status: 'approved' | 'rejected'; role: AuditorRole; artifact_hash: string; level: 1 | 2; model: string; findings: ShownFinding[]; findings_left_out: number; previous_blocks: Array<{ title: string; resolved: boolean }> | null; report: string | null; message: string }
+  | { status: 'subagent'; role: AuditorRole; artifact_hash: string; code: string; until: string; message: string }
+  | { status: 'no_subagent'; message: string }
   | { status: 'already_audited'; role: AuditorRole; artifact_hash: string; decision: string; at: string; message: string }
   | { status: 'in_progress'; role: AuditorRole; artifact_hash: string; until: string; message: string }
   | { status: 'fallback'; role: AuditorRole; artifact_hash: string; level: 3; causes: Array<{ level: number; cause: string; detail: string }>; message: string }
@@ -270,11 +306,11 @@ function writeManifest(projectRoot: string, entries: readonly ChangeEntry[]): st
   }
 }
 
-function stamp(now: Date): string {
+export function stamp(now: Date): string {
   return now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')
 }
 
-function writeReport(projectRoot: string, name: string, text: string): string | null {
+export function writeReport(projectRoot: string, name: string, text: string): string | null {
   const rel = join('.rsct', 'reports', name)
   try {
     mkdirSync(join(projectRoot, '.rsct', 'reports'), { recursive: true })
@@ -285,7 +321,16 @@ function writeReport(projectRoot: string, name: string, text: string): string | 
   }
 }
 
-function findingLines(findings: readonly ShownFinding[]): string[] {
+export function removeReport(projectRoot: string, rel: string | null): void {
+  if (rel === null) return
+  try {
+    rmSync(join(projectRoot, rel), { force: true })
+  } catch {
+    return
+  }
+}
+
+export function findingLines(findings: readonly ShownFinding[]): string[] {
   return findings.flatMap((f) => [
     `### ${f.severity === 'block' ? 'BLOCK' : 'note'}: ${f.title}`,
     '',
@@ -344,23 +389,248 @@ function fixHint(t: Target): string {
     : 'fix each block, then call rsct_auditor_run again'
 }
 
-export async function runAuditor(projectRoot: string, config: RsctConfig | null, deps: AuditorRunDeps = {}, resolved: ResolvedTarget = resolveTarget(projectRoot, deps)): Promise<RunOutcome> {
+function verdictHowTo(role: AuditorRole): string {
+  return [
+    `When you have read every page, call rsct_auditor_verdict with the same code and verdict set to one JSON object of this schema, with role "${role}":`,
+    JSON.stringify(VERDICT_JSON_SCHEMA),
+  ].join('\n')
+}
+
+function runCall(t: Target, failed = false): string {
+  return runCallWith([...(t.range !== null ? ['role "acceptance"', `source "${t.range.source}"`] : []), ...(failed ? ['subagent_failed set to the reason'] : [])])
+}
+
+function subagentOutcome(t: Target, code: string, until: string): RunOutcome {
+  return {
+    status: 'subagent',
+    role: t.role,
+    artifact_hash: t.artifactHash,
+    code,
+    until,
+    message: `RSCT built the package for the ${t.role} role. Start the auditor subagent now: call the Agent tool with subagent_type "rsct-auditor", description "${AGENT_DESCRIPTION}" and prompt set to exactly ${code}, with nothing else in the prompt and no other parameter. Do not send it anything else and do not message it while it works. When it finishes, call ${runCall(t)} again: it returns the verdict. If the subagent cannot run, call ${runCall(t, true)}, and do the role yourself as that answer says. The code expires at ${until}.`,
+  }
+}
+
+function startedOutcome(t: Target, until: string): RunOutcome {
+  return {
+    status: 'in_progress',
+    role: t.role,
+    artifact_hash: t.artifactHash,
+    until,
+    message: `The auditor subagent already started with this code for the ${t.role} role (it has until ${until}). Do not start it again and do not message it: wait for it to finish, then call ${runCall(t)} again for the verdict. If it stopped without a verdict, call ${runCall(t, true)}.`,
+  }
+}
+
+function levelTwoOutcome(projectRoot: string, t: Target, r: AuditorRecord, deps: AuditorRunDeps): RunOutcome {
+  const findings = (Array.isArray(r.findings) ? r.findings : []) as ShownFinding[]
+  const { list, leftOut } = shown(findings)
+  const rejected = r.decision === 'reject'
+  const kept = rejected && !t.rejections.some((a) => a.sig === r.sig) ? anchorRejection(projectIdentity(projectRoot), r, deps.home ?? auditorHome()) : { ok: true as const }
+  return {
+    status: rejected ? 'rejected' : 'approved',
+    role: t.role,
+    artifact_hash: t.artifactHash,
+    level: 2,
+    model: 'subagent',
+    findings: list,
+    findings_left_out: leftOut,
+    previous_blocks: Array.isArray(r.previous_blocks) ? (r.previous_blocks as Array<{ title: string; resolved: boolean }>) : null,
+    report: typeof r.report === 'string' ? r.report : null,
+    message: rejected
+      ? `The auditor subagent rejected this ${t.role} step: ${fixHint(t)}; the next audit checks whether each block was resolved. ${releaseHint(t)}${kept.ok ? '' : ` ⚠ The rejection could not be kept in the key folder (${kept.reason}): tell the developer, since deleting the auditor records would now allow a new audit of this change.`}`
+      : `The auditor subagent approved this ${t.role} step.`,
+  }
+}
+
+function closeCode(projectRoot: string, t: Target, codeSha256: string, cause: string, extra: Record<string, unknown>, deps: AuditorRunDeps): { ok: true } | { ok: false; reason: string } {
+  const fell = appendAuditorRecord(projectRoot, 'fallback', t.specSlug, { role: t.role, artifact_hash: t.artifactHash, from_level: 2, to_level: 3, cause, code_sha256: codeSha256, ...extra }, recordDeps(deps))
+  if (!fell.ok) return fell
+  removePending(projectRoot, codeSha256)
+  return { ok: true }
+}
+
+const SPENT_DETAIL = 'the auditor subagent already read the package of this change and stopped without a verdict, so it is not started again for the same change'
+
+type LevelTwo = { ok: true; code: string; until: string } | { ok: false; cause: string; detail: string } | { ok: false; recordFailed: string } | { ok: false; running: Pick<Target, 'records' | 'rejections'> }
+
+function levelTwoHeld(projectRoot: string, t: Target, deps: AuditorRunDeps): LevelTwo | null {
+  const fresh = loadAuditorState(projectRoot, recordDeps(deps))
+  const now = nowOf(deps)
+  if (fresh.unreadable === null && fresh.records.some((r) => r.type === 'subagent_pending' && sameTarget(r, t) && typeof r.code_sha256 === 'string' && codeState(fresh.records, r.code_sha256, now).state === 'open')) {
+    return { ok: false, running: { records: fresh.records, rejections: fresh.rejections } }
+  }
+  if ([...t.records, ...(fresh.unreadable === null ? fresh.records : [])].some((r) => r.type === 'subagent_page' && sameTarget(r, t))) return { ok: false, cause: 'subagent_stopped_after_package', detail: SPENT_DETAIL }
+  return null
+}
+
+async function levelTwo(projectRoot: string, config: RsctConfig | null, t: Target, previous: PreviousBlock[], deps: AuditorRunDeps): Promise<LevelTwo> {
+  const before = levelTwoHeld(projectRoot, t, deps)
+  if (before !== null) return before
+  const version = deps.clientVersion !== undefined ? deps.clientVersion() : (getClientInfo()?.version ?? null)
+  if (version === null || compareVersions(version, MIN_CLIENT_VERSION) < 0) {
+    return { ok: false, cause: 'client_version', detail: version === null ? 'the Claude Code version is not known, and the subagent mode needs Claude Code ' + MIN_CLIENT_VERSION + ' or later' : `Claude Code ${version} is older than ${MIN_CLIENT_VERSION}, the first version that keeps the project instructions away from the subagent` }
+  }
+  const claudeHome = deps.claudeHome ?? homedir()
+  const hooks = auditorHooksState(projectRoot, claudeHome)
+  if (!hooks.ok) return { ok: false, cause: 'hooks_missing', detail: hooks.detail }
+  const definition = checkAuditorDefinition(projectRoot, claudeHome)
+  if (!definition.ok) return { ok: false, cause: 'definition_changed', detail: definition.detail }
+  const home = deps.home ?? auditorHome()
+  const now = nowOf(deps)
+  const secret = ensureMachineSecret(home, now)
+  if (!secret.ok) return { ok: false, cause: 'no_secret', detail: `the machine secret the hooks sign with is not available (${secret.reason})` }
+  const context = await subagentContextTokens({ home, now, canPrompt: !t.runAlone, ...(deps.promptFn !== undefined && { promptFn: deps.promptFn }) })
+  const built = await buildAuditPackage(packageInput(projectRoot, config, t, previous, deps), context.tokens, { reserved: SUBAGENT_HEADROOM_TOKENS, larger: 'the developer sets a larger context for the subagent with `rsct-mcp auditor subagent --context`' })
+  if (!built.ok) return { ok: false, cause: built.cause, detail: built.detail }
+  const held = levelTwoHeld(projectRoot, t, deps)
+  if (held !== null) return held
+  const code = newCode(deps.random)
+  const until = new Date(nowOf(deps).getTime() + SUBAGENT_TTL_MS).toISOString()
+  const pending: PendingPackage = {
+    format: 1,
+    code,
+    role: t.role,
+    artifact_hash: t.artifactHash,
+    spec_slug: t.specSlug,
+    pages: splitPages([built.pkg.system, verdictHowTo(t.role), built.pkg.user].join('\n\n')),
+    rules: built.pkg.rules,
+    roadmap_item: t.role === 'pm' || t.role === 'acceptance' ? expectedRoadmapItem(t.plan) : null,
+    previous,
+    verdict_body: {
+      role: t.role,
+      level: 2,
+      mode: 'subagent',
+      provider: 'subagent',
+      model: null,
+      host: null,
+      config_hash: null,
+      sampling: null,
+      tier: t.tier,
+      artifact_hash: t.artifactHash,
+      sources: built.pkg.sources,
+      eval: 'not_measured',
+      manifest: t.change === null || t.range !== null ? null : writeManifest(projectRoot, t.change),
+      ...(t.range !== null && { plan_hash: t.range.planHash, tree: t.range.tree }),
+    },
+    report: {
+      task: t.specSlug ?? 'not known on this machine',
+      plan_hash: t.range?.planHash ?? null,
+      range: t.range === null ? null : `${t.range.source} at ${t.range.tip} (tree ${t.range.tree}), from ${t.range.base ?? 'the whole tree'}`,
+      masked: built.pkg.masked,
+    },
+    until,
+  }
+  const written = writePending(projectRoot, pending)
+  if (!written.ok) return { ok: false, cause: 'pending_unwritable', detail: `the package could not be kept for the subagent (${written.reason})` }
+  const codeSha256 = sha256(code)
+  const recorded = appendAuditorRecord(
+    projectRoot,
+    'subagent_pending',
+    t.specSlug,
+    { role: t.role, artifact_hash: t.artifactHash, code_sha256: codeSha256, package_sha256: written.sha, definition_sha256: definition.sha256, pages: pending.pages.length, until },
+    recordDeps(deps),
+  )
+  if (!recorded.ok) {
+    removePending(projectRoot, codeSha256)
+    return { ok: false, recordFailed: recorded.reason }
+  }
+  return { ok: true, code, until }
+}
+
+function fallToSelf(projectRoot: string, t: Target, causes: Array<{ level: number; cause: string; detail: string }>, model: string | null, deps: AuditorRunDeps, declaredByAgent = false): RunOutcome {
+  const last = causes.at(-1)!
+  const noticed = addAuditorNotice(projectIdentity(projectRoot), { at: nowOf(deps).toISOString(), spec_slug: t.specSlug ?? '', role: t.role, artifact_hash: t.artifactHash, cause: causes.map((c) => c.cause).join(' → '), model, level: 3, ...(declaredByAgent ? { declared_by: 'agent' as const } : {}) }, deps.home ?? auditorHome())
+  const told = noticed.ok ? 'This is recorded and the developer will see it.' : `This is recorded, but the notice for the developer could not be written (${noticed.reason}): tell the developer yourself.`
+  return {
+    status: 'fallback',
+    role: t.role,
+    artifact_hash: t.artifactHash,
+    level: 3,
+    causes,
+    message: `Neither the auditor nor the auditor subagent can do the ${t.role} role (${last.cause}: ${last.detail}). ${told} Do the role yourself now: call rsct_auditor_self_review${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''} to get the role instructions and the project context, review, then call it again with your review.`,
+  }
+}
+
+export async function runAuditor(projectRoot: string, config: RsctConfig | null, deps: AuditorRunDeps = {}, resolved: ResolvedTarget = resolveTarget(projectRoot, deps), request: RunRequest = {}): Promise<RunOutcome> {
   if (!resolved.ok) return { status: resolved.status, message: resolved.message }
   const t = resolved.t
+  sweepPending(projectRoot, t.records, nowOf(deps))
+  const mine = t.records.map((r, i) => ({ r, i })).filter(({ r }) => sameTarget(r, t))
+  const done = mine.filter(({ r }) => r.type === 'verdict').at(-1)
+  if (done !== undefined && done.r.level === 2) return levelTwoOutcome(projectRoot, t, done.r, deps)
   const anchored = t.rejections.find((a) => sameSlug(a.spec_slug, t) && a.role === t.role && a.artifact_hash === t.artifactHash)
   if (anchored !== undefined) {
     return { status: 'already_audited', role: t.role, artifact_hash: t.artifactHash, decision: 'reject', at: String(anchored.at), message: `This change was already rejected for the ${t.role} role. A valid verdict is final for the same change: ${fixHint(t)}. ${releaseHint(t)}` }
   }
-  const mine = t.records.map((r, i) => ({ r, i })).filter(({ r }) => sameTarget(r, t))
-  const done = mine.filter(({ r }) => r.type === 'verdict').at(-1)
   if (done !== undefined) {
     return { status: 'already_audited', role: t.role, artifact_hash: t.artifactHash, decision: String(done.r.decision), at: done.r.at, message: `This change was already audited for the ${t.role} role (${String(done.r.decision)}). A valid verdict is final for the same change: change the work to audit it again.` }
   }
+  const pendings = mine.filter(({ r }) => r.type === 'subagent_pending' && typeof r.code_sha256 === 'string')
+  const pendingRecord = pendings.filter(({ r }) => codeState(t.records, String(r.code_sha256), nowOf(deps)).state === 'open').at(-1) ?? pendings.at(-1)
+  if (pendingRecord !== undefined) {
+    const codeSha256 = String(pendingRecord.r.code_sha256)
+    const state = codeState(t.records, codeSha256, nowOf(deps))
+    const declare = async (failed: string): Promise<RunOutcome> => {
+      const fresh = loadAuditorState(projectRoot, recordDeps(deps))
+      const records = fresh.unreadable === null ? fresh.records : t.records
+      const latest = codeState(records, codeSha256, nowOf(deps))
+      if (latest.state === 'closed' && latest.by === 'verdict') return runAuditor(projectRoot, config, deps, { ok: true, t: { ...t, records } })
+      if (latest.state !== 'none' && records.some((r, i) => i > latest.index && sameTarget(r, t) && fellFrom(r, 2))) {
+        return { status: 'no_subagent', message: `The failure of the auditor subagent for this change is already recorded. Do the role yourself: call rsct_auditor_self_review${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''}.` }
+      }
+      const reason = failed.trim().slice(0, SUBAGENT_FAILED_MAX)
+      const safe = someLineLooksSecret(reason, compileExtraPatterns(config?.secrets_extra_patterns ?? []).compiled) ? 'withheld: it looked like a credential' : reason
+      const closed = closeCode(projectRoot, t, codeSha256, 'subagent_unavailable', { declared_by: 'agent', reason: safe }, deps)
+      if (!closed.ok) return { status: 'record_failed', message: `The failure of the subagent could not be recorded (${closed.reason}). Call rsct_auditor_run again.` }
+      return fallToSelf(projectRoot, t, [{ level: 2, cause: 'subagent_unavailable', detail: `declared by the agent: ${safe}` }], null, deps, true)
+    }
+    if (state.state === 'closed' && state.by !== 'verdict' && request.subagentFailed !== undefined) return declare(request.subagentFailed)
+    if (state.state === 'open' || state.state === 'expired') {
+      if (request.subagentFailed !== undefined) return declare(request.subagentFailed)
+      if (state.state === 'expired' || (startedRecord(t.records, state.index, codeSha256) === undefined && tooLateToStart(state.record, nowOf(deps), SUBAGENT_HANDOUT_MARGIN_MS))) {
+        const closed = closeCode(projectRoot, t, codeSha256, 'subagent_timeout', {}, deps)
+        if (!closed.ok) return { status: 'record_failed', message: `The end of the subagent's time could not be recorded (${closed.reason}). Call rsct_auditor_run again.` }
+      } else {
+        const pending = readPending(projectRoot, codeSha256)
+        if (pending.state === 'present' && pending.sha === state.record.package_sha256) {
+          return startedRecord(t.records, state.index, codeSha256) !== undefined ? startedOutcome(t, String(state.record.until)) : subagentOutcome(t, pending.pending.code, String(state.record.until))
+        }
+        if (pending.state === 'absent' && request.reread !== codeSha256) {
+          const fresh = loadAuditorState(projectRoot, recordDeps(deps))
+          if (fresh.unreadable === null && codeState(fresh.records, codeSha256, nowOf(deps)).state !== 'open') {
+            return runAuditor(projectRoot, config, deps, { ok: true, t: { ...t, records: fresh.records, rejections: fresh.rejections } }, { ...request, reread: codeSha256 })
+          }
+        }
+        const flagged = appendAuditorRecord(projectRoot, 'tampered', t.specSlug, { what: 'pending', role: t.role, artifact_hash: t.artifactHash, code_sha256: codeSha256, path: `pending/${codeSha256}.json` }, recordDeps(deps))
+        if (!flagged.ok) return { status: 'record_failed', message: `The change to the subagent's package could not be recorded (${flagged.reason}). Call rsct_auditor_run again.` }
+        noteTampered(projectRoot, 'pending', t.specSlug, recordDeps(deps))
+        removePending(projectRoot, codeSha256)
+      }
+    }
+  }
+  if (request.subagentFailed !== undefined) {
+    if (mine.some(({ r }) => fellFrom(r, 2))) {
+      return { status: 'no_subagent', message: `The auditor and its subagent already failed for this change, so there is nothing to declare failed. Do the role yourself: call rsct_auditor_self_review${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''}.` }
+    }
+    return { status: 'no_subagent', message: `No auditor subagent is waiting for this change, so there is nothing to declare failed. Call ${runCall(t)} without subagent_failed.` }
+  }
+  const previous = previousBlocks(t.records, t.role, t.specSlug, t.range?.planHash ?? null)
+  const one = request.levelOneFell ?? (await firstLevel(projectRoot, config, t, mine, previous, deps))
+  if ('status' in one) return one
+  const two = await levelTwo(projectRoot, config, t, previous, deps)
+  if ('recordFailed' in two) return { status: 'record_failed', message: `The auditor records could not be written (${two.recordFailed}), so the subagent was not prepared. Call rsct_auditor_run again.` }
+  if (two.ok) return subagentOutcome(t, two.code, two.until)
+  if ('running' in two) return runAuditor(projectRoot, config, deps, { ok: true, t: { ...t, ...two.running } }, { levelOneFell: one })
+  const secondFall = appendAuditorRecord(projectRoot, 'fallback', t.specSlug, { role: t.role, artifact_hash: t.artifactHash, from_level: 2, to_level: 3, cause: two.cause }, recordDeps(deps))
+  if (!secondFall.ok) return { status: 'record_failed', message: `The fall to the next level could not be recorded (${secondFall.reason}). Call rsct_auditor_run again.` }
+  return fallToSelf(projectRoot, t, [{ level: 1, cause: one.cause, detail: one.detail }, { level: 2, cause: two.cause, detail: two.detail }], one.model, deps)
+}
+
+async function firstLevel(projectRoot: string, config: RsctConfig | null, t: Target, mine: Array<{ r: AuditorRecord; i: number }>, previous: PreviousBlock[], deps: AuditorRunDeps): Promise<RunOutcome | { cause: string; detail: string; model: string | null }> {
   const started = mine.filter(({ r }) => r.type === 'run_started').at(-1)
   if (started !== undefined && typeof started.r.until === 'string' && Date.parse(started.r.until) > nowOf(deps).getTime() && !mine.some(({ r, i }) => i > started.i && r.type === 'fallback')) {
     return { status: 'in_progress', role: t.role, artifact_hash: t.artifactHash, until: started.r.until, message: `An audit of this change for the ${t.role} role is already running (until ${started.r.until} at the latest). Wait for it instead of calling again.` }
   }
-  const previous = previousBlocks(t.records, t.role, t.specSlug, t.range?.planHash ?? null)
   const one = await levelOne(projectRoot, config, t, previous, deps)
   if ('recordFailed' in one) return { status: 'record_failed', message: `The auditor records could not be written (${one.recordFailed}), so nothing was sent.` }
   if (one.ok) {
@@ -385,24 +655,9 @@ export async function runAuditor(projectRoot: string, config: RsctConfig | null,
         : `The auditor (${one.model}) approved this ${t.role} step.`,
     }
   }
-  const causes = [
-    { level: 1, cause: one.cause, detail: one.detail },
-    { level: 2, cause: 'level2_unavailable', detail: 'the subagent mode is not available in this version' },
-  ]
-  for (const [i, c] of causes.entries()) {
-    const fell = appendAuditorRecord(projectRoot, 'fallback', t.specSlug, { role: t.role, artifact_hash: t.artifactHash, from_level: i + 1, to_level: i + 2, cause: c.cause }, recordDeps(deps))
-    if (!fell.ok) return { status: 'record_failed', message: `The fall to the next level could not be recorded (${fell.reason}). Call rsct_auditor_run again.` }
-  }
-  const noticed = addAuditorNotice(projectIdentity(projectRoot), { at: nowOf(deps).toISOString(), spec_slug: t.specSlug ?? '', role: t.role, artifact_hash: t.artifactHash, cause: one.cause, model: one.model, level: 3 }, deps.home ?? auditorHome())
-  const told = noticed.ok ? 'This is recorded and the developer will see it.' : `This is recorded, but the notice for the developer could not be written (${noticed.reason}): tell the developer yourself.`
-  return {
-    status: 'fallback',
-    role: t.role,
-    artifact_hash: t.artifactHash,
-    level: 3,
-    causes,
-    message: `The auditor could not do the ${t.role} role (${one.cause}: ${one.detail}). ${told} Do the role yourself now: call rsct_auditor_self_review${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''} to get the role instructions and the project context, review, then call it again with your review.`,
-  }
+  const firstFall = appendAuditorRecord(projectRoot, 'fallback', t.specSlug, { role: t.role, artifact_hash: t.artifactHash, from_level: 1, to_level: 2, cause: one.cause }, recordDeps(deps))
+  if (!firstFall.ok) return { status: 'record_failed', message: `The fall to the next level could not be recorded (${firstFall.reason}). Call rsct_auditor_run again.` }
+  return { cause: one.cause, detail: one.detail, model: one.model }
 }
 
 export type SelfReviewOutcome =
@@ -430,7 +685,7 @@ export async function selfReview(projectRoot: string, config: RsctConfig | null,
   const t = resolved.t
   const mine = t.records.filter((r) => sameTarget(r, t))
   if (mine.some((r) => r.type === 'verdict')) return { status: 'already_audited', message: `This change already has a verdict for the ${t.role} role: rsct_auditor_run shows it.` }
-  const fell = (from: number): boolean => mine.some((r) => r.type === 'fallback' && r.from_level === from)
+  const fell = (from: 1 | 2): boolean => mine.some((r) => fellFrom(r, from))
   if (!fell(1) || !fell(2)) {
     return { status: 'not_yet', message: `Call rsct_auditor_run${t.range !== null ? ` with role "acceptance" and source "${t.range.source}"` : ''} first. Your own review is the last resort, taken only after the auditor and the subagent both failed for this exact change${mine.some((r) => r.type === 'fallback') ? '' : ' (the change may have moved since the last run)'}.` }
   }

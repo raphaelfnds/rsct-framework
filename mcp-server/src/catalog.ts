@@ -133,6 +133,8 @@ import { auditTool, auditHandler } from './tools/audit.js'
 import { auditorRunTool, auditorRunHandler } from './tools/auditor-run.js'
 import { auditorSelfReviewTool, auditorSelfReviewHandler } from './tools/auditor-self-review.js'
 import { auditorReleaseTool, auditorReleaseHandler } from './tools/auditor-release.js'
+import { auditorPackageTool, auditorPackageHandler } from './tools/auditor-package.js'
+import { auditorVerdictTool, auditorVerdictHandler } from './tools/auditor-verdict.js'
 
 type ToolHandler = (args: unknown) => Promise<unknown>
 
@@ -183,6 +185,8 @@ export const TOOLS: Tool[] = [
   auditorRunTool,
   auditorSelfReviewTool,
   auditorReleaseTool,
+  auditorPackageTool,
+  auditorVerdictTool,
 ]
 
 export const HANDLERS: Record<string, ToolHandler> = {
@@ -232,4 +236,6 @@ export const HANDLERS: Record<string, ToolHandler> = {
   rsct_auditor_run: auditorRunHandler,
   rsct_auditor_self_review: auditorSelfReviewHandler,
   rsct_auditor_release: auditorReleaseHandler,
+  rsct_auditor_package: auditorPackageHandler,
+  rsct_auditor_verdict: auditorVerdictHandler,
 }

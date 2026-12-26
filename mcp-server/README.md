@@ -131,8 +131,10 @@ It is **mandatory at every tier** and anchored mechanically at the commit gate �
   (`dist/`, `build/`, `coverage/` directly under a package root), vendored
   code, files the developer allowed without a mechanical check, and touched
   files in other languages are reported as not checked. Types are not judged.
-- The four scripts `/rsct-setup` installs (`.rsct/scripts/sanitize-permissions.js`,
-  `.rsct/scripts/edit-scope-guard.js`, `.rsct/scripts/terminal-guard.js`, `.rsct/scripts/governance-guard.js`) need no REVIEW when their bytes are exactly
+- The scripts `/rsct-setup` installs (`.rsct/scripts/sanitize-permissions.js`,
+  `.rsct/scripts/edit-scope-guard.js`, `.rsct/scripts/terminal-guard.js`, `.rsct/scripts/governance-guard.js`, and with the
+  auditor on `.rsct/scripts/auditor-agent-guard.js`, `.rsct/scripts/auditor-caller-guard.js`,
+  `.rsct/scripts/auditor-subagent-start.js`) need no REVIEW when their bytes are exactly
   the copy this `rsct-mcp` ships — shebang, the version stamp of this server, the
   shipped body; CRLF tolerated, nothing else. Any other content, path or version
   takes the path above (2.11.1).
@@ -258,7 +260,7 @@ agent's own review and what was set aside appear in the next phase dialog, and s
 | review-binding — the V and REVIEW phases stop being completable by answering nothing (#40): every finding raised needs an action, ids are validated against the stored baseline, duplicates and stale answer sets are rejected, and `rsct_phase_review_start` gains a declared `findings[]` so REVIEW has a baseline at all · rejections return `open_findings` (and `rsct_phase_status` lists them) so a resumed session can answer without re-running `_start` · the test gate treats "a completed review has no pending findings" as an invariant, which also catches a downgraded binary stamping `completed_at` without the check | ✅ ships in **v2.6.0** (39 tools, unchanged) |
 | update-check-default — the GitHub release check flips opt-IN → **opt-OUT** (#38): consent absent now means consult, so a dev who never answered stops being silent about security patches · declines become **per release** (`decline_update`), and only the release actually on offer is accepted · `RSCT_UPDATE_CHECK` env kill switch · `/rsct-setup` Phase 4.9 becomes echo-only (no question, no write) · fixes a retry storm and a future-timestamp freeze that were live for consenting users | ✅ shipped to `main`; ships in **v2.6.0** (39 tools, unchanged) |
 
-**46 tools · 5 resources · tsc strict · ESM (server and four hook scripts) ·
+**48 tools · 5 resources · tsc strict · ESM (server and seven hook scripts) ·
 tree-sitter grammars (WASM, `grammars/`) · cross-platform (Windows / macOS / Linux)**
 
 ---
@@ -327,7 +329,8 @@ Expect on stderr (single JSON line, then clean exit 0):
           "rsct_auto_persona","rsct_tutor_step","rsct_audit",
           "rsct_session_record","rsct_memory_search",
           "rsct_auditor_run","rsct_auditor_self_review",
-          "rsct_auditor_release"],
+          "rsct_auditor_release","rsct_auditor_package",
+          "rsct_auditor_verdict"],
  "resources":["rsct://decisions","rsct://architecture",
               "rsct://plan","rsct://progress"],
  "resource_templates":["rsct://knowledge/{category}"],
@@ -1422,9 +1425,10 @@ agent: `pm` at the end of V (standard and complex tasks, on the plan named by th
 files included, ignored files and `.rsct/` left out, hashed by path, status and blob).
 
 - Input: `project_root?`, `role?` (only `'acceptance'`, and only with `source`), `source?` (the branch or commit
-  a merge, push or rebase integrates, up to 256 characters; only with `role`). Without them the role comes from
-  the phase.
-- Output: `status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'plan_changed' | 'approved' | 'rejected' | 'already_audited' | 'in_progress' | 'fallback' | 'record_failed'`, `role`, `artifact_hash`, `level`, `model`, `findings`, `findings_left_out`, `previous_blocks`, `report`, `causes`, `until`, `message`.
+  a merge, push or rebase integrates, up to 256 characters; only with `role`), `subagent_failed?` (1 to 300
+  characters: only when the `rsct-auditor` subagent RSCT asked for cannot run or stopped without a verdict).
+  Without `role` and `source` the role comes from the phase.
+- Output: `status: 'off' | 'no_role' | 'not_required' | 'unreadable' | 'plan_changed' | 'approved' | 'rejected' | 'already_audited' | 'in_progress' | 'subagent' | 'no_subagent' | 'fallback' | 'record_failed'`, `role`, `artifact_hash`, `level`, `model`, `findings`, `findings_left_out`, `previous_blocks`, `report`, `causes`, `code`, `until`, `message`.
 - RSCT builds the package itself and the agent never sees it: the required body read at HEAD (the decisions,
   anti-decisions, business rules, roadmap, requirements, architecture and conventions), with the changes to
   those files not yet committed marked apart; the governance files and `contracts.json` of the universe's
@@ -1450,12 +1454,64 @@ files included, ignored files and `.rsct/` left out, hashed by path, status and 
   changed while RSCT read the change (`change_moved`), rules that do not
   fit the model's context (`too_large_body`: choose a larger model) or a change that does not (`too_large_change`,
   with the largest files), an error of the server, the daily limit, or two invalid answers. RSCT records the
-  fall (`fallback`), the subagent level is not there yet so it records that fall too, keeps a notice for the
-  developer in `~/.rsct/keys/auditor/notices.json`, and the answer sends the agent to
-  `rsct_auditor_self_review`. A call already running for the same change answers `in_progress`.
+  fall (`fallback`) and tries the `rsct-auditor` subagent (below). When that cannot run either, it records
+  that fall too, keeps a notice for the developer in `~/.rsct/keys/auditor/notices.json`, and the answer sends
+  the agent to `rsct_auditor_self_review`. A call already running for the same change answers `in_progress`.
+- **The subagent level.** When the auditor fails, RSCT writes the package to `.rsct/auditor/pending/` and
+  answers `subagent` with a one-time code (valid 30 minutes): the agent starts the `rsct-auditor` subagent
+  with the Agent tool, `subagent_type: "rsct-auditor"`, `description: "RSCT auditor"` and the code as the whole prompt, then calls
+  `rsct_auditor_run` again, which returns the subagent's verdict (`level: 2`), or `in_progress` once a subagent
+  started with the code (the same code before that, while at least 15 minutes of it are left; with less, a
+  new code).
+  The subagent reads the package with `rsct_auditor_package` and answers with `rsct_auditor_verdict`; the
+  three hooks of the subagent mode check that only that subagent, started with that code, can call them.
+  The subagent level is skipped, with its own cause, when the hooks are not registered (`hooks_missing`),
+  the definition `.claude/agents/rsct-auditor.md` is missing, changed or doubled (`definition_changed`), the
+  machine secret is missing (`no_secret`), Claude Code is older than 2.1.271 (`client_version`), the package
+  does not fit the subagent's context (`too_large_body`, `too_large_change`; the developer declares that
+  context with `rsct-mcp auditor subagent --context <tokens>`, 200,000 otherwise) or a subagent already read
+  the package of this change and stopped without a verdict (`subagent_stopped_after_package`). When the agent
+  declares the failure with `subagent_failed`, on an open or expired code or on one a hook or a tool closed,
+  the role falls to the agent's own review at once (`subagent_unavailable`, shown to the developer as declared
+  by the agent). The code also
+  closes, and the end is recorded, when it expires or a start comes with less than 10 minutes left
+  (`subagent_timeout`), when the subagent answers twice with
+  an invalid verdict (`subagent_invalid`), and when the hooks or the tools see a call they refuse: a start with
+  other parameters or a second start with the same code (`subagent_call_refused`), another `rsct-auditor`
+  started without its code while the first runs, or one code started or bound twice (`subagent_duplicate`),
+  the subagent resumed by a message (`subagent_resumed`), or a call to its tools without the hooks
+  (`no_caller`). Such a close is not a fall: before any page was read, the next run gives a new code; after a
+  page was read, the next run falls with `subagent_stopped_after_package`.
 - Tokens are estimated as characters ÷ 3, with 16,000 kept for the answer. A call can take minutes; Claude Code
   waits for it (`MCP_TOOL_TIMEOUT`). If it stops waiting while the session goes on, the server still finishes the
   call and records the verdict, and a new call for the same change answers `in_progress` until then.
+
+#### `rsct_auditor_package` (the auditor subagent reads the package, #166)
+
+Used only by the `rsct-auditor` subagent that `rsct_auditor_run` asks for; the main agent and any other
+subagent are refused by the hook that guards it.
+
+- Input: `project_root?`, `code` (the 32 hex characters of the subagent's prompt), `page` (from 1), `caller?`
+  (never filled by the model: the hook fills it, signed, inside the subagent, and a call that brings it is
+  refused).
+- Output: `status: 'off' | 'refused' | 'retry' | 'unreadable' | 'record_failed' | 'page'`, `page`, `pages`, `content`, `next`, `message`.
+- A page out of range answers `retry` with the number of pages: the subagent asks again, and the code stays
+  open.
+- The package is the one the auditor would get, cut in pages of up to 40,000 characters; page 1 holds the
+  instructions and the schema of the verdict. Each page served is recorded with the subagent that read it.
+
+#### `rsct_auditor_verdict` (the auditor subagent answers, #166)
+
+Used only by the `rsct-auditor` subagent, after it read every page with `rsct_auditor_package`.
+
+- Input: `project_root?`, `code`, `verdict` (one object, the schema the first page gives), `caller?` (as in
+  `rsct_auditor_package`).
+- Output: `status: 'off' | 'refused' | 'retry' | 'unreadable' | 'record_failed' | 'invalid' | 'fallback' | 'recorded'`, `error`, `decision`, `message`.
+- The verdict is accepted only after every page was read by the same subagent (before that it answers `retry`
+  and names the pages missing), and is checked as the
+  auditor's: a block counts only when it quotes a rule word for word. One invalid verdict gets one more try; a
+  second ends the subagent level (`fallback`). The verdict is recorded with `level: 2`, the report goes to
+  `.rsct/reports/`, and a rejection locks the phase as the auditor's does.
 
 #### `rsct_auditor_self_review` (the agent does the role itself, #166)
 
@@ -1988,6 +2044,25 @@ not to reach the change another way (the browser, Claude in Chrome, computer use
 a terminal command or an artifact); the guard sees only Notion tool calls, so that sentence and
 the developer are what stop those routes. ADR-057 lists its limits.
 
+### The auditor subagent's hooks (#166)
+
+Three standalone Node CLIs, `dist/scripts/auditor-agent-guard.js`, `auditor-caller-guard.js` and
+`auditor-subagent-start.js`, that `/rsct-setup` installs only with the auditor on (ADR-064). Each loads only
+Node's own modules before its first check, so a call that is not the auditor's passes in milliseconds, and
+the auditor off lets every call through without reading.
+
+- `auditor-agent-guard.js`, PreToolUse `^(Agent|Task|SendMessage)$`: the `rsct-auditor` subagent starts only
+  with an open code as its whole prompt, only `prompt`, `description`, `subagent_type` and
+  `run_in_background`, and the description `RSCT auditor` when one is given; no message reaches it while its
+  code is open.
+- `auditor-subagent-start.js`, SubagentStart on `rsct-auditor`: binds the subagent's `agent_id` to its code,
+  and closes the code when the subagent is resumed, or when another `rsct-auditor` starts with no code
+  waiting for it (a skill fork or a workflow). It never refuses.
+- `auditor-caller-guard.js`, PreToolUse `^mcp__rsct__rsct_auditor_(package|verdict)$`: only the bound
+  subagent reaches the two tools; the hook adds the signed `caller` they check.
+- Registered with `|| exit 2` and `onFailure: "block"`, like the other guards: a script that cannot run
+  refuses every Agent, Task and SendMessage call and every call to the two tools, until `/rsct-setup` repairs it.
+
 ### Audit log
 
 All §C-gated tools and the SessionStart hook write structured JSONL
@@ -2221,8 +2296,14 @@ change where the code is sent. It lives in `~/.rsct/keys/auditor/`, a folder the
   fingerprint of the key. A changed field or a new key asks again, a server on `localhost` included, and so
   does a configuration approved before: each `set` clears the approvals.
 - Plain `http://` is accepted only for `localhost`, `127.x`, `::1` and the hosts marked as local (the
-  Windows address seen from WSL in NAT mode, for example). A local host never goes through a proxy;
+  Windows address seen from WSL in NAT mode, for example; that address can change when Windows restarts, and the
+  call then fails and falls to the next level until the address is set again). A local host never goes through a proxy;
   `HTTPS_PROXY` and `NO_PROXY`, with its port, apply to the rest.
+- `rsct-mcp auditor subagent --context <tokens>` declares the context window of the model the Claude Code
+  session uses, from 32,000 to 2,000,000 tokens, for the `rsct-auditor` subagent (ADR-064); `--reset` removes
+  it. It saves to `~/.rsct/keys/auditor/subagent.json`, needs a terminal and never approves: the next audit
+  that can open a window asks the developer, and until then, in run alone or with no desktop dialog, the
+  subagent's context is 200,000. `show` prints the value and whether it is approved.
 - `anthropic` calls `POST /v1/messages` with `anthropic-version: 2026-10-21` and never sends a temperature.
   `openai-compatible` calls `POST {address}/chat/completions` and sends `Authorization` only with a key.
   An error carries the failure, the HTTP status and a short code, never the key or the answer's text.
@@ -2400,7 +2481,7 @@ companion install (`bash scripts/install.sh`) and after
 
 - [ ] M1 validation gate signed off (per progress_rsct-mcp-v1.md).
 - [ ] `rsct-mcp` on PATH and `node dist/index.js < /dev/null` prints the
-      ready log including all 13 M1+M2 tool names (the full catalog is 46 now).
+      ready log including all 13 M1+M2 tool names (the full catalog is 48 now).
 - [ ] `/rsct-setup` re-run in the test project; Phase 4.V reports either
       "Installed RSCT SessionStart sanitizer hook" (fresh) or "already
       present — no change" (idempotent).

@@ -9,18 +9,25 @@ import {
   DEFAULT_TIMEOUT_REMOTE_S,
   HOST_SHAPE,
   MODEL_SHAPE,
+  SUBAGENT_DEFAULT_CONTEXT,
+  SUBAGENT_MAX_CONTEXT,
+  SUBAGENT_MIN_CONTEXT,
   auditorApprovalHash,
   auditorHome,
   checkAuditorConfig,
   isAuditorConfigApproved,
+  isSubagentContextApproved,
   parseBaseUrl,
   readAuditorConfig,
   readAuditorKey,
   readAuditorRemoval,
   readDailyUsage,
+  readSubagentContext,
   removeAuditorConfig,
+  removeSubagentContext,
   takeDailyCall,
   writeAuditorConfig,
+  writeSubagentContext,
   type AuditorConfig,
   type AuditorOutputMode,
   type AuditorProviderName,
@@ -49,8 +56,10 @@ const USAGE = [
   '       rsct-mcp auditor show   show the configuration, never the key',
   '       rsct-mcp auditor test   send a fixed test request, with no project data, to the configured model',
   '       rsct-mcp auditor off    remove the configuration and the key from this machine',
+  `       rsct-mcp auditor subagent --context <n>   set the context window, in tokens, of the model behind the Claude Code subagent auditor (${SUBAGENT_MIN_CONTEXT} to ${SUBAGENT_MAX_CONTEXT})`,
+  `       rsct-mcp auditor subagent --reset         go back to the default of ${SUBAGENT_DEFAULT_CONTEXT} tokens`,
   '',
-  'The configuration lives in ~/.rsct/keys/auditor/. The first time RSCT uses a new configuration, a window asks you to approve it.',
+  'The configuration lives in ~/.rsct/keys/auditor/. The first time RSCT uses a new configuration or a new subagent context window, a window asks you to approve it.',
   '',
 ].join('\n')
 
@@ -189,14 +198,24 @@ function noAuditor(io: AuditorIO): string {
   return `No auditor is configured on this machine${when}. \`rsct-mcp auditor set\` configures one.`
 }
 
+function subagentLine(io: AuditorIO): string {
+  const read = readSubagentContext(io.home)
+  const label = 'Subagent context window'
+  if (read.kind === 'absent') return `${label}: not set: ${SUBAGENT_DEFAULT_CONTEXT} is used`
+  if (read.kind === 'bad') return `${label}: the file at ${read.path} is not used (${read.reason}): ${SUBAGENT_DEFAULT_CONTEXT} is used`
+  const approved = isSubagentContextApproved(read.canonical, io.home)
+  return `${label}: ${read.tokens} tokens, ${approved ? 'approved on this machine' : `not approved yet (a window asks the first time RSCT uses it; until then ${SUBAGENT_DEFAULT_CONTEXT} is used)`}`
+}
+
 function show(io: AuditorIO): number {
   const read = readAuditorConfig(io.home)
   if (read.kind === 'absent') {
-    io.stdout.write(`${noAuditor(io)}\n`)
+    io.stdout.write(`${noAuditor(io)}\n${subagentLine(io)}\n`)
     return 0
   }
   if (read.kind === 'invalid') {
     io.stderr.write(`The auditor configuration at ${read.path} is invalid (${read.reason}). \`rsct-mcp auditor set\` replaces it.\n`)
+    io.stdout.write(`${subagentLine(io)}\n`)
     return 1
   }
   const c = read.config
@@ -215,6 +234,7 @@ function show(io: AuditorIO): number {
     `Calls today: ${used === null ? 'unreadable' : used} of ${c.daily_limit}`,
     `Hosts marked as local: ${c.local_hosts.length === 0 ? 'none' : c.local_hosts.join(', ')}`,
     `Approved on this machine: ${(key.kind === 'key' || key.kind === 'absent') && isAuditorConfigApproved(auditorApprovalHash(c, key.kind === 'key' ? key.key : null), io.home) ? 'yes' : 'not yet (a window asks the first time RSCT uses it)'}`,
+    subagentLine(io),
   ]
   io.stdout.write(`${lines.join('\n')}\n`)
   return 0
@@ -248,14 +268,57 @@ function off(io: AuditorIO): number {
   return kept.length > 0 || typeof mark === 'object' ? 1 : 0
 }
 
+function subagent(io: AuditorIO, rest: readonly string[]): number {
+  if (rest[0] === '--reset') return resetSubagent(io)
+  const text = rest[1] ?? ''
+  const tokens = Number(text)
+  if (!/^\d+$/.test(text) || tokens < SUBAGENT_MIN_CONTEXT || tokens > SUBAGENT_MAX_CONTEXT) {
+    throw new Stop(1, `The context window must be a whole number of tokens from ${SUBAGENT_MIN_CONTEXT} to ${SUBAGENT_MAX_CONTEXT}. Nothing was saved.`)
+  }
+  let path: string
+  try {
+    path = writeSubagentContext(tokens, io.home)
+  } catch (err) {
+    throw new Stop(1, `Saving failed: ${err instanceof Error ? err.message : String(err)}.`)
+  }
+  io.stdout.write(`Saved the subagent context window, ${tokens} tokens, to ${path}.\n`)
+  io.stdout.write(`The first time RSCT uses it, a window asks you to approve it. Until you approve it, RSCT uses ${SUBAGENT_DEFAULT_CONTEXT} tokens.\n`)
+  return 0
+}
+
+function resetSubagent(io: AuditorIO): number {
+  const { removed, kept } = removeSubagentContext(io.home)
+  for (const k of kept) io.stderr.write(`Not removed: ${k.path} (${k.reason}).\n`)
+  if (removed.length === 0 && kept.length === 0) {
+    io.stdout.write(`No subagent context window to remove. RSCT uses ${SUBAGENT_DEFAULT_CONTEXT} tokens.\n`)
+    return 0
+  }
+  for (const path of removed) io.stdout.write(`Removed ${path}.\n`)
+  if (kept.length > 0) return 1
+  io.stdout.write(`RSCT is back to ${SUBAGENT_DEFAULT_CONTEXT} tokens for the subagent.\n`)
+  return 0
+}
+
+function usageError(sub: string, rest: readonly string[]): string | null {
+  if (!['set', 'show', 'test', 'off', 'subagent'].includes(sub)) return `Unknown subcommand ${sub}.`
+  if (sub !== 'subagent') return rest.length > 0 ? 'Too many arguments.' : null
+  const [option, ...values] = rest
+  if (option === undefined) return 'Missing option: subagent takes --context <n> or --reset.'
+  if (option === '--reset') return values.length > 0 ? 'Too many arguments.' : null
+  if (option !== '--context') return `Unknown option ${option}.`
+  if (values.length === 0) return 'Missing value for --context.'
+  return values.length > 1 ? 'Too many arguments.' : null
+}
+
 export async function runAuditor(args: readonly string[], io: AuditorIO): Promise<number> {
   const [sub, ...rest] = args
   if (sub === '--help' || sub === '-h' || sub === 'help') {
     io.stdout.write(USAGE)
     return 0
   }
-  if (sub === undefined || !['set', 'show', 'test', 'off'].includes(sub) || rest.length > 0) {
-    io.stderr.write(`${sub === undefined ? 'Missing subcommand.' : rest.length > 0 ? 'Too many arguments.' : `Unknown subcommand ${sub}.`}\n${USAGE}`)
+  const usage = sub === undefined ? 'Missing subcommand.' : usageError(sub, rest)
+  if (sub === undefined || usage !== null) {
+    io.stderr.write(`${usage}\n${USAGE}`)
     return 2
   }
   if (sub === 'show') return show(io)
@@ -263,6 +326,7 @@ export async function runAuditor(args: readonly string[], io: AuditorIO): Promis
   try {
     if (sub === 'set') return await set(io)
     if (sub === 'test') return await test(io)
+    if (sub === 'subagent') return subagent(io, rest)
     return off(io)
   } catch (err) {
     if (!(err instanceof Stop)) throw err
