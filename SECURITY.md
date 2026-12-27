@@ -96,7 +96,7 @@ approved in an OS dialog, sends the audit package to that address: the project f
 when the governance lives in Notion, its whole text; the plan and spec files of the task; the change of the
 phase (for the acceptance, the diff of the commits it brings, with their subjects); and, with the project memory
 on, the facts the team recorded in `documentation/knowledge/` and in its session records that match the change.
-`CLAUDE.md` is not sent as a rule; a change to it goes in the diff like any other file. Before it leaves the machine, lines that look like credentials are masked, and files named `.env*`,
+`CLAUDE.md` is not sent as a rule; a change to it goes in the diff like any other file. Before it leaves the machine, values that look like credentials are masked (a whole line only inside a private key block), and files named `.env*`,
 `*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` go by name only (#166). The address is
 `https://`; plain `http://` is accepted only for this machine (`localhost`) or a host the developer marked as
 local in `rsct-mcp auditor set`, and such a host on the network receives the package unencrypted (ADR-062).

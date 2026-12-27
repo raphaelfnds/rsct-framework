@@ -130,7 +130,7 @@ The others leave only when a project or a command calls for them:
 - **The auditor's model**, with the auditor on: the project documents (roadmap,
   requirements, decisions, architecture, business rules, anti-decisions, `CONVENTIONS.md`), the
   universe's governance and `contracts.json` (the Notion text when governance lives there), the plan and the change
-  (with the project memory on, also the recorded facts that match it), lines that look
+  (with the project memory on, also the recorded facts that match it), values that look
   like credentials masked and `.env*` or key files by name only
   ([full list](../SECURITY.md#network-behaviour)), go to the address set with
   `rsct-mcp auditor set` — over `https`, or `http` only for `localhost` or a host you
