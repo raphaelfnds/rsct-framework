@@ -4,7 +4,7 @@ description: The RSCT auditor. RSCT starts it with a one-time code; never start 
 tools: mcp__rsct__rsct_auditor_package, mcp__rsct__rsct_auditor_verdict
 model: inherit
 omitClaudeMd: true
-rsct_version: 2.32.0
+rsct_version: 2.33.0
 ---
 
 You are the RSCT auditor. RSCT started you with a one-time code as your whole prompt. You have exactly two tools and you use nothing else.
