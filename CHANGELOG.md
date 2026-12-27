@@ -12,6 +12,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **What the audit package masks:** `SECURITY.md`, `README.md`, `docs/getting-started.md`, `mcp-server/README.md`
+  and `rules/E-secrets-leak.md` said that lines that look like credentials are masked; RSCT masks the values that
+  look like credentials, and a whole line only inside a private key block. A project set up earlier receives the
+  corrected rule when `/rsct-setup` runs again, unless its copy of that section was edited after install or RSCT
+  cannot prove it wrote it: setup lists such a section and replaces it only when the developer names it.
+
 ## [2.33.0] - 2026-12-27
 
 ### Added

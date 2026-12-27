@@ -93,7 +93,7 @@ plan whose commits they bring. Only you release a rejection, in a dialog:
 `rsct_auditor_release` for a phase, the dialog of the merge, push or rebase for an
 acceptance. What leaves the machine: the project documents (roadmap, requirements, decisions, architecture, business rules,
 anti-decisions, `CONVENTIONS.md`), the universe's governance and `contracts.json` (the Notion text when governance lives there), the plan and the
-change (with the project memory on, also the recorded facts that match it), lines that look like credentials masked,
+change (with the project memory on, also the recorded facts that match it), values that look like credentials masked,
 to the address you configured ([full list](SECURITY.md#network-behaviour)). When the auditor cannot run, the
 `rsct-auditor` subagent of Claude Code and then the agent's own review take the role,
 said as such. See
@@ -884,7 +884,7 @@ for them:
   (roadmap, requirements, decisions, architecture, business rules, anti-decisions, `CONVENTIONS.md`),
   the universe's governance and `contracts.json` (the Notion text when governance lives there), the plan and the
   change of the phase (with the project memory on, also the recorded facts that match
-  it), lines that look like credentials masked
+  it), values that look like credentials masked
   ([full list](SECURITY.md#network-behaviour)), go to the address set with `rsct-mcp auditor set` on this machine, over
   `https`, or `http` only for `localhost` or a host marked as local, which can be
   another machine on your network that then receives the package unencrypted.

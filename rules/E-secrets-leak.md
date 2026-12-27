@@ -80,7 +80,7 @@ Three kinds of request, and only the first runs by default:
    (roadmap, requirements, decisions, architecture, business rules,
    anti-decisions, `CONVENTIONS.md`), the universe's governance and `contracts.json` (the Notion text when governance lives
    there), the plan and the change (with the project memory on, also the
-   recorded facts that match it), lines that look like credentials masked,
+   recorded facts that match it), values that look like credentials masked,
    private files by name only; the full list is in RSCT's SECURITY.md,
    https://github.com/raphaelfnds/rsct-framework/blob/main/SECURITY.md#network-behaviour — to the address
    set with `rsct-mcp auditor set`. It is `https`;

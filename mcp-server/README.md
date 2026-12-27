@@ -1465,10 +1465,10 @@ files included, ignored files and `.rsct/` left out, hashed by path, status and 
   fetched default branch (`refs/rsct/default`, or HEAD, said as such), or the whole of the Notion governance;
   the plan; the change; the blocks of the last rejection; and, with the project memory on, the facts it holds,
   in the room left. Each part sits between markers drawn at random for each call.
-- Before anything leaves the machine, each line that looks like a credential is masked and files named
-  `.env*`, `*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` are sent by name only; binary
-  files and nested repositories too. The report says which lines were masked. The universe is the one
-  `.rsct.json` names at HEAD.
+- Before anything leaves the machine, each value that looks like a credential is masked (a whole line only
+  inside a private key block) and files named `.env*`, `*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc`
+  or `.netrc` are sent by name only; binary files and nested repositories too. The report says which lines were
+  masked. The universe is the one `.rsct.json` names at HEAD.
 - A finding blocks only when it quotes, word for word, a rule of the package (spaces aside) and names that
   rule; otherwise it becomes a note, and a rejection without a block becomes an approval. For `pm`, the
   roadmap item has to be the one the plan names. The next audit of the same role carries the blocks of the
