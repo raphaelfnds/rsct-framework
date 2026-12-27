@@ -32,7 +32,20 @@ newest one (`mcp-server/README.md`, "Audit log").
 
 ## Network behaviour
 
-RSCT itself sends **one** kind of request, and only from the update check:
+RSCT's own web requests go to three places, and only the first is on by default:
+
+1. **GitHub**, for the update check below.
+2. **The Notion API** (`api.notion.com`), with the developer's own key, when the
+   organization keeps its governance in Notion.
+3. **The auditor's address**, the endpoint the developer configured on the machine,
+   in a project that turns the auditor on, or when the developer runs `rsct-mcp auditor set`,
+   `test` or `eval`.
+
+The requests to Notion, and to an auditor host that is neither this machine nor marked as
+local, go through the proxy in `HTTPS_PROXY` (or `ALL_PROXY`), except for the hosts in
+`NO_PROXY`.
+
+The update check sends one request:
 
 ```
 GET https://api.github.com/repos/raphaelfnds/rsct-framework/releases/latest
@@ -55,9 +68,18 @@ The other connections are made by git, to remotes you configured, and by the Git
 organization universe that has a remote, RSCT runs `git fetch` in the universe's folder: at session start and,
 in a `multi-repo` project, before each commit, push and merge. None runs before you approve that address in an
 OS dialog, and it only reads (ADR-055). `rsct_request_push` reaches the remote it was asked
-to push to: a `git push --dry-run` before its dialog, and the push after your Yes. `rsct_capture_issue` in `create`
+to push to: the push after your Yes, and, before its dialog, a `git push --dry-run` when a protected branch has
+no remote-tracking ref. `rsct_capture_issue` in `create`
 mode runs `gh`: it reads the repository's labels and issue types before its dialog, and creates the issue
-after your Yes.
+after your Yes. `/rsct-universe`, when it links a project with remote-only access, runs `gh api` to read the universe's `.universe.json`.
+
+Since v2.31.0, when the organization keeps its governance in Notion, RSCT reads it from `api.notion.com` with
+the key the developer saved on the machine with `rsct-mcp notion-key`, and it only reads. The reads come from
+`rsct-mcp notion-key` itself (it walks the pages under the governance root page and records their ids), from
+`rsct_get_universe`, from the auditor (since v2.33.0), which puts the whole governance text in its package, and from the
+governance guard hook: when an agent's Notion tool call would write to a page that is not on the recorded list,
+the hook asks Notion, with that key, whether the key can see that page. With no key saved for the root page,
+nothing is sent to Notion, apart from the one read `rsct-mcp notion-key` makes to test a key before saving it (ADR-056, ADR-057, ADR-058).
 
 `rsct-mcp auditor set` and `rsct-mcp auditor test`, run by the developer in their own terminal, send one fixed
 request with no project data to the auditor address the developer typed (#166). `rsct-mcp auditor eval`, also in
@@ -68,20 +90,59 @@ status RSCT gives no meaning of its own) or a reply with no answer RSCT can read
 audits below, as any approval of the configuration does, and the window says so.
 
 `rsct_auditor_run`, only in a project that turns the auditor on and only with a configuration the developer
-approved in an OS dialog, sends the audit package (the project's rules, the plan and the change) to that
-address. Before it leaves the machine, lines that look like credentials are masked, and files named `.env*`,
-`*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` go by name only (#166).
+approved in an OS dialog, sends the audit package to that address: the project files `documentation/roadmap.md`, `requirements.md`,
+`decisions.md`, `architecture.md`, `knowledge/anti-decisions.md` and `knowledge/business-rules.md`, and
+`CONVENTIONS.md`, with their uncommitted changes; the universe's `contracts.json` and its governance files, or,
+when the governance lives in Notion, its whole text; the plan and spec files of the task; the change of the
+phase (for the acceptance, the diff of the commits it brings, with their subjects); and, with the project memory
+on, the facts the team recorded in `documentation/knowledge/` and in its session records that match the change.
+`CLAUDE.md` is not sent as a rule; a change to it goes in the diff like any other file. Before it leaves the machine, lines that look like credentials are masked, and files named `.env*`,
+`*.pem`, `*.key`, `*.p12`, `id_*` with no dot, `.npmrc` or `.netrc` go by name only (#166). The address is
+`https://`; plain `http://` is accepted only for this machine (`localhost`) or a host the developer marked as
+local in `rsct-mcp auditor set`, and such a host on the network receives the package unencrypted (ADR-062).
+`local_only` in `.rsct.json` restricts only this address: when it refuses, the role falls to the
+`rsct-auditor` subagent below, and the package goes to the model of the Claude Code session.
 
 Where the project has the auditor's subagent mode and that auditor cannot do the role, `rsct_auditor_run` hands
 the same package, masked the same way, to the `rsct-auditor` subagent of the Claude Code session, through
-`rsct_auditor_package`: it reaches the model that session already uses, and RSCT opens no connection for it.
+`rsct_auditor_package`: it reaches the model that session already uses, and RSCT opens no connection for it (with the governance in Notion, the package is still built from a read of `api.notion.com`).
+When the auditor of the machine was tried first and failed after the call (a timeout, a server error, an answer
+RSCT cannot read), the package may already have reached its address.
 The package waits in `.rsct/auditor/pending/` (out of git) until its code is used or closed. The context the
 developer declares for that subagent (`rsct-mcp auditor subagent`) is kept in
 `~/.rsct/keys/auditor/subagent.json` and holds no secret (#166, ADR-064).
 
-Nothing else in the framework opens a network connection. The install-drift check
-(`lib/version-drift.ts`) is a purely local comparison and is deliberately kept in a
-separate module for that reason.
+Those are all the connections: nothing else in the framework opens one. The
+install-drift check (`lib/version-drift.ts`) is a purely local comparison and is
+deliberately kept in a separate module for that reason.
+
+## Secrets RSCT stores
+
+RSCT keeps its secrets on the machine, never in a project:
+
+- `~/.rsct/keys/notion/` — the Notion key saved by `rsct-mcp notion-key`, per governance
+  root page, a key file and a file with the list of the page ids found under it.
+- `~/.rsct/keys/auditor/` — the auditor's configuration, the provider's key, the
+  machine secret that signs the auditor's records, the approvals given in the OS
+  dialog, and the evaluation results (`eval.json`), among others.
+
+Outside Windows the folders are created with mode 700 and the files with mode 600.
+`/rsct-setup` adds `Read(~/.rsct/keys/**)` to `permissions.deny` in the project's
+`.claude/settings.json`, and the terminal guard refuses a command that names that
+folder, or that reads, copies or archives `~/.rsct` or a folder above it recursively
+(ADR-056). Both hold only in a project where `/rsct-setup` ran with `rsct-mcp` installed, and the guard refuses
+only the command forms it recognizes (ADR-056, "What is given up, by name"). `scripts/uninstall-framework.sh` deletes `~/.rsct` with these files in it;
+copy them elsewhere first if you still need them.
+
+## Known limits
+
+The guards stop the habits of an agent, not an adversary. The agent runs as your user:
+a script it writes and then runs is not read by the terminal guard (ADR-028), and a
+shell it starts can write the state under `.rsct/`. For the terminal guard, a form an
+agent writes by habit is fixed, and a form that only an intent to evade would produce
+becomes a named limit (ADR-051). Many decisions in `docs/decisions.md` list what they
+do not cover under **"What is given up, by name"**; ADR-056 does it for the keys
+folder above.
 
 ## Scope notes
 

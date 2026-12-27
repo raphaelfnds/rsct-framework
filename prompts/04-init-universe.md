@@ -135,8 +135,8 @@ source path manually.
 
 ### 1.6 — Where this universe keeps its governance
 
-An organization keeps its governance in the universe, in git (the default), or in
-Notion. `governance` in `.universe.json` records it. Set `TARGET` to the folder
+An organization keeps its governance in the universe's git repository (the default)
+or in Notion. `governance` in `.universe.json` records it. Set `TARGET` to the folder
 found in 1.2 (or the current folder, inside a universe); leave it empty when there
 is none yet.
 
@@ -527,7 +527,7 @@ Next steps for the developer:
        - docs/governance/document-control.md
      [governance in Notion] Follow "Governance in Notion — who does what" below.
   2. Add diagrams as .drawio files in docs/diagrams/.
-  3. From any project of [ORG_SLUG]:
+  3. In each project of [ORG_SLUG]: /rsct-setup (where it never ran), then
        /rsct-universe
      This wires the project's CLAUDE.md to this universe.
   4. To register an application:

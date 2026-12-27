@@ -64,10 +64,16 @@ in its own terminal, and `governance-guard.js` refuses a Notion write on the
 org's governance. This message means one
 of them is not doing its job. It never blocks anything.
 
+With the auditor on, setup also installs the three scripts of its subagent mode:
+`auditor-agent-guard.js`, `auditor-caller-guard.js` and `auditor-subagent-start.js`.
+This message never names them: a problem with them follows it, or comes alone,
+as a suggestion (see "Every Agent call is refused by the hook of the subagent
+mode" below).
+
 The message says which failure mode it found:
 
 - **"every Claude Code hook is switched off ("disableAllHooks": true in …)"** —
-  a settings file turns every hook off, the four RSCT ones included. Claude Code
+  a settings file turns every hook off, every RSCT one included (four, seven with the auditor on). Claude Code
   reads `.claude/settings.local.json` first, then `.claude/settings.json`, then
   `~/.claude/settings.json` (RSCT does not read a user folder moved with
   `CLAUDE_CONFIG_DIR`); the message names the file whose value wins. Remove
@@ -80,15 +86,16 @@ The message says which failure mode it found:
   edited.
 - **"`X` is installed, but Claude Code 2.1.295 and later drop the whole settings
   file its hook entry is in"** — a guard entry there has an `onFailure` other than
-  `"block"` or `"continue"`, and no hook of that file loads. RSCT checks the two
-  guard entries only: the same mistake in a hook of your own drops the file too,
+  `"block"` or `"continue"`, and no hook of that file loads. RSCT checks only the
+  entries of the edit, terminal and governance guards and the three of the
+  auditor: the same mistake in a hook of your own drops the file too,
   and Claude Code reports it as a Settings Error when an interactive session starts.
 
 - **"`X` is not installed"** — the file is not under `.rsct/scripts/`. Usually
   the project was set up before that script existed, or before the `rsct-mcp`
-  companion was installed. If a guard's hook entry is still there, every edit or
-  every terminal command it covers is refused — see "Every terminal command, or
-  every edit, is refused" below.
+  companion was installed. If a guard's hook entry is still there, every edit,
+  terminal command or Notion tool it covers is refused — see "Every terminal
+  command, every edit, or every Notion tool is refused" below.
 - **"`X` is installed, but no `<event>` entry pointing at it was found"** — the
   file is there, but nothing runs it. A script without its hook enforces exactly
   nothing, which is why this ranks the same as a missing file. Usually a
@@ -113,7 +120,9 @@ Fix, for all but the first:
 If it survives that:
 
 - `ls .rsct/scripts/` should list `sanitize-permissions.js`,
-  `edit-scope-guard.js`, `terminal-guard.js`, `governance-guard.js` and a small `package.json`. If they are missing,
+  `edit-scope-guard.js`, `terminal-guard.js`, `governance-guard.js` and a small `package.json`
+  (with the auditor on, also `auditor-agent-guard.js`, `auditor-caller-guard.js` and
+  `auditor-subagent-start.js`). If they are missing,
   `/rsct-setup` could not find the `rsct-mcp` companion to copy them from — it
   takes them only through the link the installer creates in `npm root -g`, so a
   server registered by absolute path, run via `npx`, or present there as a plain
@@ -126,7 +135,11 @@ If it survives that:
   `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/edit-scope-guard.js" || exit 2`,
   matcher `^(Bash|PowerShell|Monitor)$` with the same command for
   `terminal-guard.js`, and matcher `[Nn][Oo][Tt][Ii][Oo][Nn]` with the same command for
-  `governance-guard.js`, all with `"onFailure": "block"`. Any of them may live in `.claude/settings.local.json`
+  `governance-guard.js`, all with `"onFailure": "block"`. With the auditor on, three more in the
+  same form: `hooks.PreToolUse` matchers `^(Agent|Task|SendMessage)$` for `auditor-agent-guard.js`
+  and `^mcp__rsct__rsct_auditor_(package|verdict)$` for `auditor-caller-guard.js`, and a
+  `hooks.SubagentStart` entry, matcher `[Rr][Ss][Cc][Tt]-[Aa][Uu][Dd][Ii][Tt][Oo][Rr]`, for
+  `auditor-subagent-start.js`. Any of them may live in `.claude/settings.local.json`
   instead — RSCT accepts both.
 
 **"The hook entry has no "onFailure": "block""** is a suggestion, not this
@@ -177,8 +190,8 @@ an edit of `.rsct.json` that sets `database_guard` or `database_test_guard` to
 either file whose old text is not in the file exactly as written (since 2.22.0 —
 the guard cannot tell what it would write; quote the file exactly),
 and a fault inside the guard (`guard_failed` — the edit did not run; make it
-yourself, and if every edit is refused see "Every terminal command, or every
-edit, is refused" below).
+yourself, and if every edit is refused see "Every terminal command, every edit,
+or every Notion tool is refused" below).
 
 Since 2.24.1 more refusals hold everywhere, and a malformed `.rsct.json` no longer turns them off, for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`:
 
@@ -189,7 +202,10 @@ Since 2.24.1 more refusals hold everywhere, and a malformed `.rsct.json` no long
   hook scripts each project copies (update it with the installer) — an `rsct-mcp` launcher of any
   extension or an `rsct-mcp` package folder (since 2.24.2), and a configured audit log. Since 2.24.2
   each path is judged as written and as its real path, so a link does not change the answer;
-- `rsct_config` — a write that leaves a `.rsct.json` the server rejects (unparseable, or outside its schema), or unparseable where it parsed before, or that changes its `audit` key;
+- `rsct_config` — a write that turns a `.rsct.json` the server accepts into one it rejects (outside its schema), or leaves it unparseable where it parsed before, or that changes its `audit` key;
+  since #165, one that switches the project memory off (`memory.enabled`); since #166, one that switches the
+  auditor off, takes a tier out of it, or changes its `local_only` or `require_eval`; and, since #164, one that takes a
+  Notion governance root out of `universe.notion_roots`, or changes a list there that RSCT cannot read;
 - `claude_settings` — `.mcp.json`, `.claude.json`, managed settings and plugin files, whole; any hook
   entry, or a key that runs a command or loads servers or plugins (`statusLine`, `apiKeyHelper`,
   `enabledPlugins`, `enableAllProjectMcpServers` and the rest), in `.claude/settings.json` and
@@ -199,7 +215,10 @@ Since 2.24.1 more refusals hold everywhere, and a malformed `.rsct.json` no long
   `CLAUDE_CONFIG_DIR` names counts as a `.claude` folder for all of these (an empty value counts as
   unset; a relative one is read against the hook's folder and the project folder). Since #164, also
   a write that takes `Read(~/.rsct/keys/**)` out of `permissions.deny`, changes it, or leaves a file
-  that held it unreadable: that rule keeps the agent out of the keys saved for RSCT.
+  that held it unreadable: that rule keeps the agent out of the keys saved for RSCT. Since #166, with
+  the auditor on, also any write to `rsct-auditor.md` under a `.claude/agents` folder (the definition
+  of the auditor subagent), and to an agent, skill or command file whose front matter names
+  `rsct-auditor` before or after the write.
 
 Make those edits yourself: adding an MCP server, a plugin, a hook or a status line is the
 developer's own edit.
@@ -518,8 +537,8 @@ If your project genuinely wants longer messages, set a number in `.rsct.json`:
 { "commit_message_max_lines": 30 }
 ```
 
-Note the value is a **number**, not a string — `"30"` in quotes is rejected by
-the config schema.
+Note the value is a **number**, not a string — `"30"` in quotes is ignored, and
+the default of 15 applies.
 
 ## A commit is refused with `secrets_unreadable`, `staged_paths_unreadable`, `staged_state_unreadable` or `staged_changed`
 
@@ -921,6 +940,16 @@ The auditor could not do the role, and the work goes on with your own review (`r
   is writing to the files.
 - `too_large_body`: the project's rules alone do not fit the model's context; choose a model with a larger
   context. `too_large_change`: the change does not fit; the message names its largest files.
+- `approval_store`, `quota_store`: the approval just given, or today's call count, could not be saved or
+  read in `~/.rsct/keys/auditor/` on this machine, most often because another RSCT process held its lock or
+  a file there cannot be read or written. Try again; if it stays, look at that folder in your own terminal.
+  `rsct-mcp auditor test` takes a call from the count but saves no approval, so it can show `quota_store`,
+  never `approval_store`.
+- `proxy`, `proxy_unsupported`, `certificate`: this machine's way out, not the server. The proxy in
+  `HTTPS_PROXY` (or `ALL_PROXY`) refused or dropped the connection, or is not an `http://` or `https://`
+  address; this Node version cannot send the call through a proxy (the detail names the versions that can);
+  or the TLS certificate of the server, or of a proxy in front of it, is not trusted (if a company proxy
+  inspects TLS, point `NODE_EXTRA_CA_CERTS` at its certificate).
 - Any other cause is the server's (address, key, limit, time, invalid answers); `rsct-mcp auditor test`
   shows it.
 
@@ -1037,6 +1066,22 @@ command again.
 
 The same answer comes for any command that names Claude Code's project folders and something else called
 `memory`. Run the two parts as separate commands.
+
+## "[rsct] Edit blocked (project_memory)"
+
+With the project memory on (`"memory": { "enabled": true }` in `.rsct.json`), the edit guard asks you before
+a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` that changes project memory: a file in a Claude Code memory
+folder (`~/.claude/projects/<project>/memory/`, for any project), or a `docs/decisions.md`,
+`documentation/decisions.md` or file under `documentation/knowledge/` in the project. Later sessions read
+those files as true, so approve only what you want to stay. Two cases are refused instead of asked:
+
+- **"the text this write adds to … looks like it holds a credential, and the project memory never keeps
+  one"** — a line the write adds matches the check that stops a commit with a credential
+  (`secrets_extra_patterns` included). Write it without the value; if it is not a credential, make the
+  edit yourself.
+- **"… is project memory, which needs the developer's answer, and …"** — the permission mode cannot ask
+  you: `dontAsk`, or `auto` for a decisions or knowledge file outside the folders the session works in.
+  Change the permission mode for that step, or make the edit yourself.
 
 ## A push or a merge is refused with `universe_not_synced`
 

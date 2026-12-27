@@ -101,6 +101,28 @@ the dev answers. Stage exactly the reviewed bytes: an edit after the
 REVIEW needs a new REVIEW, and a pre-commit hook that slips in
 unreviewed code blocks further commits (review_drift) until one runs.
 
+**Auditor (only with `"auditor": { "enabled": true }` in .rsct.json, for
+the tiers in auditor.tiers)**: before rsct_phase_verification_complete,
+rsct_phase_test_complete and rsct_phase_review_complete, call
+rsct_auditor_run — those phases close only with the record of their role
+(pm, only for standard and complex; qa; reviewer) for the plan or change
+as it is now
+(auditor_verdict_missing / auditor_rejected). rsct_phase_code_start
+freezes the plan (after a V, only with its pm verdict); a plan changed
+after it refuses the later phases (auditor_plan_changed). When the auditor
+cannot do the role, do what its answer says: start the rsct-auditor
+subagent with the one-time code, or, as the last resort,
+rsct_auditor_self_review. rsct_auditor_package and rsct_auditor_verdict
+are that subagent's alone. Only the developer releases a rejection
+(rsct_auditor_release, OS dialog). A merge, a push to a branch and a
+rebase or squash of a protected branch also need the acceptance role —
+see feedback_commit-reauthorize.md.
+
+**Project memory (only with `"memory": { "enabled": true }`)**: call
+rsct_memory_search before proposing an approach. At the end of the work,
+call rsct_session_record without dev_approval to preview the record, then
+with it — nothing is saved without the developer's Yes in the OS dialog.
+
 For standard and complex, also call
 `mcp__rsct__rsct_auto_persona({ task_description })` after classify
 and pass the recommended persona slug into phase_*_start.

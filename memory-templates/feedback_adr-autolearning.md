@@ -4,8 +4,8 @@ description: When identifying a permanent decision during conversation, ask if d
 type: feedback
 
 During any session, when a decision meets ANY criterion below, ask the
-developer where to record it. **Two distinct files, two distinct
-kinds of decision (CAP-32):**
+developer where to record it. **Three distinct artifacts, three distinct
+kinds of record (CAP-32 / CAP-54):**
 
 `documentation/decisions.md` — POSITIVE / ADOPTED decisions:
 - Decision with no defined expiration (permanent or indefinite)
@@ -20,9 +20,16 @@ kinds of decision (CAP-32):**
   proposals can be deflected with prior reasoning)
 - A migration / rewrite that was rolled back with the reason
 
+`CONVENTIONS.md` (project root) — PRESCRIPTIVE conventions for NEW code:
+- A standing rule every new file follows (naming, schema/migration
+  patterns, identifier language, the mold for a new module)
+- Consulted BEFORE writing code; it often derives from an ADR in
+  decisions.md
+
 Choosing: if you would say "we do X" → decisions.md. If you would say
 "we explicitly avoid X because we tried Y and it failed" →
-anti-decisions.md.
+anti-decisions.md. If you would say "all new code must do X" (a standing
+rule, not a one-time choice) → CONVENTIONS.md.
 
 decisions.md format: firm premises (#N) for non-negotiable constraints,
 or durable ADRs (ADR-NNN, append-only) with context, alternatives,
@@ -44,6 +51,7 @@ keep proposing the abandoned approaches. Ref.: §H of CLAUDE.md.
 How to apply: Listen for permanent or firm decisions during
 conversation. When one occurs, ask the dev which file fits (or pick
 yourself if the choice is obvious: "we do X" → decisions; "we tried X
-and dropped it" → anti-decisions). Propose registration once. If
+and dropped it" → anti-decisions; "all new code must do X" →
+CONVENTIONS.md). Propose registration once. If
 accepted, append to the appropriate file. Never rewrite prior
 entries.

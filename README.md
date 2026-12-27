@@ -6,7 +6,7 @@ Operational implementation of the [RSCT Workflow Framework](https://medium.com/@
 > your project's memory at the start of every session and is *mechanically*
 > prevented — via a companion MCP server — from skipping the plan, committing
 > without your OK, or drifting from your conventions. The cycle is
-> **Research → Specification → Verification → Code → Review → Test**, with
+> **Research → Specification → Verification → Code → Test → Review**, with
 > guardrails at every phase.
 
 **Why it exists.** LLM coding agents are capable but undisciplined: they skip
@@ -30,7 +30,7 @@ start. Other AI tools (Cursor, Copilot, Codex) do not currently load
 `.cursorrules` and `.github/copilot-instructions.md` is planned for a future release.
 
 ```
-Research → Specification → Verification → Code → Review → Test
+Research → Specification → Verification → Code → Test → Review
 ```
 
 Each phase has guardrails that prevent common AI failure modes:
@@ -73,6 +73,32 @@ the working tree, so deleting one does not hide it. Each planned file counts eve
 file the import walk finds importing it, even one shared with another planned
 file, and `rsct_get_topology` with `impact: true` shows those importers and the
 impact docs outside a phase.
+
+**The auditor (#166).** A second model, one you choose, can check the agent's work
+before a phase closes. A project turns it on with `"auditor": { "enabled": true }` in
+`.rsct.json` (`/rsct-setup` asks once); `tiers` picks the tiers it covers (`small`,
+`standard` and `complex` by default), `local_only` accepts only a model on `localhost`
+or on a host marked as local (which can be another machine on your network), and
+`require_eval` only a model that passed the evaluation set. Both apply only to the auditor
+set up on the machine: when it is refused for them, the role falls to the `rsct-auditor`
+subagent, and the package goes to the model of your Claude Code session. Each machine points at the
+model in the developer's own terminal with `rsct-mcp auditor set` (an OpenAI-compatible
+API, which a server on your machine can serve, or the Anthropic API), and the first time RSCT uses that
+configuration a dialog asks you to approve it. `rsct-mcp auditor test` checks the
+connection with a fixed request and no project data, and `rsct-mcp auditor eval`
+measures the model on the public cases of the evaluation set built into RSCT, which
+`require_eval` needs. With it on, in the tiers it covers, V, T and REVIEW close only with a verdict of their role (from the auditor or, when it cannot run, from
+the fallbacks below), and a merge, a push to a protected branch (to another branch, only for a plan with no open items), and a rebase or squash of a protected branch need its acceptance of each
+plan whose commits they bring. Only you release a rejection, in a dialog:
+`rsct_auditor_release` for a phase, the dialog of the merge, push or rebase for an
+acceptance. What leaves the machine: the project documents (roadmap, requirements, decisions, architecture, business rules,
+anti-decisions, `CONVENTIONS.md`), the universe's governance and `contracts.json` (the Notion text when governance lives there), the plan and the
+change (with the project memory on, also the recorded facts that match it), lines that look like credentials masked,
+to the address you configured ([full list](SECURITY.md#network-behaviour)). When the auditor cannot run, the
+`rsct-auditor` subagent of Claude Code and then the agent's own review take the role,
+said as such. See
+[the auditor on this machine](mcp-server/README.md#the-auditor-on-this-machine--rsct-mcp-auditor-166)
+and ADR-062 to ADR-065 in [docs/decisions.md](docs/decisions.md).
 
 ## Documentation
 
@@ -210,7 +236,7 @@ MCP server during the install run. It is a **binary** choice:
 
 | Choice | What actually happens | Where to use |
 |---|---|---|
-| **1. Solo developer — user scope** *(recommended)* | `claude mcp add rsct rsct-mcp --scope user`, then **verified** in the host config before the choice is recorded | One-time per machine. `rsct__*` tools become available in every project after IDE restart. |
+| **1. Solo developer — user scope** *(recommended)* | `claude mcp add rsct rsct-mcp --scope user`, then **verified** in the host config before the choice is recorded | One-time per machine. `mcp__rsct__rsct_*` tools become available in every project after IDE restart. |
 | **2. Team — project scope** | asks to remove the user-scope entry (it would mask project scope everywhere), then `/rsct-setup` writes **and approves** a `.mcp.json` in each project | Commit the `.mcp.json` so teammates pick it up. Teammates should pick **[2]** as well. |
 
 **`[3] Skip` was removed in #73.** A scope you never register is not a scope,
@@ -434,11 +460,14 @@ Same command — detects what exists and only adds what is missing.
 ```
 One idempotent command that detects the current state and does the right thing:
 
-- **No universe yet** → bootstraps a skeleton universe repository at
-  `~/projects/<org>-universe/` (`CLAUDE.md` §0, `docs/governance/` — LGPD/DNS/
-  naming/retention, `docs/diagrams/` `.drawio` placeholders, `applications/`,
-  `hosts/`) **and links this project to it in the same run** — one command takes
-  you from nothing to linked. Templates carry TODO placeholders you fill as the
+- **No universe yet** → bootstraps a skeleton universe repository (`CLAUDE.md` §0,
+  `docs/governance/` — LGPD/DNS/naming/retention, `docs/diagrams/` `.drawio`
+  placeholders, `applications/`, `hosts/`) in a folder you confirm, by default
+  `~/projetos/<org>-universe/` (an existing one is also looked for under `~/projects/`,
+  `~/dev/` and `~/workspace/`),
+  **and links this project to it in the same run** — one command takes
+  you from nothing to linked. In a folder where `/rsct-setup` never ran, it creates the
+  universe and stops before the link. Templates carry TODO placeholders you fill as the
   org grows. It asks where the org's governance lives: in the universe (the default) or
   [in Notion](docs/multi-repo.md#governance-in-notion), where directors and managers edit it.
 - **Universe exists but this project isn't linked** → adds the
@@ -523,11 +552,12 @@ step doesn't behave as described, that's a bug worth filing.
    just installed in this session, fully restart — slash commands load
    at IDE startup.
 3. **Run `/rsct-setup`** in the Claude chat. Expect:
-   - 5–10 discovery questions about your stack (Phase 1).
+   - 5–10 discovery questions about your stack (Phase 3).
    - A structured plan you must approve (Phase 3) before any file is
      written.
    - Created: `CLAUDE.md`, `documentation/`, memory entries under
-     `.claude/projects/.../memory/`, `.rsct.json`, and
+     `~/.claude/projects/<project>/memory/` (in your home folder, not in the
+     repository), `.rsct.json`, and
      `.claude/settings.json` with the SessionStart sanitizer hook, the
      PreToolUse edit-scope guard, the PreToolUse terminal guard and the
      PreToolUse Notion governance guard wired up
@@ -572,7 +602,10 @@ step doesn't behave as described, that's a bug worth filing.
    finds your edits to documentation and memory files). Then
    `bash ~/dev/rsct-framework/scripts/uninstall-framework.sh` removes
    the framework from your machine (slash commands + `~/.rsct/`; the companion
-   in `~/.rsct/mcp-server` goes too unless you choose to keep it).
+   in `~/.rsct/mcp-server` goes too unless you choose to keep it). That includes
+   `~/.rsct/keys/` — the Notion key, the auditor's configuration and its
+   approvals — which the script names before you confirm and, under `--yes`,
+   deletes without asking: copy them elsewhere first if you still need them.
 
 You can also invoke the prompts directly without installing — see
 [Invoking the prompts directly](#invoking-the-prompts-directly-without-install)
@@ -594,7 +627,11 @@ Every artifact created or modified by RSCT is marked, so it can be removed clean
 | Memory entries | Same marker format | Same SHA256-based protection |
 | `.rsct.json` | The `install` block itself is the marker | Always safe to delete |
 | `.gitignore` block | `# RSCT-BEGIN … source=01-setup.md/4.4b` … `# RSCT-END` | Excised; a kept `.rsct/audit.log` gets a `.rsct/.gitignore` so it stays out of git |
-| State in `.rsct/` | file names (`audit.log`, `approvals-seen.json`, `phase-state.json`, `scripts/`, `reports/`, `memory/`) | Removed, except the audit log (kept by default) and the session records (always kept); in a linked worktree or a monorepo package the repository-wide part is named, never removed |
+| Hooks in `.claude/settings.json` and `.claude/settings.local.json` | The `.rsct/scripts/<name>.js` path in the hook's command | The three guards and, when installed, the auditor's three hooks are removed from both files; the sanitizer from `settings.json`, unless you choose to keep it; your own hooks stay |
+| `Read(~/.rsct/keys/**)` in `permissions.deny` | The exact value | Removed by value; `deny` and `permissions` go only when nothing else is left in them |
+| `.claude/agents/rsct-auditor.md` (auditor on) | The `rsct_version:` line in its front matter, plus a text an RSCT version shipped | Removed only when both hold; an edited copy, one RSCT did not write, or a link is kept and named |
+| The `rsct` entry in `.mcp.json` and its approval in `.claude/settings.local.json` | The `rsct` key under `mcpServers`; the `rsct` value in `enabledMcpjsonServers` | Removed by key and by value; each file goes only when nothing else is left; a refusal in `disabledMcpjsonServers` stays |
+| State in `.rsct/` | file names (`audit.log`, `approvals-seen.json`, `phase-state.json`, `scripts/`, `reports/`, `memory/`, `auditor/`) | Removed, except the audit log (kept by default), the session records (always kept) and `approvals-seen.json` and `auditor/` while linked worktrees use them; in a linked worktree or a monorepo package the repository-wide part is named, never removed |
 | Pre-setup PT-BR content in `CLAUDE.md` | `install.setup_commit_sha_before` in `.rsct.json` | Offers `git checkout <SHA> -- CLAUDE.md` to restore |
 
 The setup commit captured in `setup_commit_sha_before` IS the backup —
@@ -682,6 +719,13 @@ After running `scripts/install.sh`, the runtime layout on the machine is:
 │                                  #   `rsct-mcp` command is an npm link to THIS folder, so
 │                                  #   the clone is not what runs. Kept by the uninstaller
 │                                  #   for as long as you keep the companion
+├── keys/                          # created when RSCT first stores a key or an auditor
+│   │                              #   secret. In a project set up by /rsct-setup, Claude
+│   │                              #   Code is denied Read here and the terminal guard
+│   │                              #   refuses the commands it recognizes as reaching it
+│   ├── notion/                    # the Notion key (rsct-mcp notion-key) and saved page lists
+│   └── auditor/                   # the auditor's configuration, key, signing secret, approvals
+│                                  #   and evaluation results (rsct-mcp auditor)
 ├── prompts/                       # copy of prompts/ from source
 ├── rules/                         # copy of rules/ from source
 ├── doc-templates/                 # copy of doc-templates/ from source
@@ -817,6 +861,45 @@ the question went unanswered, which is what it did by default — it stays off. 
 mentions in up to three sessions that the setting exists and is reversible, then goes
 quiet for good.
 
+**Other outgoing traffic (opt-in).** The update check is the only request RSCT sends
+in every project. The others leave the machine only when a project or a command calls
+for them:
+
+- **Git and `gh`**: in a project linked to a universe that has a remote, RSCT runs
+  `git fetch` in the universe's folder at session start and, in a `multi-repo`
+  project, before each commit, push and merge; it only reads, and none runs before you
+  approve that address in a dialog (ADR-055). `rsct_request_push` sends
+  the push after your Yes (before its dialog, a `git push --dry-run` when a protected
+  branch has no remote-tracking ref);
+  `rsct_capture_issue` in `create` mode runs `gh` to read the labels and issue types before its dialog
+  and to create the issue after it; and `/rsct-universe`, when it links a project with remote-only access, runs `gh api` to read the universe's `.universe.json`.
+- **Notion**, when the org keeps its governance in Notion: RSCT calls `api.notion.com`
+  with the key you saved. `rsct-mcp notion-key` walks the governance tree to save its
+  page list; Claude reads the governance with `rsct_get_universe`; a Notion tool call
+  that would write to a page outside the saved list is looked up, so the governance guard can
+  tell whether to refuse it; and, with the auditor on, the whole governance text is read
+  for the auditor's package. See
+  [Governance in Notion](docs/multi-repo.md#governance-in-notion).
+- **The auditor's model**, when the project turns the auditor on: the project documents
+  (roadmap, requirements, decisions, architecture, business rules, anti-decisions, `CONVENTIONS.md`),
+  the universe's governance and `contracts.json` (the Notion text when governance lives there), the plan and the
+  change of the phase (with the project memory on, also the recorded facts that match
+  it), lines that look like credentials masked
+  ([full list](SECURITY.md#network-behaviour)), go to the address set with `rsct-mcp auditor set` on this machine, over
+  `https`, or `http` only for `localhost` or a host marked as local, which can be
+  another machine on your network that then receives the package unencrypted.
+  `rsct-mcp auditor set` and `test` send a fixed request with no project data, and
+  `rsct-mcp auditor eval` the public cases of the evaluation set built into RSCT. When
+  the `rsct-auditor` subagent does the role, RSCT opens no connection for it: the
+  package goes to the model your Claude Code session already uses (with the governance
+  in Notion, it is still built from a read of `api.notion.com`). If the machine's
+  auditor was tried first and failed after the call, the package may already have reached
+  its address too.
+
+The Notion and auditor calls go through `HTTPS_PROXY` (or `ALL_PROXY`) unless
+`NO_PROXY` covers the host; a local auditor never goes through a proxy. Git traffic
+you start yourself, to the remotes you configured, is not RSCT's.
+
 ## Roadmap
 
 ### Future
@@ -899,8 +982,9 @@ whether to commit `.mcp.json`, how to verify, and how to undo.
 
 Quick smoke (once registered): in any project, ask Claude to call
 `rsct_status` — you should see `rsct_installed`, the active branch,
-the effective protected list, and a warning if any of the three
-enforcement hooks is missing from `.claude/settings.json` (or
+the effective protected list, and a warning if any of the four
+enforcement hooks (sanitizer, edit scope, terminal, governance), or with the auditor
+on one of its three, is missing from `.claude/settings.json` (or
 `settings.local.json` — either file counts), if a guard entry is not in
 the form setup writes, or if every hook is switched off. From there `rsct_load_context`
 gives Claude the curated read of the project at session start

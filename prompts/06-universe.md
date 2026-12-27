@@ -20,8 +20,8 @@ A single-source-of-truth repository for an organization: architecture diagrams,
 governance docs (LGPD, DNS, naming, retention), and the inventory of apps and
 hosts. It is created once per org, then every project links to it.
 
-The org chooses where its governance lives: in the universe, in git (the default), or
-in Notion, where directors and managers edit it. The choice is `governance` in
+The org chooses where its governance lives: in the universe's git repository (the
+default) or in Notion, where directors and managers edit it. The choice is `governance` in
 `.universe.json`, one for the whole org, never per developer or per project. With
 Notion the universe keeps the contracts, the app registry and the diagrams.
 
@@ -142,6 +142,21 @@ Using the probe results, determine the state and execute the matching engine
 prompt. **Announce the detected state to the dev in one line before acting**,
 and when a state is destructive-ish (creating a repo) confirm first.
 
+Before routing, read `./.rsct.json` (the probe does not print it). One with neither
+`rsct_version` nor `install.setup_commit_sha_before` was left by an earlier `/rsct-universe`: treat
+it as missing and tell the dev to delete it; the rules below say what comes next. When
+`./.rsct.json` is missing:
+
+- in states C, D and E: in an app repository, `/rsct-setup` has not run here, so
+  stop before anything else and tell the dev to run `/rsct-setup` first, then
+  `/rsct-universe` again; in a folder that is not an app repository, stop and say
+  there is nothing to link here;
+- in state B, create the universe (steps 1 and 2 below) and stop before step 3
+  (Link): report where it was created, and tell the dev to run `/rsct-setup`, then
+  `/rsct-universe`, in each app repository to link it.
+
+Never run `/rsct-setup` in a folder that is not an app repository.
+
 | State | Condition | Action |
 |---|---|---|
 | **A — Inside the universe** | `INSIDE_UNIVERSE=yes` | **Adjust/refresh** the universe skeleton: execute **`prompts/04-init-universe.md`** in its idempotent re-run/update mode (it never overwrites existing files; only adds what is missing). |
@@ -174,7 +189,8 @@ has the whole order, for each direction.
 This is the whole point of unifying the two commands: a dev with no universe
 runs ONE command and ends up with a universe **and** a linked project. `04`
 creates the universe; it does not touch this project's `CLAUDE.md` or
-`.rsct.json`. So state B must not stop at creation — stopping there leaves the
+`.rsct.json`. So state B must not stop at creation (unless `./.rsct.json` is missing: see
+the rule above the state table) — stopping there leaves the
 dev unlinked, having to run `/rsct-universe` a second time to reach state C.
 
 With the dev's OK at each step:
@@ -208,7 +224,8 @@ fi
    `universe.local`, `canonical_source_added` and the CLAUDE.md section.
 
 Report both outcomes in the final line ("universe created at X and this project
-linked to it"), and never claim the link when step 2 stopped the chain.
+linked to it"), and never claim the link when step 2 stopped the chain or when `./.rsct.json` is
+missing (the rule above stops state B before step 3).
 
 **Idempotency:** every state is safe to re-run. A → adds only missing skeleton
 files; B → after the first run the probe finds the universe, so a re-run lands

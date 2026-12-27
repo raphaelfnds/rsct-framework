@@ -3,7 +3,14 @@
 MCP server for the [RSCT framework](../) — institutional consciousness layer
 for Claude Code.
 
-Implements the **Recall MVP (M1)**, the **Enforcement MVP (M2)**, the
+Today it carries the whole cycle (R → S → V → C → T → REVIEW) as tools and
+gates, the hooks that guard edits, terminal commands and Notion writes, the
+project memory and the auxiliary AI auditor; the ready log under
+[Install](#install) lists every tool, and [`CHANGELOG.md`](../CHANGELOG.md)
+every release.
+
+**History, to 2.0.0.** The server first implemented the **Recall MVP (M1)**, the
+**Enforcement MVP (M2)**, the
 **M3 phase machine** (V phase + R/S/C/T pairs + classify_task), and the
 **post-M3 multi-repo / onboarding / REVIEW** additions (T1c/T2/T3 + the DX track):
 - **M1 — Recall (`plan_rsct-mcp-v1.md`):** 7 tools + 5 resources that let
@@ -37,8 +44,17 @@ Implements the **Recall MVP (M1)**, the **Enforcement MVP (M2)**, the
 
 **Entry point for non-trivial tasks:** call `rsct_classify_task` with the
 task description. It returns a tier (trivial / small / standard / complex)
-and the recommended phase sequence. Tier is advisory — the phase tools
-accept any phase regardless of classify_task output. For trivial / docs-only
+and the recommended phase sequence. `rsct_phase_code_start` enforces the
+tier: it refuses a `spec_tier` below the highest tier `rsct_classify_task` ever
+returned for the project (`classify_downgrade`, CAP-30), a `standard` or
+`complex` start without a completed V for the same `spec_ref`
+(`verification_required`, `verification_incomplete`, CAP-28) or without its
+plan tracked on disk (`plan_tracking`, the plan-tracking gate below), and a
+`trivial` or `small` start with no classify verdict on record
+(`classify_evidence_absent`, no override: classify first).
+`override_classify_downgrade`, `override_verification_skip` and
+`override_plan_tracking` need a `dev_approval` and always force the OS dialog.
+For trivial / docs-only
 fixes, skip the spec and code phases — but any change that touches code still
 needs a completed REVIEW before `rsct_request_commit` accepts it.
 
@@ -348,13 +364,26 @@ after the ready log.
 
 ## Register with Claude Code
 
-From inside a project directory:
+The installer registers the server; it asks for the scope:
+
+- **[1] Solo developer — USER scope (Recommended)** — it runs
+  `claude mcp add rsct rsct-mcp --scope user` once per machine, so the tools
+  resolve in every project. Without the `claude` CLI on PATH it prints that
+  command to run by hand.
+- **[2] Team — PROJECT scope** — it records the choice in `~/.rsct/mcp-scope`, and
+  `/rsct-setup` (Phase 4.V.c2) writes a committable `.mcp.json` in each project
+  and approves it in `.claude/settings.local.json`. A user-scope entry wins over
+  every project `.mcp.json`, so the installer offers to remove it first.
+
+Registering by hand is only an alternative, and a user-scope entry still wins
+over it. From inside a project directory:
 
 ```bash
 claude mcp add rsct rsct-mcp --scope project
 ```
 
-This creates / updates `.mcp.json`:
+This creates / updates `.mcp.json`, which stays pending until the developer
+approves it (Claude Code's prompt, or `enabledMcpjsonServers` in `.claude/settings.local.json`):
 
 ```json
 {
@@ -1018,9 +1047,10 @@ Compares a file path against the active spec phase's scope globs in
 The answer comes from the same function the PreToolUse edit-scope guard runs, so
 the tool and the hook agree on an absolute path in a managed project whose root
 is the one holding `.rsct.json`. (Without a usable `.rsct.json` the hook lets
-every scope through — it still refuses a Claude Code settings write that
-switches hooks off, changes or removes an RSCT hook entry or adds, changes or removes any `env`
-entry, and still exits 2 on a fault of its own; the tool still answers
+every scope through — it still makes the refusals listed under
+[PreToolUse edit-scope guard](#pretooluse-edit-scope-guard) (`protected_path`,
+`claude_settings`, `rsct_config`), except the one for the audit log, which reads its path
+from `.rsct.json`, and still exits 2 on a fault of its own; the tool still answers
 from the recorded list. For a
 relative path, or a root that is a subfolder, the tool walks up to the
 `.rsct.json` while the hook takes the root it is given.) In order:
@@ -1646,15 +1676,39 @@ An unmanaged project, an unreadable phase-state and a payload with no path exit
 it exited 0 before). It does not watch the terminal: a shell command that writes
 a file is not seen.
 
-In any project, managed or not, it also refuses (`claude_settings`) an `Edit`,
-`Write` or `MultiEdit` of a Claude Code settings file — `settings.json` or
-`settings.local.json` in a folder named `.claude` (the project's or `~/.claude`), or since 2.24.2 in
-the folder `CLAUDE_CONFIG_DIR` names (the edit hook is the one RSCT file that reads it) — whose
-resulting text would set `"disableAllHooks": true`, change or remove an entry for
-one of the four RSCT hooks (its event, matcher or any field of the hook), leave a
-settings file that holds RSCT hooks unparseable, or add, change or remove any `env`
-entry — since 2.23.0 every key, not only the ones that change how a hook shell or node starts
-(ADR-041) — or leave a result that does not parse with an `env` block in it.
+In any project, managed or not, it also refuses, before the scope check, with the
+message `[rsct] Edit blocked (<code>): …`:
+
+- (`protected_path`) a write inside a git folder (a `.git` folder, or any folder
+  holding `HEAD`, `objects` and `refs`), to a git configuration file (`.gitconfig`,
+  `/etc/gitconfig`, `git/config`, `git/attributes`), under any `.rsct` folder, to the
+  `rsct-mcp` launcher or package, or to the audit log where `audit.path` puts it (only when `.rsct.json` is usable).
+- (`claude_settings`) an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` of a Claude Code settings
+  file — `settings.json` or `settings.local.json` in a folder named `.claude` (the
+  project's or `~/.claude`), or since 2.24.2 in the folder `CLAUDE_CONFIG_DIR` names
+  (the edit hook is the one RSCT file that reads it) — whose resulting text would set
+  `"disableAllHooks": true`, change or remove an entry for one of the seven RSCT hooks
+  (its event, matcher or any field of the hook), add, change or remove any other hook
+  entry or a key that runs a command or loads code (`statusLine`, `apiKeyHelper`, the
+  plugin and MCP-server approval keys…: `COMMAND_KEYS` in `src/lib/settings-write-guard.ts`),
+  take `Read(~/.rsct/keys/**)` out of `permissions.deny`, add, change or remove any
+  `env` entry — since 2.23.0 every key, not only the ones that change how a hook shell
+  or node starts (ADR-041) — or leave a file that does not parse where it held hooks
+  or a command key, or whose text names them or an `env` block. An edit that does
+  not quote the file exactly is refused too, since its result cannot be known.
+- (`claude_settings`) any write to `.mcp.json`, `.claude.json`, `managed-settings.json`,
+  `managed-mcp.json`, a file under `managed-settings.d/`, `.claude-plugin/` or
+  `.claude/plugins/`, or a `hooks.json` under `.claude`.
+- (`claude_settings`) in a skill, command or agent file under `.claude/`, a change to
+  front matter that names hooks or MCP servers or holds a backslash, or adding, changing or removing a
+  `` !`command` `` line; with the auditor on, any change to
+  `.claude/agents/rsct-auditor.md` or to an agent, skill or command whose front matter
+  names `rsct-auditor`.
+- (`rsct_config`) a write to `.rsct.json` that would turn a file RSCT accepts into one
+  it rejects, or leave it unparseable where it parsed, change `audit`, switch `memory` off, switch the
+  auditor off, take a tier out of it or change its `local_only` or `require_eval`, take
+  a root out of `universe.notion_roots` or change a list there RSCT cannot read, or set
+  `database_guard` or `database_test_guard` to `false`.
 
 With the project memory on (`memory` in `.rsct.json`, #165), a write it would let through asks the
 developer first (`permissionDecision: "ask"`) when the target is `documentation/knowledge/**`,
@@ -2137,9 +2191,9 @@ whatever their age:
 
 | kept | which entries |
 |---|---|
-| every entry a gate or a reader can still use | `classify.verdict`, `review.unverified_decision`, `review.dead_code_kept`, `review.public_api_approved`, `review.commit_drift`, `approval.consumed`, `plan_authorize.authorized` and `plan_revoke.revoked` (since 2.17.0: a batch token counts only while its mint line exists and no revoke line names it), `roadmap.outside`, `tutor.step`, `session_record.saved` (it marks where the next record starts), and the `free_commit.*` entries older servers still read |
+| every entry a gate or a reader can still use | `classify.verdict`, `review.unverified_decision`, `review.dead_code_kept`, `review.public_api_approved`, `review.commit_drift`, `approval.consumed`, `plan_authorize.authorized` and `plan_revoke.revoked` (since 2.17.0: a batch token counts only while its mint line exists and no revoke line names it), `roadmap.outside`, `tutor.step`, `session_record.saved` (it marks where the next record starts), every `auditor.<type>` entry (each auditor record RSCT signs into `.rsct/auditor/records.jsonl` is copied to the log under that name, without its free text; ADR-064 item 12), and the `free_commit.*` entries older servers still read |
 | every entry named as an override, a skip, a degraded check or a bypass | any event whose name contains `override`, `skip`, `degraded` or `bypass`; also `sanitize.stripped` and `audit_log.migrated` |
-| only the **newest** of each repeating state record | `settings.baseline`, `rsct_json.malformed`, `rsct_json.bounds_violation`, `install.drift_detected`, `sanitize.malformed`, `sanitize.migration_skipped`, `settings.drift_detected`, `universe.sync`, `audit.pruned` |
+| only the **newest** of each repeating state record | `settings.baseline`, `rsct_json.malformed`, `rsct_json.bounds_violation`, `install.drift_detected`, `sanitize.malformed`, `sanitize.migration_skipped`, `settings.drift_detected`, `git_programs.baseline`, `universe.baseline`, `universe.sync`, `audit.pruned` |
 
 The third row wins over the second: `sanitize.migration_skipped` is a state record.
 So after ten days the log still shows THAT a config was rejected, or that enforcement
@@ -2269,9 +2323,11 @@ Bounds:
 |---|---|---|
 | `audit.enabled` | must be `true` or absent (literal in schema) | `false` defeats INV-3 forensic trail |
 | `approval_modes.timestamp_skew_seconds` | `60 ≤ n ≤ 600` | M2 gate observed 78–155s AI roundtrip; 600s = 4× headroom while still bounding INV-2 replay window |
+| `approval_modes.fabrication_signal_threshold_ms` | `100 ≤ n ≤ 5000`; default 500 | a `dev_approval` used sooner than this after the previous one is flagged `implausibly_fast`, which forces the OS dialog with a warning; the bound keeps a config from turning that signal off |
 | `approval_modes.trust_allowed_for[]` | enum of the §C-gated tool names (12 entries — see `RsctApprovalModesSchema`) | unknown entries can't smuggle a wildcard trust |
 | `protected_branches[]` | min length 1 if present | empty disables §D wholesale; if you want zero protected branches, uninstall the framework |
 | `audit` sub-object | strict (unknown keys rejected) | blocks payloads like `audit: { enabled: true, force_disable: true }` that future versions could misinterpret |
+| `topology` sub-object | strict (unknown keys rejected); `mode` is one of `mono`, `monorepo`, `multi-repo` | a silently dropped `mode` would turn contract enforcement off with no signal; rejecting loudly is the better failure (ADR-006) |
 | `approval_modes` sub-object | strip unknown silently (since 2.2.0) | a key from a newer version must not null the whole config on a downgrade; the dangerous fields inside carry their own bounds |
 | `commit_message_max_lines` | unbounded in schema; clamped to `1 ≤ n ≤ 500` at use | nulling the entire config over a cosmetic message cap would be wildly disproportionate |
 | `sql_dialect` | enum of `postgresql`, `mysql`, `none`; optional | an unknown dialect would make the REVIEW comment sweep read SQL with the wrong comment syntax; rejecting loudly beats sweeping wrongly |
@@ -2423,8 +2479,14 @@ The main files; `src/` holds more.
 
 ```
 src/
-├── index.ts                 # MCP server entry (stdio); tools + resources wiring
+├── index.ts                 # bin entry: runs the notion-key / auditor / governance CLI, else loads server.ts
+├── server.ts                # MCP server (stdio); tools + resources wiring; ends in main()
+├── catalog.ts               # TOOLS array + HANDLERS map
 ├── resources.ts             # rsct:// URI routing
+├── cli/
+│   ├── auditor.ts           # rsct-mcp auditor
+│   ├── governance.ts        # rsct-mcp governance
+│   └── notion-key.ts        # rsct-mcp notion-key
 ├── lib/
 │   ├── project-root.ts      # locate .rsct.json (Windows-safe) + RsctConfig type
 │   ├── version.ts           # RSCT_MCP_VERSION — derived mirror of /VERSION
@@ -2467,25 +2529,30 @@ src/
     ├── sanitize-permissions.ts  # launcher: SessionStart hook → lib/sanitize-permissions.ts
     ├── edit-scope-guard.ts      # launcher: PreToolUse hook → lib/edit-scope-hook.ts
     ├── governance-guard.ts      # launcher: PreToolUse hook → lib/governance-guard-hook.ts
-    └── terminal-guard.ts        # launcher: PreToolUse hook → lib/terminal-guard-hook.ts
+    ├── terminal-guard.ts        # launcher: PreToolUse hook → lib/terminal-guard-hook.ts
+    ├── auditor-agent-guard.ts   # launcher: PreToolUse hook → lib/auditor-hooks.ts
+    ├── auditor-caller-guard.ts  # launcher: PreToolUse hook → lib/auditor-hooks.ts
+    └── auditor-subagent-start.ts # launcher: SubagentStart hook → lib/auditor-hooks.ts
 ```
 
-The four files under `scripts/` are launchers: they read their input, call one
-function from `lib/` and exit with its code. They export nothing and nothing
+The seven files under `scripts/` are launchers: they read their input, call one
+function from `lib/` and exit with its code (the three of the auditor first let a
+call that is not theirs pass without loading `lib/`). They export nothing and nothing
 imports them (`tests/unit/script-entries.test.ts`), so a bundle can never carry
 a second program's entry block again.
 
 Each tool: zod schema for input, structured output type, pure handler.
 Adding a new tool — create `src/tools/<name>.ts` and register it in
 `src/catalog.ts` (`TOOLS` array + `HANDLERS` map). The catalog lives apart from
-`src/index.ts` because `index.ts` ends in a module-scope `main()` that connects a
+`src/server.ts` because `server.ts` ends in a module-scope `main()` that connects a
 stdio transport, so importing it from a test would boot a server;
 `tests/unit/tool-count.test.ts` imports the catalog to cross-check the documented
 tool count and the boot-log tool list above against the live one. Update those
 docs in the same change — the test will tell you which.
 
-`tsup` builds five ESM entry points:
-- `dist/index.js` — the MCP server (registered via `bin: { "rsct-mcp": ... }`).
+`tsup` builds eight ESM entry points:
+- `dist/index.js` — the MCP server and the `rsct-mcp auditor`, `governance` and
+  `notion-key` commands (registered via `bin: { "rsct-mcp": ... }`).
 - `dist/scripts/sanitize-permissions.js` — the SessionStart hook CLI; copied to
   consuming projects' `.rsct/scripts/` by `/rsct-setup` Phase 4.V.
 - `dist/scripts/edit-scope-guard.js` — the PreToolUse edit-scope guard CLI, copied
@@ -2494,10 +2561,17 @@ docs in the same change — the test will tell you which.
   the same place by Phase 4.V.e.
 - `dist/scripts/governance-guard.js` — the PreToolUse Notion governance guard CLI,
   copied to the same place by Phase 4.V.e2.
+- `dist/scripts/auditor-agent-guard.js`, `auditor-caller-guard.js` and
+  `auditor-subagent-start.js` — the auditor subagent's hooks, copied to the same
+  place by Phase 4.V.e3 only with the auditor on.
 
-All five are **tracked** in git (`dist/` ships prebuilt so the install needs no
+The build's `onSuccess` also writes `dist/agents/rsct-auditor.md`, the subagent's
+definition that Phase 4.V.e3 copies to `.claude/agents/`.
+
+All eight bundles are **tracked** in git (`dist/` ships prebuilt so the install needs no
 build toolchain) and are mode `100755` — a new bundle needs
-`git update-index --chmod=+x` or `verify:dist` fails on the Linux CI cell.
+`git update-index --chmod=+x` or `verify:dist` fails on the Linux CI cell. The
+tracked `dist/agents/rsct-auditor.md` is a text file, mode `100644`.
 
 ---
 

@@ -108,16 +108,23 @@ entre Specification e Code:
 R → S → V → C → T
 ```
 
-Após a aprovação da especificação pelo desenvolvedor, a IA deve
-**perguntar explicitamente** se ele deseja uma varredura em nível de
-auditoria contra a especificação aprovada — buscando brechas, possíveis
-bugs, detalhes que passaram batido, redundâncias, inconsistências ou
-gaps.
+Após a aprovação da especificação pelo desenvolvedor, a V é uma varredura
+em nível de auditoria contra a especificação aprovada — buscando brechas,
+possíveis bugs, detalhes que passaram batido, redundâncias, inconsistências
+ou gaps.
 
-Se o desenvolvedor aprovar a varredura e ela encontrar itens
-relevantes, a especificação (ou plano) deve ser **ajustada** antes do
-início da fase Code. A fase V é parte da camada mecânica via
-`rsct_phase_verification_start` / `_complete` no `rsct-mcp`.
+Nos tiers `standard` e `complex` a V é **obrigatória**: `rsct_phase_code_start`
+recusa o início do código sem uma V concluída para o mesmo `spec_ref`, a menos
+que receba `override_verification_skip=true` junto com um `dev_approval` — o
+que força a janela do sistema operacional e fica no log de auditoria. Nos tiers
+`trivial` e `small` a V é opcional, e a IA deve **perguntar explicitamente** se
+o desenvolvedor deseja a varredura.
+
+Se a varredura encontrar itens relevantes, a especificação (ou plano) deve ser
+**ajustada** antes do início da fase Code. A fase V é parte da camada mecânica
+via `rsct_phase_verification_start` / `_complete` no `rsct-mcp`. Com o auditor
+do projeto ligado, nos tiers `standard` e `complex` cobertos por `auditor.tiers`,
+a V só fecha com o registro do papel `pm` sobre o plano.
 
 ## Acréscimo ao ciclo — fase REVIEW (code review)
 

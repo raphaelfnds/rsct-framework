@@ -636,6 +636,11 @@ existing Phase 1.9 bash probe still feeds the 🌌 UNIVERSE LINK offer in this M
 cat .rsct.json 2>/dev/null || echo "NOT_FOUND"
 ```
 
+If it prints a `.rsct.json` with neither `rsct_version` nor
+`install.setup_commit_sha_before`, an earlier `/rsct-universe` left it (it holds only the universe link, and RSCT rejects
+it): **STOP here** (nothing is written) and tell the developer to delete it, run `/rsct-setup`
+again, then `/rsct-universe` to link the universe again.
+
 The auditor switch block further down runs on every setup, also when this prints
 `NOT_FOUND`, because a `.rsct.json` in a folder above, up to the top of the
 repository, or at `HEAD` also counts; only the field extraction and the discrepancy
@@ -1139,7 +1144,8 @@ if [ -f "$RSCT_JSON" ] && ! grep -q '"create_universe_declined_at"' "$RSCT_JSON"
 fi
 ```
 
-  - On YES → run the GUIDED, STATEFUL chain. Each step is consent-gated AND re-probed
+  - On YES → after this setup applies its own mutations (Phase 4.4 has written `.rsct.json`),
+    run the GUIDED, STATEFUL chain. Each step is consent-gated AND re-probed
     before the next; a failure or a decline STOPS the chain cleanly (no half-built promise):
     a) Execute `prompts/04-init-universe.md`. Then VERIFY the universe exists, using the path
        it reports as `Universe created at:` (its final report) as
@@ -1185,8 +1191,16 @@ fi
    ✅ Recommended: yes when your team has agreed to it and you work at a desktop where a
       window can open (a rejection can only be released in that window); no leaves
       everything as it is today.
-   You can change it later in `.rsct.json`, under `auditor` (`enabled`), and run
-   /rsct-setup again; turning it off takes your own edit and commit."
+   You can change it later in `.rsct.json`, under `auditor`: `enabled`, `tiers` (the
+   tiers it audits; small, standard and complex by default), `local_only` (the auditor
+   set up on the machine is used only when it is on this machine or on a host marked
+   as local) and `require_eval` (it is used only when its model passed
+   `rsct-mcp auditor eval` for that role); `local_only` and `require_eval` do not apply to the subagent. After changing
+   `enabled`, run /rsct-setup again. Turning it off, taking a tier out or changing `local_only` or
+   `require_eval` takes your own edit, and a commit you approve in the dialog.
+   The AI it uses is set up on each machine: run `rsct-mcp auditor set` in your own
+   terminal (and `rsct-mcp auditor eval` when `require_eval` is on); until then each
+   audited role goes to the subagent, or, when it cannot run, to the agent's own review."
   - Store the answer as `AUDITOR_ANSWER`: `on` or `off`. With no clear answer leave it
     unset: Phase 4.6c then writes nothing and the next run asks again.
 
@@ -4388,7 +4402,7 @@ between the shebang and the imports is parsed away by Node without
 behavioral change.
 
 > **Line-2 stamp — authoritative format (issue #16).** The `echo`
-> lines below (here, in Phase 4.V.d, 4.V.e and 4.V.e2) are the sole writers of
+> lines below (here, in Phase 4.V.d, 4.V.e, 4.V.e2 and 4.V.e3) are the sole writers of
 > `// rsct-mcp v=<version> — installed by /rsct-setup`, and
 > `mcp-server/src/lib/version-drift.ts` is the reader: it parses the
 > version for display with `/^\s*\/\/\s*rsct-mcp\s+v=([0-9]\S*)/`, and —
@@ -4399,7 +4413,8 @@ behavioral change.
 > The 4.V.b and 4.V.d blocks are pinned by `tests/bash/block-smoke.test.ts`
 > (anchors `Phase 4.V.b` / `Phase 4.V.d`), which asserts the produced line 2
 > verbatim; 4.V.e and 4.V.e2 by `tests/bash/hook-registration.test.ts`, which reads the
-> copy back as `current`.
+> copy back as `current`; 4.V.e3 by `tests/bash/auditor-subagent-install.test.ts`,
+> which asserts line 2 of each auditor script verbatim.
 
 ```bash
 echo "  CHECKPOINT: Phase 4.V.b executing canonical sanitizer script copy"
@@ -5617,7 +5632,7 @@ session boot.
      grep -IinE "$LEAK_RE" "$f" /dev/null
    done < <(git ls-files --others --exclude-standard 2>/dev/null)
    ```
-5. Suggest commit message (subject line only, aim for < 72 chars — this is a subject-length rule; the commit BODY is separately capped at 15 non-empty lines by `rsct_request_commit`):
+5. Suggest commit message (subject line only, aim for < 72 chars — this is a subject-length rule; separately, `rsct_request_commit` caps the WHOLE message it is given, subject and trailers included, at `commit_message_max_lines` non-empty lines, 15 by default):
    ```
    chore: apply RSCT v1.0.0 [migrated: §X §Y] [added: §Z] + docs
    ```

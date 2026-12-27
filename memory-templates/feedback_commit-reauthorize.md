@@ -40,8 +40,17 @@ Bash, PowerShell or Monitor tool, and so does a `git pull` that is not `--ff-onl
 and `git commit-tree`. Every one of these tools shows the OS dialog —
 `trust_allowed_for` does not apply to them, and with no dialog channel they are
 refused. The only exception is a commit under the batch token the developer
-approved for a multi-phase plan, for 8 hours at most. The tools enforce the rule
-mechanically
+approved for a multi-phase plan, for 8 hours at most. That token never covers
+a protected branch, a secret finding or a contract surface, nor
+memory files with the memory on (`memory_changed`) or a commit that switches
+the auditor off, takes a tier out or changes `local_only` or `require_eval`
+(`auditor_changed`); with the auditor on, it
+covers a commit only when every file, at those exact bytes, is in a change of
+the current task that the auditor's reviewer approved or the developer released,
+with no qa or reviewer done as the agent's own review (`auditor_unreviewed`).
+Nor does it cover a new or changed git program entry (`programs_changed`) or a
+universe or `.rsct.json` changed or read for the first time (`universe_changed`).
+The tools enforce the rule mechanically
 (single-use `dev_approval` payload + cross-platform OS dialog + audit log
 entry per call):
 
@@ -67,6 +76,21 @@ being integrated against the plan's `## Roadmap item` line: an item the plan
 completes must be committed as `done`, one it advances as `in progress`
 (`roadmap_not_updated` / `roadmap_line_invalid`, before any dialog). See
 feedback_branch-protection.md for the full checklist.
+
+With the auditor on (`"auditor": { "enabled": true }` in any .rsct.json from the
+project folder to the repository top, in the working copy or at HEAD), a merge,
+a push to a branch and a rebase/squash of a protected branch also need the
+auditor's acceptance of each plan whose commits they bring: with no verdict
+they are refused before any dialog (`auditor_acceptance_missing`) — run
+rsct_auditor_run with `role: 'acceptance'` and the `source` the refusal names;
+a rejection is refused too (`auditor_acceptance_rejected`): fix each block in
+new commits and run the acceptance again. Pass `override_auditor_acceptance`
+only after you showed the developer the blocks and they asked to integrate
+despite them; their Yes in the dialog is the override. It never covers a
+missing verdict. RSCT writes the `RSCT-Plan:` line into each commit
+of a task whose frozen plan has a plan or spec file, in a tier auditor.tiers
+covers; a message that brings its own is
+refused (`plan_trailer_in_message`).
 
 `rsct_request_push` sends only to **configured remote names** — a URL or a
 filesystem path is refused, and branch protection compares the resolved push
