@@ -1,20 +1,38 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changeManifest } from '../../src/lib/auditor-hash.js'
 import { freezePlan } from '../../src/lib/auditor-plan.js'
 import { appendAuditorRecord, auditorStateDir, projectIdentity, readAuditorRecords } from '../../src/lib/auditor-records.js'
-import { auditorApprovalHash, readAnchoredRejections, readAuditorNotices, recordAuditorApproval, writeAuditorConfig, type AuditorConfig } from '../../src/lib/auditor-store.js'
+import { EVAL_SET_VERSION, loadEvalSet } from '../../src/lib/auditor-eval.js'
+import { auditorApprovalHash, auditorDir, isAuditorConfigApproved, readAnchoredRejections, readAuditorConfig, readAuditorNotices, recordAuditorApproval, writeAuditorConfig, type AuditorConfig } from '../../src/lib/auditor-store.js'
 import type { AuditorRunDeps } from '../../src/lib/auditor-run.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { ALWAYS_WHOLE } from '../../src/lib/memory-search.js'
 import { MASK_PLACEHOLDER } from '../../src/lib/secrets.js'
 import { auditorRunHandler } from '../../src/tools/auditor-run.js'
 import { auditorSelfReviewHandler } from '../../src/tools/auditor-self-review.js'
 import { auditorContext } from '../../src/tools/load-context.js'
+import { addEvalResult, writeEvalResult } from './auditor-eval-fixture.js'
 import { API_KEY, LOCAL_CONFIG, OPENAI_CONFIG, fakeTransport, openAiReply, type Reply } from './auditor-fixture.js'
+
+const firstRead = vi.hoisted(() => ({ from: null as string | null }))
+
+vi.mock('../../src/lib/auditor-store.js', async (original) => {
+  const actual = await original<typeof import('../../src/lib/auditor-store.js')>()
+  return {
+    ...actual,
+    readAuditorConfig: (home?: string) => {
+      const from = firstRead.from
+      firstRead.from = null
+      return actual.readAuditorConfig(from ?? home)
+    },
+  }
+})
 
 const NOW = new Date('2026-12-22T10:00:00.000Z')
 const RULE = 'Store every timestamp in UTC.'
@@ -109,6 +127,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  firstRead.from = null
   vi.unstubAllEnvs()
   rmSync(base, { recursive: true, force: true })
 })
@@ -372,6 +391,16 @@ describe('the fall to the next level never stops the work', () => {
     expect(dialogs, 'mutation: no approval window outside run alone').toHaveLength(1)
   })
 
+  it('in run alone with require_eval, a measured model whose configuration is not approved falls without opening a window', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    testing()
+    phase('test', { run_alone: { spec_slug: 'feat', approved_at: NOW.toISOString(), active: true, pending: [] } })
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps)).toMatchObject({ status: 'fallback', causes: [{ cause: 'not_approved' }, {}] })
+    expect(dialogs, 'mutation: the read with no window of run alone skipped or moved after the window when the project requires a measured model').toEqual([])
+  })
+
   it('a project that allows only a local auditor, or wants a measured model, falls with its own cause', async () => {
     approve()
     settings({ enabled: true, local_only: true })
@@ -567,6 +596,24 @@ describe('the governance of the universe in the package', () => {
     expect(sent(unlinked.calls).user, 'mutation: the universe link read from the working copy of .rsct.json').toContain('kind="governance"')
   })
 
+  it('sends the rule blocks in the order and with the names every case of the evaluation set holds', async () => {
+    approve()
+    for (const rel of ALWAYS_WHOLE) put(rel, `Rule of ${rel}.\n`)
+    git('add', '-A')
+    git('commit', '-q', '-m', 'rules')
+    linked(universe())
+    testing()
+    const d = deps([verdict()])
+    expect(await auditorRunHandler({ project_root: root }, d.deps)).toMatchObject({ status: 'approved' })
+    const kinds = new Set(['body', 'plan', 'contracts', 'governance'])
+    const shape = (rules: Array<[string, string]>): string[] => rules.filter(([kind]) => kinds.has(kind)).map(([kind, name]) => (kind === 'body' || kind === 'contracts' ? `${kind} ${name}` : kind))
+    const production = shape([...sent(d.calls).user.matchAll(/source="([^"]+)" kind="([^"]+)"/g)].map((m): [string, string] => [m[2]!, m[1]!]))
+    expect(production).toEqual([...ALWAYS_WHOLE.map((rel) => `body ${rel}`), 'plan', 'contracts contracts.json', 'governance'])
+    const loaded = loadEvalSet()
+    if (!loaded.ok) throw new Error(loaded.reason)
+    for (const c of loaded.set.cases) expect(shape(c.rules.map((r): [string, string] => [r.kind, r.name])), `mutation: the rule blocks of ${c.id} are not the ones production sends`).toEqual(production)
+  })
+
   it('falls with source_missing when governance lives in Notion and no key is saved, or the universe is gone', async () => {
     approve()
     linked(universe({ source: 'notion', notion_url: `https://app.notion.com/p/Governance-${'a'.repeat(32)}` }))
@@ -577,5 +624,326 @@ describe('the governance of the universe in the package', () => {
     linked(join(base, 'nowhere'))
     put('src/clock.ts', 'moved\n')
     expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps)).toMatchObject({ causes: [{ cause: 'source_missing' }, {}] })
+  })
+})
+
+describe('the production prompt, exactly', () => {
+  const fixed = (): Buffer => Buffer.alloc(16, 0xab)
+  const digest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
+
+  it('sends the same system and user text for the qa role', async () => {
+    approve()
+    testing()
+    const d = deps([verdict()])
+    expect(await auditorRunHandler({ project_root: root }, { ...d.deps, random: fixed })).toMatchObject({ status: 'approved' })
+    const out = sent(d.calls)
+    expect(digest(out.system), 'mutation: the instructions of the qa role changed').toBe('b29a761eeb15ee456345be6ab6ff89eb15e0446908c79505d822ec3b0e671543')
+    expect(digest(out.user), 'mutation: the blocks of the qa package changed').toBe('92cbf962b8a511f0e75f6968bb7431a4882d64293844fb85b0aad8ee7225a3f4')
+  })
+
+  it('sends the same system and user text for the qa role with the blocks of the last rejection', async () => {
+    approve()
+    testing()
+    await auditorRunHandler({ project_root: root }, { ...deps([verdict({ findings: [BLOCK], decision: 'reject' })]).deps, random: fixed })
+    put('src/clock.ts', 'export const stamp = (): string => new Date().toISOString()\n')
+    const d = deps([verdict({ previous_blocks: [{ id: 'P1', resolved: true }] })])
+    expect(await auditorRunHandler({ project_root: root }, { ...d.deps, random: fixed })).toMatchObject({ status: 'approved' })
+    const out = sent(d.calls)
+    expect(digest(out.system), 'mutation: the instructions with earlier blocks changed').toBe('ca08a73fe909e55fb7647913d82c8e361d60f73411223a28d784948ca8042194')
+    expect(digest(out.user), 'mutation: the earlier blocks sent differently').toBe('2b65c81c30c1a4e10abdf2cc196f0d94a28b0d0025bac5c55e892cbb747b840b')
+  })
+
+  it('sends the same system and user text with the project memory on', async () => {
+    approve()
+    put('documentation/knowledge/clock.md', '# Clock\n\n## Stamp\n\nThe stamp helper in src/clock.ts feeds the audit log.\n')
+    git('add', 'documentation/knowledge/clock.md')
+    git('commit', '-q', '-m', 'fact')
+    testing()
+    put('.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, auditor: { enabled: true }, memory: { enabled: true } }))
+    const d = deps([verdict()])
+    expect(await auditorRunHandler({ project_root: root }, { ...d.deps, random: fixed })).toMatchObject({ status: 'approved' })
+    expect(digest(sent(d.calls).system), 'mutation: the instructions change when the memory is on').toBe('b29a761eeb15ee456345be6ab6ff89eb15e0446908c79505d822ec3b0e671543')
+    expect(digest(sent(d.calls).user), 'mutation: the memory block sent differently').toBe('279d8805989281302f366dff2d2c3eefb2e21ae82186e258c01159c5ca16936e')
+  })
+})
+
+describe('the evaluation set at level 1', () => {
+  const POSIX = process.platform !== 'win32'
+  const ROOT_USER = typeof process.getuid === 'function' && process.getuid() === 0
+  const evalFile = (): string => join(auditorDir(home), 'eval.json')
+
+  function falls(cause: string): (out: unknown) => void {
+    return (out) => {
+      expect(out, `mutation: ${cause} not the cause`).toMatchObject({ status: 'fallback', causes: [{ level: 1, cause }, {}] })
+      expect((out as { causes: Array<{ detail: string }> }).causes[0]!.detail, 'mutation: the agent not told what to ask the developer').toContain('`rsct-mcp auditor eval --role qa`')
+    }
+  }
+
+  it('with require_eval, no configuration falls as unconfigured, an invalid one as invalid_config and an unreadable key as key_unreadable, before any window', async () => {
+    settings({ enabled: true, require_eval: true })
+    testing()
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: no configuration read as not measured').toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'unconfigured' }, {}] })
+    mkdirSync(auditorDir(home), { recursive: true })
+    writeFileSync(join(auditorDir(home), 'config.json'), '{"nope":1}')
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: an invalid configuration read as not measured').toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'invalid_config' }, {}] })
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeFileSync(join(auditorDir(home), 'key'), 'x y')
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: an unreadable key read as not measured').toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'key_unreadable' }, {}] })
+    expect(dialogs).toEqual([])
+  })
+
+  it('with require_eval, a model measured and not approved falls before any window', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'w')
+    settings({ enabled: true, require_eval: true })
+    testing()
+    const failed = await auditorRunHandler({ project_root: root }, deps([verdict()]).deps)
+    falls('eval_failed')(failed)
+    const advice = (failed as { causes: Array<{ detail: string }> }).causes[0]!.detail
+    expect(advice.indexOf('`rsct-mcp auditor set`'), 'mutation: the advice to measure the same model again put before the advice to choose another').toBeLessThan(advice.indexOf('`rsct-mcp auditor eval --role qa`'))
+    expect(advice).toContain('new runs add to the results already saved, never replace them')
+    expect(dialogs, 'mutation: a window for a model the project cannot use').toEqual([])
+  })
+
+  it('with require_eval and local_only, a remote auditor not approved falls as local_only before any window, not with advice to measure it', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    settings({ enabled: true, require_eval: true, local_only: true })
+    testing()
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: the evaluation checked before local_only, with advice to measure an auditor the project never uses').toMatchObject({ causes: [{ cause: 'local_only' }, {}] })
+    expect(dialogs, 'mutation: a window for an auditor the project never uses').toEqual([])
+  })
+
+  it('with local_only alone, a remote auditor not approved falls as local_only with no window, whatever the developer would answer, and nothing is saved', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    settings({ enabled: true, local_only: true })
+    testing()
+    const d = deps([verdict()])
+    expect(await auditorRunHandler({ project_root: root }, d.deps), 'mutation: the window opened before local_only, so a No reads as not_approved').toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'local_only' }, {}] })
+    expect(readAuditorNotices(projectIdentity(root), home).at(-1), 'mutation: the fall that needs no window tells no model').toMatchObject({ cause: 'local_only → client_version', model: OPENAI_CONFIG.model })
+    expect(dialogs, 'mutation: a window for an auditor the project never uses').toEqual([])
+    const yes = async (o: DialogOptions): Promise<DialogResult> => {
+      dialogs.push(o)
+      return { response: 'yes', channel: 'windows' }
+    }
+    put('src/clock.ts', 'export const stamp = 2\n')
+    expect(await auditorRunHandler({ project_root: root }, { ...d.deps, promptFn: yes })).toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'local_only' }, {}] })
+    expect(dialogs, 'mutation: a Yes asked for an auditor the project never uses').toEqual([])
+    expect(isAuditorConfigApproved(auditorApprovalHash(OPENAI_CONFIG, API_KEY), home), 'mutation: an approval saved for an auditor the project never uses').toBe(false)
+    expect(d.calls).toHaveLength(0)
+  })
+
+  it('with local_only, run alone falls as local_only for a remote auditor not approved, and a local one not approved still gets its window', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    settings({ enabled: true, local_only: true })
+    testing()
+    phase('test', { run_alone: { spec_slug: 'feat', approved_at: NOW.toISOString(), active: true, pending: [] } })
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: run alone answers not_approved for an auditor the project never uses').toMatchObject({ status: 'fallback', causes: [{ cause: 'local_only' }, {}] })
+    expect(dialogs).toEqual([])
+    writeAuditorConfig(LOCAL_CONFIG, null, home)
+    phase('test')
+    put('src/clock.ts', 'export const stamp = 2\n')
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: local_only refuses a local auditor').toMatchObject({ status: 'fallback', causes: [{ cause: 'not_approved' }, {}] })
+    expect(dialogs, 'mutation: the window of a local auditor skipped under local_only').toHaveLength(1)
+  })
+
+  it('with local_only, a remote auditor that replaces a local one after the first read still falls as local_only, with no call', async () => {
+    approve()
+    const other = join(base, 'other-home')
+    mkdirSync(other, { recursive: true })
+    writeAuditorConfig(LOCAL_CONFIG, null, other)
+    expect(readAuditorConfig(other)).toMatchObject({ kind: 'config', target: { local: true } })
+    settings({ enabled: true, local_only: true })
+    testing()
+    const d = deps([verdict()])
+    firstRead.from = other
+    expect(await auditorRunHandler({ project_root: root }, d.deps), 'mutation: local_only checked only before the window').toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'local_only' }, {}] })
+    expect(readAuditorNotices(projectIdentity(root), home).at(-1)).toMatchObject({ model: OPENAI_CONFIG.model })
+    expect(firstRead.from, 'the first read of the run came from the local configuration').toBeNull()
+    expect(d.calls).toHaveLength(0)
+  })
+
+  it('with require_eval and local_only, a local auditor approved and measured runs at level 1', async () => {
+    approve(LOCAL_CONFIG)
+    writeEvalResult(home, LOCAL_CONFIG, API_KEY, 'qa', () => 'r')
+    settings({ enabled: true, require_eval: true, local_only: true })
+    testing()
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: the early local_only check ignores whether the auditor is local').toMatchObject({ status: 'approved', level: 1 })
+    expect(dialogs).toEqual([])
+  })
+
+  it('with require_eval, a measure of another set or other instructions falls before any window', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r', 'e'.repeat(64))
+    settings({ enabled: true, require_eval: true })
+    testing()
+    falls('eval_stale')(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps))
+    expect(dialogs).toEqual([])
+  })
+
+  it('with require_eval, an approval of another role does not count', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'reviewer', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    testing()
+    const out = await auditorRunHandler({ project_root: root }, deps([verdict()]).deps)
+    falls('not_measured')(out)
+    expect((out as { causes: Array<{ detail: string }> }).causes[0]!.detail, 'mutation: no pointer to the command that says whether the saved results are broken').toContain('(`rsct-mcp auditor show` tells them the state of each role, and whether the saved results are broken)')
+  })
+
+  function pmPhase(): void {
+    put('plan_feat.md', '# Plan\n\n## Roadmap item\n\nRM-001 — advances\n')
+    phase('verification', { verification: { spec_tier: 'complex', plan_slug: 'feat' } })
+  }
+
+  const pmVerdict = (): Reply => openAiReply({ role: 'pm', roadmap_item: 'RM-001', findings: [], decision: 'approve', previous_blocks: [] })
+
+  it('with require_eval, the pm role falls before any window when only qa is approved in the evaluation', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    pmPhase()
+    const d = deps([pmVerdict()])
+    const out = await auditorRunHandler({ project_root: root }, d.deps)
+    expect(out).toMatchObject({ status: 'fallback', role: 'pm', causes: [{ level: 1, cause: 'not_measured' }, {}] })
+    expect((out as { causes: Array<{ detail: string }> }).causes[0]!.detail).toContain('`rsct-mcp auditor eval --role pm`')
+    expect(dialogs, 'mutation: the measure before the window looked up under another role').toEqual([])
+    expect(d.calls).toHaveLength(0)
+  })
+
+  it('with require_eval, the pm role falls without a call when its own measure turns failed during the window, while qa stays approved', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    addEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    addEvalResult(home, OPENAI_CONFIG, API_KEY, 'pm', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    pmPhase()
+    const d = deps([pmVerdict()])
+    const promptFn = async (o: DialogOptions): Promise<DialogResult> => {
+      dialogs.push(o)
+      addEvalResult(home, OPENAI_CONFIG, API_KEY, 'pm', () => 'w')
+      return { response: 'yes', channel: 'windows' }
+    }
+    const out = await auditorRunHandler({ project_root: root }, { ...d.deps, promptFn })
+    expect(dialogs).toHaveLength(1)
+    expect(out, 'mutation: the measure after the window looked up under another role').toMatchObject({ status: 'fallback', causes: [{ level: 1, cause: 'eval_failed' }, {}] })
+    expect(d.calls).toHaveLength(0)
+  })
+
+  it('records with a verdict the measure of its own role, not of another role', async () => {
+    approve()
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    pmPhase()
+    expect(await auditorRunHandler({ project_root: root }, deps([pmVerdict()]).deps)).toMatchObject({ status: 'approved', role: 'pm' })
+    expect(records('verdict').at(-1)!.eval, 'mutation: the verdict of pm recorded with the measure of qa').toBe('not_measured')
+  })
+
+  it('with require_eval, a model approved in the role runs and records the set it passed', async () => {
+    approve()
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    testing()
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps)).toMatchObject({ status: 'approved', level: 1 })
+    expect(records('verdict').at(-1)!.eval, 'mutation: the measure not recorded with the verdict').toEqual({ set: EVAL_SET_VERSION, approved: true })
+  })
+
+  it('checks the measure again after the approval window, and falls without a call when it is gone', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    testing()
+    const d = deps([verdict()])
+    const promptFn = async (o: DialogOptions): Promise<DialogResult> => {
+      dialogs.push(o)
+      rmSync(evalFile())
+      return { response: 'yes', channel: 'windows' }
+    }
+    const out = await auditorRunHandler({ project_root: root }, { ...d.deps, promptFn })
+    expect(dialogs).toHaveLength(1)
+    expect(out, 'mutation: only the measure before the window checked').toMatchObject({ causes: [{ level: 1, cause: 'not_measured' }, {}] })
+    expect(d.calls, 'mutation: the auditor called without a measure').toHaveLength(0)
+  })
+
+  for (const [cause, rewrite] of [
+    ['eval_failed', (): void => writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'w')],
+    ['eval_stale', (): void => writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r', 'e'.repeat(64))],
+  ] as const) {
+    it(`falls as ${cause} without a call when the measure turns so while the approval window is open`, async () => {
+      writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+      writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+      settings({ enabled: true, require_eval: true })
+      testing()
+      const d = deps([verdict()])
+      const promptFn = async (o: DialogOptions): Promise<DialogResult> => {
+        dialogs.push(o)
+        rewrite()
+        return { response: 'yes', channel: 'windows' }
+      }
+      const out = await auditorRunHandler({ project_root: root }, { ...d.deps, promptFn })
+      expect(dialogs).toHaveLength(1)
+      expect(out, `mutation: a measure that turned ${cause} during the window let level 1 run`).toMatchObject({ status: 'fallback', causes: [{ level: 1, cause }, {}] })
+      expect(d.calls, 'mutation: the auditor called with a measure that does not pass').toHaveLength(0)
+    })
+  }
+
+  it('looks up the measure with the configuration the window approved, not with the one on disk after it', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    settings({ enabled: true, require_eval: true })
+    testing()
+    const d = deps([verdict()])
+    const other = { ...OPENAI_CONFIG, model: 'model-b' }
+    const promptFn = async (o: DialogOptions): Promise<DialogResult> => {
+      dialogs.push(o)
+      rmSync(evalFile())
+      writeAuditorConfig(other, API_KEY, home)
+      writeEvalResult(home, other, API_KEY, 'qa', () => 'r')
+      return { response: 'yes', channel: 'windows' }
+    }
+    const out = await auditorRunHandler({ project_root: root }, { ...d.deps, promptFn })
+    expect(out, 'mutation: the measure of the configuration on disk counted for the approved one').toMatchObject({ causes: [{ level: 1, cause: 'not_measured' }, {}] })
+    expect(d.calls).toHaveLength(0)
+  })
+
+  it('without require_eval, a model measured and not approved still audits, and the record says so', async () => {
+    approve()
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'w')
+    testing()
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps)).toMatchObject({ status: 'approved', level: 1 })
+    expect(records('verdict').at(-1)!.eval, 'mutation: the failed measure hidden from the record').toEqual({ set: EVAL_SET_VERSION, approved: false })
+  })
+
+  it('without require_eval, the level 1 never fails because of the results file', async () => {
+    approve()
+    testing()
+    const states: Array<[string, () => void]> = [
+      ['a folder', () => mkdirSync(evalFile())],
+      ['broken JSON', () => writeFileSync(evalFile(), '{nope')],
+      ['a file with a key the schema does not know', () => writeFileSync(evalFile(), '{"format":1,"entries":[],"pad":"x"}')],
+      ['an approved measure of another set', () => writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r', 'e'.repeat(64))],
+    ]
+    for (const [i, [label, make]] of states.entries()) {
+      rmSync(evalFile(), { recursive: true, force: true })
+      make()
+      put('src/clock.ts', `export const stamp = ${i}\n`)
+      expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), `mutation: ${label} stops the audit`).toMatchObject({ status: 'approved', level: 1 })
+      expect(records('verdict').at(-1)!.eval, label).toBe('not_measured')
+    }
+  })
+
+  it.skipIf(!POSIX || ROOT_USER)('without require_eval, the level 1 never fails on a results file it cannot open (POSIX only; skipped as root, who opens any file)', async () => {
+    approve()
+    testing()
+    writeFileSync(evalFile(), '{}')
+    chmodSync(evalFile(), 0o000)
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: an unreadable file stops the audit').toMatchObject({ status: 'approved' })
+    expect(records('verdict').at(-1)!.eval).toBe('not_measured')
+  })
+
+  it.skipIf(!POSIX)('without require_eval, the level 1 never fails on a results file that is a FIFO (POSIX only)', async () => {
+    approve()
+    testing()
+    execFileSync('mkfifo', [evalFile()])
+    put('src/clock.ts', 'export const stamp = 9\n')
+    expect(await auditorRunHandler({ project_root: root }, deps([verdict()]).deps), 'mutation: a FIFO blocks the audit').toMatchObject({ status: 'approved' })
+    expect(records('verdict').at(-1)!.eval).toBe('not_measured')
   })
 })

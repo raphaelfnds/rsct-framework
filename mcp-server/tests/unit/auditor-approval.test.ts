@@ -78,6 +78,23 @@ describe('approvalDialog', () => {
     expect(approvalDialog(ANTHROPIC_CONFIG, a.value, null).message).toContain('Temperature: not sent (provider default)')
     expect(approvalDialog(ANTHROPIC_CONFIG, a.value, null).message).toContain('Key: none')
   })
+
+  it('says that one Yes covers the audits and the evaluation, and what a No does in each', () => {
+    const t = parseBaseUrl(OPENAI_CONFIG.base_url, [])
+    if (!t.ok) throw new Error(t.reason)
+    const text = approvalDialog(OPENAI_CONFIG, t.value, API_KEY).message
+    expect(text, 'mutation: the window no longer says the audits send the project').toContain('the audit package (project rules, plan and change) of every project that turns the auditor on')
+    expect(text, 'mutation: the window hides that the evaluation uses the same Yes').toContain('when `rsct-mcp auditor eval` runs, the public cases of the evaluation set')
+    expect(text, 'mutation: the window hides the fixed request the evaluation also sends').toContain('the fixed request of `rsct-mcp auditor test`, with no project data')
+    expect(text, 'mutation: the window says any set ends the Yes, even one that saves nothing').toContain('`rsct-mcp auditor set` saves a configuration, or `off` runs, after this window closes.')
+    expect(text, 'mutation: the window says a set or off while it is open ends the Yes given in it').toContain('after this window closes')
+    expect(text, 'mutation: the window says only a set or off ends the Yes, which the list of approvals does not keep').toContain('until at the latest')
+    expect(text, 'mutation: the window says a change by hand ends the Yes, which the approvals kept do not do').not.toContain('until the configuration or the key changes')
+    expect(text, 'mutation: the window hides that a configuration changed back by hand is used with no window').toContain('even if the files are changed by hand and changed back')
+    expect(text, 'mutation: the window promises the Yes lasts until set or off, which the list of approvals does not keep').not.toContain('stays until')
+    expect(text, 'mutation: the window says a No never stops anything').toContain('answer No: nothing is sent; an audit goes on without this auditor and RSCT records that it was not used, and an evaluation stops.')
+    expect(text).not.toContain('the work is not blocked')
+  })
 })
 
 describe('approvedAuditorConfig', () => {

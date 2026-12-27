@@ -106,6 +106,20 @@ describe('what each provider sends', () => {
     expect(r.calls[0]).toMatchObject({ path: '/v1/messages', headers: { 'x-api-key': API_KEY, 'anthropic-version': ANTHROPIC_VERSION, 'Content-Type': 'application/json' } })
     expect(Object.keys(r.calls[0]!.headers)).not.toContain('Authorization')
   })
+
+  it('sends exactly the headers the fingerprint of the evaluation set holds, plus the fixed ones of the transport', async () => {
+    for (const [config, reply, own] of [
+      [OPENAI_CONFIG, openAiReply(VALID_VERDICT), (key: string | null): Record<string, string> => (key === null ? {} : { Authorization: `Bearer ${key}` })],
+      [ANTHROPIC_CONFIG, anthropicReply(VALID_VERDICT), (key: string | null): Record<string, string> => ({ ...(key === null ? {} : { 'x-api-key': key }), 'anthropic-version': ANTHROPIC_VERSION })],
+    ] as const) {
+      for (const key of [API_KEY, null]) {
+        const r = provider(config, [reply], key)
+        await r.p.complete(REQ)
+        const body = r.calls[0]!.body
+        expect(r.calls[0]!.headers, `mutation: a header added to every call of ${config.provider} left out of ADR-065 item 3 and of this test`).toEqual({ ...own(key), 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'rsct-mcp', 'Content-Length': String(Buffer.byteLength(body ?? '')) })
+      }
+    }
+  })
 })
 
 describe('how answers are told apart', () => {
@@ -115,6 +129,16 @@ describe('how answers are told apart', () => {
     const refusal = { status: 200, json: { choices: [{ message: { content: null, refusal: 'no' }, finish_reason: 'stop' }] } }
     expect(await provider(OPENAI_CONFIG, [refusal]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'refused' })
     expect(await provider(OPENAI_CONFIG, [{ status: 200, json: { choices: [] } }]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'bad_response' })
+  })
+
+  it('an answer with no verdict in it carries its HTTP status, and a refusal or a cut answer does not', async () => {
+    expect(await provider(OPENAI_CONFIG, [{ status: 200, json: { error: { message: 'gateway' } } }]).p.complete(REQ), 'mutation: the status of an empty answer dropped').toMatchObject({ ok: false, failure: 'bad_response', status: 200 })
+    expect(await provider(OPENAI_CONFIG, [{ status: 200, json: { choices: [] } }]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'bad_response', status: 200 })
+    expect(await provider(OPENAI_CONFIG, [{ status: 200, json: { choices: [{ message: { content: null }, finish_reason: 'stop' }] } }]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'bad_response', status: 200 })
+    expect(await provider(ANTHROPIC_CONFIG, [{ status: 200, json: { content: [] } }]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'bad_response', status: 200 })
+    expect(await provider(OPENAI_CONFIG, [openAiReply('x', 'content_filter')]).p.complete(REQ), 'mutation: the status carried by every failure of the answer').toMatchObject({ ok: false, failure: 'refused', status: null })
+    expect(await provider(OPENAI_CONFIG, [openAiReply('{"role"', 'length')]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'incomplete', status: null })
+    expect(await provider(ANTHROPIC_CONFIG, [anthropicReply('x', 'refusal')]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'refused', status: null })
   })
 
   it('anthropic: the stop reasons, and the last text block', async () => {
@@ -137,6 +161,8 @@ describe('HTTP failures never carry the key or the body', () => {
     expect(await provider(OPENAI_CONFIG, [{ status: 401, json: { error: { code: API_KEY } } }]).p.complete(REQ), 'mutation: a code that is the key passed on').toEqual({ ok: false, failure: 'key', status: 401, code: null })
     expect(await provider(OPENAI_CONFIG, [{ status: 401, json: { error: { code: API_KEY } } }], null).p.complete(REQ)).toMatchObject({ code: API_KEY })
     expect(await provider(OPENAI_CONFIG, [{ status: 500, body: 'oops' }]).p.complete(REQ)).toEqual({ ok: false, failure: 'unavailable', status: 500, code: null })
+    for (const status of [504, 524]) expect(await provider(OPENAI_CONFIG, [{ status, body: 'gateway' }]).p.complete(REQ), `mutation: a ${status} of a gateway read as the server down`).toEqual({ ok: false, failure: 'gateway_timeout', status, code: null })
+    expect(await provider(OPENAI_CONFIG, [{ status: 502, body: 'bad gateway' }]).p.complete(REQ)).toMatchObject({ failure: 'unavailable', status: 502 })
     expect(await provider(OPENAI_CONFIG, [{ status: 200, body: 'not json' }]).p.complete(REQ)).toMatchObject({ ok: false, failure: 'bad_response' })
   })
 
@@ -152,7 +178,7 @@ describe('HTTP failures never carry the key or the body', () => {
     expect(busy.calls).toHaveLength(3)
   })
 
-  it('stops with deadline when a wait or an error comes after the time limit', async () => {
+  it('stops with deadline when an error comes after the time limit, and with the answer that asked to wait when the time ran out after the wait', async () => {
     const clock = fakeClock()
     const late = createAuditorProvider(OPENAI_CONFIG, target(OPENAI_CONFIG), API_KEY, {
       transport: fakeTransport([{ status: 503, headers: { 'retry-after': '1' } }, openAiReply(VALID_VERDICT)]).transport,
@@ -163,7 +189,39 @@ describe('HTTP failures never carry the key or the body', () => {
         await clock.sleep(ms + 200_000)
       },
     })
-    expect(await late.complete(REQ), 'mutation: a call sent after the time limit').toEqual({ ok: false, failure: 'deadline', status: null, code: null })
+    expect(await late.complete(REQ), 'mutation: a call sent after the time limit, or the time spent waiting for the server told as a time out').toEqual({ ok: false, failure: 'unavailable', status: 503, code: null })
+    const waitClock = fakeClock()
+    let sent = 0
+    const waited = createAuditorProvider(OPENAI_CONFIG, target(OPENAI_CONFIG), API_KEY, {
+      transport: async () => {
+        sent++
+        if (sent === 1) return { status: 429, headers: { 'retry-after': '100' }, body: Buffer.from('{"error":{"code":"rate_limit_exceeded"}}', 'utf8') }
+        await waitClock.sleep(30_000)
+        throw Object.assign(new Error('late'), { code: 'ERR_RSCT_TIMEOUT' })
+      },
+      env: {},
+      nodeVersion: 'v24.5.0',
+      now: waitClock.now,
+      sleep: waitClock.sleep,
+    })
+    expect(await waited.complete(REQ), 'mutation: the time spent waiting for a rate limit told as a time out of the model').toEqual({ ok: false, failure: 'rate', status: 429, code: 'rate_limit_exceeded' })
+    expect(sent).toBe(2)
+    const refusedClock = fakeClock()
+    let first = true
+    const afterWait = createAuditorProvider(OPENAI_CONFIG, target(OPENAI_CONFIG), API_KEY, {
+      transport: async () => {
+        if (first) {
+          first = false
+          return { status: 429, headers: { 'retry-after': '1' }, body: Buffer.from('{}', 'utf8') }
+        }
+        throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })
+      },
+      env: {},
+      nodeVersion: 'v24.5.0',
+      now: refusedClock.now,
+      sleep: refusedClock.sleep,
+    })
+    expect(await afterWait.complete(REQ), 'mutation: a failure other than the time running out, after a wait, told as the rate limit').toEqual({ ok: false, failure: 'network', status: null, code: null })
     const slow = fakeClock()
     const dropped = createAuditorProvider(OPENAI_CONFIG, target(OPENAI_CONFIG), API_KEY, {
       transport: async () => {
@@ -175,6 +233,58 @@ describe('HTTP failures never carry the key or the body', () => {
       now: slow.now,
     })
     expect(await dropped.complete(REQ), 'mutation: a reset after the time limit told as a network failure').toMatchObject({ failure: 'deadline' })
+  })
+
+  it('keeps the answer of the server after a time out only when the waits and the tries before them took more than a tenth of the time limit', async () => {
+    const afterWait = async (status: number, retryAfter: number) => {
+      const clock = fakeClock()
+      let sent = 0
+      const provider = createAuditorProvider(OPENAI_CONFIG, target(OPENAI_CONFIG), API_KEY, {
+        transport: async () => {
+          sent++
+          if (sent === 1) return { status, headers: { 'retry-after': String(retryAfter) }, body: Buffer.from('{"error":{"code":"busy"}}', 'utf8') }
+          await clock.sleep(200_000)
+          throw Object.assign(new Error('late'), { code: 'ERR_RSCT_TIMEOUT' })
+        },
+        env: {},
+        nodeVersion: 'v24.5.0',
+        now: clock.now,
+        sleep: clock.sleep,
+      })
+      const r = await provider.complete(REQ)
+      expect(sent).toBe(2)
+      return r
+    }
+    expect(await afterWait(429, 1), 'mutation: a time out after a wait of 1 s of the 120 s told as the rate limit').toEqual({ ok: false, failure: 'deadline', status: null, code: null })
+    expect(await afterWait(429, 12), 'mutation: a wait of exactly a tenth of the time limit counted as a long one').toEqual({ ok: false, failure: 'deadline', status: null, code: null })
+    expect(await afterWait(429, 13), 'mutation: a time out after a wait of more than a tenth of the time limit told as a time out of the model').toEqual({ ok: false, failure: 'rate', status: 429, code: 'busy' })
+    expect(await afterWait(503, 1), 'mutation: a time out after a short wait on a 503 told as the server unavailable').toEqual({ ok: false, failure: 'deadline', status: null, code: null })
+    expect(await afterWait(503, 13), 'mutation: a time out after a long wait on a 503 told as a time out of the model').toEqual({ ok: false, failure: 'unavailable', status: 503, code: 'busy' })
+    const steps = async (tries: Array<{ took: number; retryAfter: number }>) => {
+      const clock = fakeClock()
+      let sent = 0
+      const provider = createAuditorProvider(OPENAI_CONFIG, target(OPENAI_CONFIG), API_KEY, {
+        transport: async () => {
+          const step = tries[sent++]
+          if (step === undefined) {
+            await clock.sleep(200_000)
+            throw Object.assign(new Error('late'), { code: 'ERR_RSCT_TIMEOUT' })
+          }
+          await clock.sleep(step.took)
+          return { status: 429, headers: { 'retry-after': String(step.retryAfter) }, body: Buffer.from('{"error":{"code":"busy"}}', 'utf8') }
+        },
+        env: {},
+        nodeVersion: 'v24.5.0',
+        now: clock.now,
+        sleep: clock.sleep,
+      })
+      const r = await provider.complete(REQ)
+      expect(sent).toBe(tries.length + 1)
+      return r
+    }
+    expect(await steps([{ took: 14_000, retryAfter: 1 }]), 'mutation: only the waits counted, not the time the try before them took').toEqual({ ok: false, failure: 'rate', status: 429, code: 'busy' })
+    expect(await steps([{ took: 11_000, retryAfter: 1 }]), 'mutation: a try and a wait of exactly a tenth of the time limit counted as long').toEqual({ ok: false, failure: 'deadline', status: null, code: null })
+    expect(await steps([{ took: 0, retryAfter: 7 }, { took: 0, retryAfter: 7 }]), 'mutation: only the longest wait counted, not the waits together').toEqual({ ok: false, failure: 'rate', status: 429, code: 'busy' })
   })
 
   it('maps a transport error to its failure', async () => {

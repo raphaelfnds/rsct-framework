@@ -4,14 +4,15 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { approvedAuditorConfig, auditorMachineState, subagentContextTokens } from './auditor-approval.js'
 import { changeManifest, planArtifactHash, readPlanArtifact, type ChangeEntry, type PlanPart } from './auditor-hash.js'
-import { buildAuditPackage, buildSelfReviewPackage, expectedRoadmapItem, type PackageInput, type SelfReviewPackage } from './auditor-package.js'
+import { buildAuditPackage, buildSelfReviewPackage, checkedRoadmapItem, roleCheck, type PackageInput, type SelfReviewPackage } from './auditor-package.js'
 import { effectiveTier, isolateFrozenPlan, planFolder, readFrozenPlan } from './auditor-plan.js'
+import { evalIdentity, evalStanding, identityOf, standingDetail } from './auditor-eval.js'
 import { effectiveAuditor, type AuditorTier, type EffectiveAuditor } from './auditor-project.js'
 import { auditorFailureMessage, createAuditorProvider, requestVerdict, VERDICT_JSON_SCHEMA, type AuditorRole, type AuditorVerdict } from './auditor-provider.js'
 import { appendAuditorRecord, ensureAuditorStateDir, fellFrom, lastIndexOf, makeFolder, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
 import { loadAuditorState, noteTampered } from './auditor-state.js'
 import type { SourceDeps } from './auditor-sources.js'
-import { addAuditorNotice, anchorRejection, auditorHome, ensureMachineSecret, takeDailyCall, type AnchoredRejection } from './auditor-store.js'
+import { addAuditorNotice, anchorRejection, auditorHome, ensureMachineSecret, readAuditorConfig, takeDailyCall, type AnchoredRejection } from './auditor-store.js'
 import {
   AGENT_DESCRIPTION,
   checkAuditorDefinition,
@@ -34,7 +35,7 @@ import {
   type PendingPackage,
 } from './auditor-subagent.js'
 import { getClientInfo } from './client-info.js'
-import { checkVerdict, previousBlocks, ruleIndex, type PreviousBlock } from './auditor-verdict.js'
+import { previousBlocks, type PreviousBlock } from './auditor-verdict.js'
 import { openSweepRepo, readHeadFile, type SweepRepo } from './comment-sweep/git-reads.js'
 import type { GovernanceGit } from './governance-source.js'
 import type { NotionTransport } from './notion-api.js'
@@ -247,7 +248,15 @@ type LevelOne =
 
 async function levelOne(projectRoot: string, config: RsctConfig | null, t: Target, previous: PreviousBlock[], deps: AuditorRunDeps): Promise<LevelOne | { ok: false; recordFailed: string }> {
   const home = deps.home ?? auditorHome()
-  if (t.auditor.require_eval) return { ok: false, cause: 'not_measured', detail: 'the project requires a model approved in the evaluation set, and no evaluation exists yet', model: null }
+  if (t.auditor.local_only || t.auditor.require_eval) {
+    const read = readAuditorConfig(home)
+    if (t.auditor.local_only && read.kind === 'config' && !read.target.local) return { ok: false, cause: 'local_only', detail: 'the project allows only a local auditor and the one on this machine is remote', model: read.config.model }
+    if (t.auditor.require_eval) {
+      const identity = identityOf(read, home)
+      const early = identity === null ? null : evalStanding(home, identity, t.role)
+      if (early !== null && early.state !== 'approved') return { ok: false, cause: early.state, detail: standingDetail(early.state, t.role), model: null }
+    }
+  }
   if (t.runAlone) {
     const machine = auditorMachineState(home)
     if (machine.state !== 'approved') return { ok: false, cause: machine.state, detail: 'run alone never opens the approval window, and the auditor configuration of this machine is not approved', model: null }
@@ -256,6 +265,8 @@ async function levelOne(projectRoot: string, config: RsctConfig | null, t: Targe
   if (!approved.ok) return { ok: false, cause: approved.failure === 'declined' || approved.failure === 'no_channel' ? 'not_approved' : approved.failure, detail: approved.detail, model: null }
   const model = approved.config.model
   if (t.auditor.local_only && !approved.target.local) return { ok: false, cause: 'local_only', detail: 'the project allows only a local auditor and the one on this machine is remote', model }
+  const evaluation = evalStanding(home, evalIdentity(approved.config, approved.key), t.role)
+  if (t.auditor.require_eval && evaluation.state !== 'approved') return { ok: false, cause: evaluation.state, detail: standingDetail(evaluation.state, t.role), model }
   const input = packageInput(projectRoot, config, t, previous, deps)
   const built = await buildAuditPackage(input, approved.config.context_tokens)
   if (!built.ok) return { ok: false, cause: built.cause, detail: built.detail, model }
@@ -268,7 +279,7 @@ async function levelOne(projectRoot: string, config: RsctConfig | null, t: Targe
     ...(deps.nodeVersion !== undefined && { nodeVersion: deps.nodeVersion }),
     ...(deps.sleep !== undefined && { sleep: deps.sleep }),
   })
-  const check = checkVerdict({ role: t.role, rules: ruleIndex(built.pkg.rules), roadmapItem: t.role === 'pm' || t.role === 'acceptance' ? expectedRoadmapItem(t.plan) : null, previous })
+  const check = roleCheck(t.role, built.pkg.rules, t.plan, previous)
   const result = await requestVerdict(provider, { system: built.pkg.system, user: built.pkg.user }, () => takeDailyCall(approved.config.daily_limit, home, nowOf(deps)), check)
   if (!result.ok) return { ok: false, cause: result.failure, detail: auditorFailureMessage(result.failure), model }
   const body = {
@@ -283,7 +294,7 @@ async function levelOne(projectRoot: string, config: RsctConfig | null, t: Targe
     tier: t.tier,
     artifact_hash: t.artifactHash,
     sources: built.pkg.sources,
-    eval: 'not_measured',
+    eval: evaluation.state === 'approved' || evaluation.state === 'eval_failed' ? { set: evaluation.set, approved: evaluation.state === 'approved' } : 'not_measured',
     decision: result.verdict.decision,
     findings: result.verdict.findings,
     previous_blocks: previous.length === 0 ? null : previous.map((p) => ({ title: p.title, resolved: result.verdict.previous_blocks.find((b) => b.id === p.id)?.resolved === true })),
@@ -494,7 +505,7 @@ async function levelTwo(projectRoot: string, config: RsctConfig | null, t: Targe
     spec_slug: t.specSlug,
     pages: splitPages([built.pkg.system, verdictHowTo(t.role), built.pkg.user].join('\n\n')),
     rules: built.pkg.rules,
-    roadmap_item: t.role === 'pm' || t.role === 'acceptance' ? expectedRoadmapItem(t.plan) : null,
+    roadmap_item: checkedRoadmapItem(t.role, t.plan),
     previous,
     verdict_body: {
       role: t.role,

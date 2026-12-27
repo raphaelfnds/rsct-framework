@@ -8,7 +8,7 @@ import { pendingNotices, roleStanding } from '../../src/lib/auditor-locks.js'
 import { freezePlan } from '../../src/lib/auditor-plan.js'
 import { appendAuditorRecord, auditorStateDir, projectIdentity, readAuditorRecords } from '../../src/lib/auditor-records.js'
 import { resolveTarget, runAuditor, type AuditorRunDeps } from '../../src/lib/auditor-run.js'
-import { auditorDir, readAnchoredRejections, readAuditorNotices, readSubagentContext, recordSubagentApproval, writeSubagentContext } from '../../src/lib/auditor-store.js'
+import { auditorApprovalHash, auditorDir, readAnchoredRejections, readAuditorNotices, readSubagentContext, recordAuditorApproval, recordSubagentApproval, writeAuditorConfig, writeSubagentContext } from '../../src/lib/auditor-store.js'
 import { readMachineSecret } from '../../src/lib/auditor-secret.js'
 import { auditorDefinitionText, EMBEDDED_DEFINITION_SHA256, PACKAGE_TOOL, sha256, signCaller, VERDICT_TOOL } from '../../src/lib/auditor-subagent.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
@@ -20,6 +20,8 @@ import { auditorPackageHandler } from '../../src/tools/auditor-package.js'
 import { auditorRunHandler } from '../../src/tools/auditor-run.js'
 import { auditorSelfReviewHandler } from '../../src/tools/auditor-self-review.js'
 import { auditorVerdictHandler } from '../../src/tools/auditor-verdict.js'
+import { writeEvalResult } from './auditor-eval-fixture.js'
+import { API_KEY, OPENAI_CONFIG } from './auditor-fixture.js'
 
 const between = vi.hoisted(() => ({ reads: null as null | (() => void), calls: 0, limit: Number.POSITIVE_INFINITY }))
 
@@ -226,6 +228,23 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     expect(readAuditorNotices(projectIdentity(root), home), 'mutation: the developer not told the subagent did the role').toMatchObject([{ level: 2, cause: 'unconfigured' }])
     expect(pendingNotices(root, { home }).text).toContain('the rsct-auditor subagent did the role in its place')
     expect(await auditorSelfReviewHandler({ project_root: root }, deps()), 'mutation: self review taken over a verdict').toMatchObject({ status: 'already_audited' })
+  })
+
+  it('records not_measured at level 2, even when the evaluation approves the configuration of this machine for the role', async () => {
+    writeAuditorConfig(OPENAI_CONFIG, API_KEY, home)
+    recordAuditorApproval(auditorApprovalHash(OPENAI_CONFIG, API_KEY), home, NOW)
+    writeEvalResult(home, OPENAI_CONFIG, API_KEY, 'qa', () => 'r')
+    put('.rsct.json', JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, auditor: { enabled: true, local_only: true } }))
+    subagentMode()
+    testing()
+    const c = await code()
+    expect(records('fallback').map((r) => r.cause)).toEqual(['local_only'])
+    expect((JSON.parse(readFileSync(pendingFile(c), 'utf8')) as { verdict_body: { eval: unknown } }).verdict_body.eval, 'mutation: the level 2 package carries the measure of the auditor').toBe('not_measured')
+    expect(start(c)).toEqual({ exitCode: 0 })
+    bind()
+    await readAll(c)
+    expect(await answer(c, APPROVE)).toMatchObject({ status: 'recorded' })
+    expect(records('verdict'), 'mutation: the level 2 verdict recorded with the measure of the auditor').toMatchObject([{ level: 2, eval: 'not_measured' }])
   })
 
   it('anchors a level 2 rejection like the auditor\'s, and the next run returns it', async () => {

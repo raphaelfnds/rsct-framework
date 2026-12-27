@@ -59,8 +59,13 @@ to push to: a `git push --dry-run` before its dialog, and the push after your Ye
 mode runs `gh`: it reads the repository's labels and issue types before its dialog, and creates the issue
 after your Yes.
 
-`rsct-mcp auditor set` and `rsct-mcp auditor test`, run by the developer in their own terminal, send one
-fixed request with no project data to the auditor address the developer typed (#166).
+`rsct-mcp auditor set` and `rsct-mcp auditor test`, run by the developer in their own terminal, send one fixed
+request with no project data to the auditor address the developer typed (#166). `rsct-mcp auditor eval`, also in
+the developer's terminal, sends the public cases of the evaluation set built into RSCT to that address, and,
+after a timeout (a gateway's 504 or 524 included), a rejection by the server by status (400, 413, 422, or a
+status RSCT gives no meaning of its own) or a reply with no answer RSCT can read in it, the same fixed request of
+`test`, and no project data (ADR-065 item 6); when it opens the approval window, a Yes there also approves the
+audits below, as any approval of the configuration does, and the window says so.
 
 `rsct_auditor_run`, only in a project that turns the auditor on and only with a configuration the developer
 approved in an OS dialog, sends the audit package (the project's rules, the plan and the change) to that

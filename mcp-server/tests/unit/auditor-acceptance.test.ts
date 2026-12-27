@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -680,6 +681,25 @@ describe('the acceptance run', () => {
     expect(out.status).toBe('approved')
     expect(records('verdict').at(-1), 'mutation: the verdict does not name the plan and the tree').toMatchObject({ role: 'acceptance', plan_hash: plan, tree: treeOf(tip), artifact_hash: acceptanceHash(treeOf(tip), plan) })
     expect(acceptanceGate(root, null, ask({ tip }), deps())?.refusal).toBeNull()
+  })
+
+  it('sends the same system and user text for the acceptance with its commits', async () => {
+    approve()
+    const plan = frozen()!
+    git('checkout', '-q', '-b', 'feat/x')
+    put('CONVENTIONS.md', `# Conventions\n\n## Time\n\n${RULE}\n\n## Names\n\nUse full words.\n`)
+    git('add', 'CONVENTIONS.md')
+    git('commit', '-q', '-m', 'docs: names')
+    linkedCommit(plan, 'src/clock.ts', 'feat: clock')
+    git('checkout', '-q', 'main')
+    const r = runDeps([openAiReply({ role: 'acceptance', roadmap_item: 'RM-001', findings: [], decision: 'approve', previous_blocks: [] })])
+    expect((await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x' }, { ...r.d, random: () => Buffer.alloc(16, 0xab) })).status).toBe('approved')
+    const out = sent(r.calls)
+    const digest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
+    expect(digest(out.system), 'mutation: the instructions of the acceptance changed').toBe('2e0efafa5df45ea73c728c7f8ed8510b46316580043946608423fe389257aa9b')
+    const named = out.user.split(git('rev-parse', 'feat/x').trim().slice(0, 12)).join('<clock>').split(git('rev-parse', 'feat/x~1').trim().slice(0, 12)).join('<names>')
+    expect(named.match(/\b[0-9a-f]{12}\b/g), 'mutation: a commit id sent that is not one of the two commits of the source').toBeNull()
+    expect(digest(named), 'mutation: the blocks of the acceptance package changed, or its commits are listed otherwise').toBe('c475ffc144f8cb460c1b0c02d0927389985b79bf4e385f8445c6b59b82524e7a')
   })
 
   it('reads the rules at the tip, so a block may quote a rule the integration adds', async () => {

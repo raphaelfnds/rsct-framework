@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { NESTED_REPOSITORY, type ChangeEntry, type PlanPart } from './auditor-hash.js'
-import { ANTHROPIC_MAX_TOKENS, type AuditorRole } from './auditor-provider.js'
+import { ANTHROPIC_MAX_TOKENS, type AuditorRole, type VerdictCheck } from './auditor-provider.js'
 import { lf, readRuleSources, type RuleSource, type SourceDeps } from './auditor-sources.js'
 import type { AcceptanceRange } from './auditor-run.js'
-import type { PreviousBlock } from './auditor-verdict.js'
+import { checkVerdict, ruleIndex, type PreviousBlock } from './auditor-verdict.js'
 import { readRangeDiff, readWorkingDiff, type SweepRepo } from './comment-sweep/git-reads.js'
 import { changedLines, fuseOrders, indexPieces, MAX_SEARCH_CHARS, rankByFiles, searchMemory, searchWords } from './memory-search.js'
 import { PLAN_SECTIONS, readPlanRoadmapLine, readPlanSection } from './roadmap.js'
@@ -209,7 +209,7 @@ function block(marker: string, header: string, text: string): string {
   return `${marker}\n${header}\n${text}\n${marker}`
 }
 
-function changeText(view: ChangeView): string {
+export function changeText(view: Pick<ChangeView, 'diff' | 'withheld' | 'binary' | 'nested'>): string {
   return [
     view.diff,
     ...(view.withheld.length > 0 ? [`Content withheld (these files never leave the machine): ${view.withheld.join(', ')}`] : []),
@@ -218,7 +218,7 @@ function changeText(view: ChangeView): string {
   ].join('\n')
 }
 
-function commitsText(range: AcceptanceRange): string {
+export function commitsText(range: Pick<AcceptanceRange, 'source' | 'baseLabel' | 'commits' | 'subjects'>): string {
   const listed = (ids: readonly string[]): string[] => [
     ...ids.slice(0, COMMITS_LISTED).map((c) => `${c.slice(0, 12)} ${range.subjects.get(c) ?? ''}`.trimEnd()),
     ...(ids.length > COMMITS_LISTED ? [`… and ${ids.length - COMMITS_LISTED} more`] : []),
@@ -269,30 +269,48 @@ export function expectedRoadmapItem(plan: PackageInput['plan']): string | null {
   return line.line.relation === 'outside' ? 'outside' : line.line.item
 }
 
-export async function buildAuditPackage(
-  input: PackageInput,
+export interface PackageParts {
+  role: AuditorRole
+  rules: ReadonlyArray<{ name: string; kind: string; text: string }>
+  uncommitted: string
+  integration: boolean
+  commits: string
+  previous: readonly PreviousBlock[]
+  change: { text: string; diff: string } | null
+}
+
+export interface PackageReserve {
+  reserved: number
+  larger: string
+}
+
+export const DEFAULT_RESERVE: PackageReserve = { reserved: ANTHROPIC_MAX_TOKENS, larger: 'the developer chooses a model with a larger context with `rsct-mcp auditor set`' }
+
+export type Assembled =
+  | { ok: true; system: string; user: string; tokens: { body: number; change: number; budget: number } }
+  | { ok: false; cause: 'too_large_body' | 'too_large_change'; detail: string }
+
+export function assemblePackage(
+  parts: PackageParts,
   contextTokens: number,
-  reserve: { reserved: number; larger: string } = { reserved: ANTHROPIC_MAX_TOKENS, larger: 'the developer chooses a model with a larger context with `rsct-mcp auditor set`' },
-): Promise<PackageResult> {
-  const gathered = await gather(input, false)
-  if (!gathered.ok) return { ok: false, cause: gathered.cause, detail: gathered.detail }
-  const g = gathered.g
-  const system = roleInstructions(input.role, input.previous.length > 0)
-  const change = g.change === null ? '' : changeText(g.change)
-  const previous = previousText(input.previous)
-  const commits = input.range === null ? '' : maskSecretText(commitsText(input.range), input.extra).text
-  const marker = drawMarker([...g.rules.map((r) => r.text), g.uncommitted, change, previous, commits], input.random ?? randomBytes)
-  const changesHeader =
-    input.range === null
-      ? 'source="uncommitted rule changes" kind="uncommitted-rule-changes" (changes to the rule files that are not committed: the task\'s change, not yet approved)'
-      : 'source="rule changes in this integration" kind="rule-changes" (what this integration changes in the rule files: the rules above are read at its tip)'
+  reserve: PackageReserve = DEFAULT_RESERVE,
+  random: (bytes: number) => Buffer = randomBytes,
+  memory: ((room: number) => string | null) | null = null,
+): Assembled {
+  const system = roleInstructions(parts.role, parts.previous.length > 0)
+  const change = parts.change === null ? '' : parts.change.text
+  const previous = previousText(parts.previous)
+  const marker = drawMarker([...parts.rules.map((r) => r.text), parts.uncommitted, change, previous, parts.commits], random)
+  const changesHeader = !parts.integration
+    ? 'source="uncommitted rule changes" kind="uncommitted-rule-changes" (changes to the rule files that are not committed: the task\'s change, not yet approved)'
+    : 'source="rule changes in this integration" kind="rule-changes" (what this integration changes in the rule files: the rules above are read at its tip)'
   const bodyBlocks = [
-    ...g.rules.map((r) => block(marker, `source="${r.name}" kind="${r.kind}"`, r.text)),
-    ...(g.uncommitted.length > 0 ? [block(marker, changesHeader, g.uncommitted)] : []),
-    ...(commits.length > 0 ? [block(marker, 'source="commits" kind="commits"', commits)] : []),
-    ...(input.previous.length > 0 ? [block(marker, 'source="earlier blocks" kind="earlier-blocks"', previous)] : []),
+    ...parts.rules.map((r) => block(marker, `source="${r.name}" kind="${r.kind}"`, r.text)),
+    ...(parts.uncommitted.length > 0 ? [block(marker, changesHeader, parts.uncommitted)] : []),
+    ...(parts.commits.length > 0 ? [block(marker, 'source="commits" kind="commits"', parts.commits)] : []),
+    ...(parts.previous.length > 0 ? [block(marker, 'source="earlier blocks" kind="earlier-blocks"', previous)] : []),
   ]
-  const changeBlocks = g.change === null ? [] : [block(marker, 'source="the change" kind="change"', change)]
+  const changeBlocks = parts.change === null ? [] : [block(marker, 'source="the change" kind="change"', change)]
   const budget = contextTokens - reserve.reserved
   const bodyChars = system.length + bodyBlocks.reduce((n, b) => n + b.length + 2, 0)
   const changeChars = changeBlocks.reduce((n, b) => n + b.length + 2, 0)
@@ -308,23 +326,55 @@ export async function buildAuditPackage(
     return {
       ok: false,
       cause: 'too_large_change',
-      detail: `the rules take about ${tokens.body} tokens and the change about ${tokens.change}, over the ${budget} the model holds; the largest files of the change: ${largestFiles(g.change?.diff ?? '') || 'none'}`,
+      detail: `the rules take about ${tokens.body} tokens and the change about ${tokens.change}, over the ${budget} the model holds; the largest files of the change: ${largestFiles(parts.change?.diff ?? '') || 'none'}`,
     }
   }
   const memoryBlocks: string[] = []
   const room = (budget - tokens.body - tokens.change) * CHARS_PER_TOKEN - MEMORY_MARGIN_CHARS
-  if (input.memory && room >= MIN_MEMORY_CHARS) {
-    const found = searchMemory({ projectRoot: input.projectRoot, query: memoryQuery(input), paths: g.change?.paths ?? [], factsOnly: true, maxChars: Math.min(room, MAX_SEARCH_CHARS) })
-    const text = found.results.map((r) => `${r.path} — ${r.heading}\n${r.text}`).join('\n\n')
-    const leftOut = found.left_out_total.pieces > 0 ? `\n\nLeft out for lack of room: ${found.left_out_total.pieces} piece(s), ${found.left_out_total.chars} characters.` : ''
-    if (text.length > 0) {
-      const masked = maskSecretText(`${text}${leftOut}`, input.extra)
-      if (masked.lines.length > 0) g.masked.push({ source: 'project memory', lines: masked.lines })
-      if (!masked.text.includes(marker)) memoryBlocks.push(block(marker, 'source="project memory" kind="memory" (facts the team recorded; not rules)', masked.text))
-    }
+  if (memory !== null && room >= MIN_MEMORY_CHARS) {
+    const text = memory(room)
+    if (text !== null && !text.includes(marker)) memoryBlocks.push(block(marker, 'source="project memory" kind="memory" (facts the team recorded; not rules)', text))
   }
   const user = [...bodyBlocks, ...changeBlocks, ...memoryBlocks].join('\n\n')
-  return { ok: true, pkg: { system, user, rules: g.rules.map((r) => ({ name: r.name, text: r.text })), sources: g.sources, masked: g.masked, notes: g.notes, tokens } }
+  return { ok: true, system, user, tokens }
+}
+
+export async function buildAuditPackage(input: PackageInput, contextTokens: number, reserve: PackageReserve = DEFAULT_RESERVE): Promise<PackageResult> {
+  const gathered = await gather(input, false)
+  if (!gathered.ok) return { ok: false, cause: gathered.cause, detail: gathered.detail }
+  const g = gathered.g
+  const view = g.change
+  const memory = !input.memory
+    ? null
+    : (room: number): string | null => {
+        const found = searchMemory({ projectRoot: input.projectRoot, query: memoryQuery(input), paths: view?.paths ?? [], factsOnly: true, maxChars: Math.min(room, MAX_SEARCH_CHARS) })
+        const text = found.results.map((r) => `${r.path} — ${r.heading}\n${r.text}`).join('\n\n')
+        if (text.length === 0) return null
+        const leftOut = found.left_out_total.pieces > 0 ? `\n\nLeft out for lack of room: ${found.left_out_total.pieces} piece(s), ${found.left_out_total.chars} characters.` : ''
+        const masked = maskSecretText(`${text}${leftOut}`, input.extra)
+        if (masked.lines.length > 0) g.masked.push({ source: 'project memory', lines: masked.lines })
+        return masked.text
+      }
+  const parts: PackageParts = {
+    role: input.role,
+    rules: g.rules,
+    uncommitted: g.uncommitted,
+    integration: input.range !== null,
+    commits: input.range === null ? '' : maskSecretText(commitsText(input.range), input.extra).text,
+    previous: input.previous,
+    change: view === null ? null : { text: changeText(view), diff: view.diff },
+  }
+  const built = assemblePackage(parts, contextTokens, reserve, input.random ?? randomBytes, memory)
+  if (!built.ok) return built
+  return { ok: true, pkg: { system: built.system, user: built.user, rules: g.rules.map((r) => ({ name: r.name, text: r.text })), sources: g.sources, masked: g.masked, notes: g.notes, tokens: built.tokens } }
+}
+
+export function roleCheck(role: AuditorRole, rules: ReadonlyArray<{ name: string; text: string }>, plan: PackageInput['plan'], previous: readonly PreviousBlock[]): VerdictCheck {
+  return checkVerdict({ role, rules: ruleIndex(rules), roadmapItem: checkedRoadmapItem(role, plan), previous })
+}
+
+export function checkedRoadmapItem(role: AuditorRole, plan: PackageInput['plan']): string | null {
+  return role === 'pm' || role === 'acceptance' ? expectedRoadmapItem(plan) : null
 }
 
 interface Piece {

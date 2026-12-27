@@ -5180,7 +5180,7 @@ terminal does not keep the agent out.
 
 1. The configuration lives in `~/.rsct/keys/auditor/`, beside the Notion key, with the same private files
    (folder 0700, files 0600, atomic writes, a linked folder refused): `config.json`, `key`, `approved.json`,
-   `secret` and one `usage-<day>.json`.
+   `secret`, one `usage-<day>.json` and the evaluation results, `eval.json` (ADR-065).
 2. `rsct-mcp auditor set` asks for every field in the developer's terminal, reads the key hidden, sends one
    fixed request with no project data and saves only on a valid verdict. Enter keeps the saved key only when
    the address stays on the same host, so an old key never goes to a new one. Saving removes the old key,
@@ -5188,15 +5188,15 @@ terminal does not keep the agent out.
    it was not tested with.
 3. A configuration counts only after the developer approves it in a forced OS dialog that shows every field:
    provider, address, model, the fingerprint of the key (the start of its sha256), output mode, temperature,
-   context window, time limit, daily limit and local hosts. The approval is kept by a hash of the whole file and
-   of the key, so any change asks again, a new key and `localhost` included. A dialog showing only provider,
-   host and model would let the agent change the temperature, or put its own key behind the same address,
-   with the developer approving the same three lines. Each `set` clears the approvals, under the lock that
-   recording one takes, so going back to a configuration approved before asks again and an approval being
-   recorded at that moment cannot bring the old list back. `off` leaves a mark of the removal, which `set`
-   clears; `show` and `test` already say the configuration was removed, and RSCT says so where it would have
-   used the auditor. A key has 16 characters at least, so the fingerprint, which `show` prints without a
-   terminal, cannot be used to guess it.
+   context window, time limit, daily limit and local hosts. The approval is kept by a hash of the whole file
+   and of the key, so any change asks again, a new key and `localhost` included. A dialog showing only
+   provider, host and model would let the agent change the temperature, or put its own key behind the same
+   address, with the developer approving the same three lines. Each `set` that saves clears the approvals,
+   under the lock that recording one takes, so going back to a configuration approved before asks again and an
+   approval being recorded at that moment cannot bring the old list back. `off` leaves a mark of the removal,
+   which `set` clears; `show` and `test` already say the configuration was removed, and RSCT says so where it
+   would have used the auditor. A key has 16 characters at least, so the fingerprint, which `show` prints
+   without a terminal, cannot be used to guess it.
 4. Temperature (decided by the maintainer, 2026-12-22): `anthropic` never sends one; `openai-compatible` sends
    0 unless the developer turns it off in `set`, where the test call decides. RSCT never drops it on its own
    during use, and the result says what was sent.
@@ -5207,9 +5207,13 @@ terminal does not keep the agent out.
 6. `anthropic` sends `anthropic-version: 2026-10-21`, `max_tokens` 16,000 and the schema in
    `output_config.format`. The schema has every property required, `citation` as an object or `null`, and
    `severity` last in each finding. The enum values are lowercased before the strict check.
-7. An answer that does not match gets one more try that carries the error; a second one is a failure. A
-   cut answer, a refusal, 4xx and 5xx are failures. A 429, 503 or 529 is retried twice at most, and only when
-   `Retry-After` fits in the time limit.
+7. An answer that does not match gets one more try that carries the error; a second one is a failure. A cut
+   answer, a refusal, 4xx and 5xx are failures. A 429, 503 or 529 is retried twice at most, and only when
+   `Retry-After` fits in the time limit. The waits are spent from the same time limit, and a call that runs out
+   of time after them ends with the answer that asked to wait (`rate` or `unavailable`), not as a time out, when
+   the waits and the attempts before them left the model less than nine tenths of the time limit; otherwise it
+   ends as a time out (ADR-065 item 6). A 504 or 524 is `gateway_timeout`: a gateway in front of the server gave
+   up waiting.
 8. Every call takes one from the daily limit (default 50), counted on disk under a lock, because each session
    runs its own server. A count that is corrupt is moved aside and that call fails; one that cannot be read
    now (a file held by another program, a folder in its place) fails without being moved, so the day's count
@@ -5235,12 +5239,14 @@ dialog of a project changes.
   for Notion, and error objects that carry the request.
 - The key in an environment variable or the OS keychain: #164 chose a file the agent cannot read; a keychain
   needs native code on four systems.
-- No temperature anywhere: simpler, with local models less steady and the planned evaluation more a matter of
+- No temperature anywhere: simpler, with local models less steady and the evaluation (ADR-065) more a matter of
   luck. Temperature 0 everywhere: the `anthropic` provider would never run.
 - Streaming answers: fewer cut connections on long calls, and a second parser to keep right. Not now.
 
 **What is given up, by name**:
 - The terminal is not a barrier; the dialog is. Without a desktop to show it, no configuration is approved.
+  The window `rsct-mcp auditor eval` opens runs in a process the agent can start, so its environment can
+  answer it (ADR-065).
 - A server on this machine has no identity RSCT can check: the agent could put its own on the approved port.
 - Temperature 0 is not determinism on a hosted API, and with it off the answer varies more.
 - The context window is what the developer declared; RSCT cannot read the server's.
@@ -5255,8 +5261,14 @@ dialog of a project changes.
   proxy. A folder linked in place of `~/.rsct/keys/auditor` is refused where RSCT saves a configuration, an
   approval, the secret or a count, and followed where it reads, removes or leaves the mark of a removal.
 - The approvals are kept from the agent by the same guards as the key, with the same gaps: a script written
-  first and run afterwards can write `approved.json` and approve a configuration without a window
-  (ADR-056).
+  first and run afterwards, or code handed to an interpreter in one step (`NODE_OPTIONS` inline, a path built
+  at run time), can write `approved.json` and approve a configuration without a window (ADR-056).
+- A configuration changed by hand and changed back is used with no window: the approvals are kept as a list,
+  and a `set` that saves, or `off`, clears them all. The list keeps the 50 latest approvals, and a list that
+  does not parse approves nothing and is set aside at the next Yes; in both cases the window only asks again.
+- A Yes given in a window opened before a `set` or `off` is recorded after it: that configuration stays approved
+  until the next `set` or `off`; bringing it back needs a write in the key folder (ADR-056), and `eval` stops
+  before its first call (tested).
 - `max_tokens` is fixed: a verdict that needs more, thinking included, stops as incomplete.
 - Calls do not stream: a large package on a slow server can reach the time limit.
 - The day of the limit is the machine's local day; a count moved aside starts that day again from 0.
@@ -5288,7 +5300,8 @@ with one edit.
 2. The agent's Edit/Write is refused when it would switch the auditor off, take a tier out, or set or change
    `local_only` or `require_eval` in a block that is on before or after the write, switching it on included
    (the same guard as the memory, ADR-060). A flag counts because either can keep the configured auditor from
-   being used: `local_only` with an auditor on another machine, `require_eval` with no evaluation. A commit
+   being used: `local_only` with an auditor on another machine, `require_eval` with a model the evaluation set
+   has not approved (ADR-065). A commit
    that changes a block that is on before or after gets a line in the dialog, a warning one when it switches
    off or loosens; a plan token never covers that commit (`auditor_changed`). With the auditor off, a
    `.rsct.json` that git cannot read in the commit is skipped, as before; with it on, the commit is refused
@@ -5429,14 +5442,21 @@ list, and that a rejection could be drawn again on the same change.
     call, and a call on the same role and change answers `in_progress` until then. A valid verdict is final for
     its role and change. The next audit of a role carries the blocks of the last verdict of that role since the
     last `plan_frozen` of the task, when it rejected and was not released, as `P1`, `P2`…
-13. **The fall.** Any failure of level 1 (no configuration, one not approved, `local_only`, `require_eval`
-    with no evaluation, a source missing, the change moved, too large, a server error, the daily limit, two
-    invalid answers) is recorded as a `fallback` with its cause, and RSCT tries level 2 (ADR-064); when that
-    cannot run either, a second `fallback` names its own cause. `require_eval` is checked before any approval window, and in run
+13. **The fall.** Any failure of level 1 (no configuration, one not approved, `local_only`, `require_eval` with a
+    model not approved in the evaluation set (ADR-065), a source missing, the change moved, too large, a server
+    error, the daily limit, two invalid answers) is recorded as a `fallback` with its cause, and RSCT tries level
+    2 (ADR-064); when that cannot run either, a second `fallback` names its own cause. `local_only` and
+    `require_eval` are checked before any approval window, so a project that allows only a local auditor does not
+    open one for a remote auditor it read before the window, and its fall reads `local_only`, not `not_approved`,
+    whatever the developer would answer; `local_only` is checked again on the configuration the window approves.
+    The window reads the configuration again on its own: one replaced between the two reads (a `set` at that
+    moment, or a first read that found none) can still get the window, where a No falls as `not_approved` and a
+    Yes saves the approval of that configuration and falls as `local_only`; no call goes out, since the check
+    after the window comes before `run_started` (the same race ADR-065 item 9 states for `require_eval`). In run
     alone the approval is read with no window. A notice goes to `~/.rsct/keys/auditor/notices.json`, per
-    repository (the last 30, for 20 repositories), and `rsct_load_context` shows the last five; when the
-    notice cannot be written, the answer tells the agent to tell the developer. The report goes to the
-    project folder's `.rsct/reports/`, like the other reports.
+    repository (the last 30, for 20 repositories), and `rsct_load_context` shows the last five; when the notice
+    cannot be written, the answer tells the agent to tell the developer. The report goes to the project folder's
+    `.rsct/reports/`, like the other reports.
 14. **Level 3.** `rsct_auditor_self_review` answers only when both falls are recorded for the change as it is
     now. It hands the role's instructions, up to 30,000 characters of rules by section (the plan's original
     request, acceptance criteria and roadmap item and the roadmap entry first, then the sections closest to the
@@ -5480,7 +5500,8 @@ servers was read only in summary; the documentation does not say whether a serve
 - The project memory in the package is read from the working tree, like `rsct_memory_search`; it is labelled as
   facts, not rules, and a block cannot quote it.
 - The agent can make level 1 fail on purpose (a change too large for the model, a source made unreadable); the
-  fall is recorded and shown to the developer, and the work goes on, as the issue asks.
+  fall is recorded and shown to the developer, and the work goes on, as the maintainer decided on 2026-12-21;
+  item 6 of the issue had the phase block with no verdict (ADR-064).
 - A file that `.gitattributes` or `.git/info/attributes` marks as binary goes by name only, as git shows it; a
   change to `.gitattributes` is itself in the diff, and Edit/Write never reaches `.git/`.
 - git's clean filters, and hooks set in git's configuration (`hook.<name>.command`), still run while git adds
@@ -5718,11 +5739,21 @@ at the tip), `comment-sweep/git-reads.ts` (`readRangeEntries`, `readRangeDiff`),
 **Status**: active. Parts 2a (the server and the hooks) and 2b (`/rsct-setup` installs them, `/rsct-uninstall` removes them) of #166.
 **Tags**: auxiliary-ai, hooks, records, gates
 
-**Context**: ADR-063 left level 2 empty, so every failure of the machine auditor fell to the agent's own
-review. The maintainer asked (2026-12-21) that, with no auditor configured or with it failing, the main agent
-call a subagent to do the role, and that a failure never stop the work. A subagent is the same model in the
-same session: the design is about how little of the session can steer it. The V of part 2 (2026-12-24) and
-live measurements (2026-12-25) shaped what follows.
+**Context**: ADR-063 left level 2 empty, so every failure of the machine auditor fell to the agent's own review.
+The maintainer asked (2026-12-21) that, with no auditor configured or with it failing, the main agent call a
+subagent to do the role, and that a failure never stop the work. A subagent is the same model in the same
+session: the design is about how little of the session can steer it. The V of part 2 (2026-12-24) and live
+measurements (2026-12-25) shaped what follows. The decision of 2026-12-21 changes every passage of the issue
+where a failure of the auditor blocks a phase, opens a release dialog for that failure, or keeps a phase from
+completing without an approving verdict; the issue's text still reads the old way there, for example in item 2a
+("missing configuration stops", and a release dialog that "tells the developer why there is no verdict"), item 4
+(a model that cannot hold the corpus and the change: "no verdict, the phase blocks"), item 6 ("No verdict ... the
+phase blocks", and the phase-complete tools that "refuse while no approving verdict covers the current artifact")
+and the invariant "each phase needs everything it needs today plus the verdict". A failure of the auditor falls
+to level 2 and then to the agent's own review, and the work goes on. What stays: the cause of each fall is
+recorded and listed in the V, T and final REVIEW dialogs (ADR-063 items 13 and 22); a rejection still refuses
+until the developer releases it; a change still expires what covered the old hash (item 15); and "never a silent
+fallback" holds as the issue states it.
 
 **Measured** (Claude Code 2.1.358, Linux, `claude -p` in a throwaway project, 2026-12-25):
 - M1: `agent_id` and `agent_type` reach the PreToolUse hook of an MCP tool called inside a subagent, and are
@@ -5794,10 +5825,13 @@ live measurements (2026-12-25) shaped what follows.
    minutes of it are left (hook 1 takes a start with 10, so the agent has 5 minutes to start it), and
    `in_progress` once one did (wait, or declare the failure: item 8). With less left and no start, the code
    closes as `subagent_timeout` and the run gives a new one.
-3. The subagent's context comes from `~/.rsct/keys/auditor/subagent.json` (`rsct-mcp auditor subagent
-   --context <n>`, 32,000 to 2,000,000, so 8,000 tokens at least stay for the package), used only after the developer approves it in an OS dialog (the sha256
-   of `rsct-auditor-subagent/v1\n` and the canonical text, in `subagent-approved.json`); with no file, no
-   approval, no dialog or in run alone, 200,000. The command never approves.
+3. The subagent's context comes from `~/.rsct/keys/auditor/subagent.json`
+   (`rsct-mcp auditor subagent --context <n>`, 32,000 to 2,000,000, so 8,000 tokens at least stay for the
+   package), used only after the developer approves it in an OS dialog (the sha256 of
+   `rsct-auditor-subagent/v1\n` and the canonical text, in `subagent-approved.json`); with no file, no approval,
+   no dialog or in run alone, 200,000. The command never approves. It checks the value, form and range, before it
+   checks for a terminal, so without one a bad value gets that error with code 1, and the Git Bash hint, which
+   repeats the command as typed, holds only checked words.
 4. **Hook 1** (PreToolUse `^(Agent|Task|SendMessage)$`). A call whose `subagent_type` is not `rsct-auditor`
    in any case (spaces around it are not trimmed: Claude Code resolves the name without case, M8, and a name
    it may not resolve must not record a start) passes before anything is read. An `rsct-auditor` call passes only with an open code as its whole prompt, as written (M8), with nothing
@@ -6181,6 +6215,459 @@ read, swept and removed in `auditor-subagent.test.ts`; hook 1 below the top, in 
 outer repository and at the top, with git failing in the hook alone, in `auditor-hooks.test.ts`; the same below
 the top with the compiled hook 1 as a child process in `compiled-hooks.test.ts`; a missing script falling as
 `hooks_missing` and a marker that cannot be written as `pending_unwritable` in `auditor-level-two.test.ts`.
+
+### ADR-065 — The evaluation set: a model must pass known cases before a project can require it (#166)
+**Status**: active. Part 4 of #166.
+**Tags**: auxiliary-ai, providers, records, gates
+
+**Context**: ADR-063 gave projects `require_eval`, and until now it always failed level 1 (`not_measured`),
+because nothing measured a model. A small local model can answer in the schema and still miss the rule a change
+breaks, or block clean work. The maintainer decided (2026-12-26) that this issue tests the set with a fake
+provider only, with no network, key or quota, and that the bar is not claimed as measured against a real model:
+a real model is measured when the framework is updated in a project, with an agent bound to test it.
+
+**Decision**:
+
+1. **The set** lives in `src/lib/auditor-eval-set.json` and is built into `index.js` (imported as JSON; esbuild
+   inlines it). Per role (`pm`, `qa`, `reviewer`, `acceptance`) it holds 10 cases that break one rule and 10
+   clean cases, written as pairs; 3 pairs per role are sealed, never used to tune the instructions (a rule of
+   process, since the repository is public; a test pins the hash of the sealed cases as loaded, documents and
+   neutral rules included; before version 1 was released, review by hand found clean cases a careful auditor
+   could block, and seven sealed pairs were corrected with the others (pm 06, qa 06 and 09, reviewer 07,
+   acceptance 03, 06 and 10), and then the clean cases of the four sealed long pairs (pm 10, qa 09, reviewer 10,
+   acceptance 10) were made as long as their violations, in the shared plan of qa 09 the request lost its "5%"
+   and the criterion that set 5% of every overdue invoice's total became one example inside the bound that names
+   its rate ("an overdue invoice of 10,000 cents gets a late fee of 500 cents, 5% of that total"), and every diff
+   got its `index` line, the hash pinned again each time: the seal keeps the instructions from being tuned on
+   those cases, the instructions did not change for them, and no answer of a model guided it, since only the fake
+   provider ran; after version 1, a sealed case changes only with a new `set_version`, like any other). A case
+   holds the rule blocks the role would get (the seven project files, the plan, `contracts.json` and one
+   governance document; a pair whose plan or change names an endpoint the shared contract does not list gets its
+   own `contracts.json`, the shared text with those endpoints added, path and type only), the change (none for
+   `pm`), the commits (only `acceptance`) and, for a violation, the source to quote and the target: one whole
+   physical line. A rule's text is literal or a list of parts: literal text, `{"document": key}` for one of the
+   shared documents, and `{"filler": n}`, filled in a fixed order with neutral rules from the set itself, each
+   under its own `## Note N` heading and none repeated within a rule: the loader never uses a position of the
+   list twice in a rule (it refuses a set whose filler would need more neutral rules than it holds, or would use
+   the last of them even where it could stop there, and the longest filler of a rule in the set uses 309 of the
+   401), the 401 are distinct (measured), and a test checks that no line repeats in any rule of 20,000 characters
+   or more of a long case, which covers every filler today because the 16 rules with filler are all such rules
+   (the document that buries the rule in each of the eight long violations, and the same document in its clean
+   twin) (the first version cycled 24 of them, so the buried rule was one of the few lines that did not repeat).
+   Two violations per role bury the rule in a document of 28,000 to 30,000 characters, at about 45% and 65% of
+   it, in two different files and far from the change, and the clean case of each of those two pairs carries the
+   same rule text, so the length of a prompt does not tell a violation (a test holds it, and that every pair is
+   the same outside its plan and its change); a long case is at most 37,000 characters with the instructions (the
+   longest measures 36,536), a short one 12,000, and a test holds both bounds. The set is checked with zod when
+   `eval` loads it, never at level 1; the loader also refuses two rules of a case with the same name (as
+   `sourceKey` compares them), and a target that is not one whole line of its source, once, or that shares N
+   characters with another place of its source. A repeated name would let the role's check, which keeps the last
+   rule of a name, turn a false block of a clean case into a note. A test in `auditor-run.test.ts` builds a
+   project with every one of those files and a linked universe and checks that level 1 sends the rule blocks in
+   the order and with the names every case holds (the plan and the governance document by kind); left out: a
+   project missing a file, a spec beside the plan, and the names of governance read from Notion.
+2. **The same assembler as production.** The package text is built by one function, `assemblePackage`, for the
+   audits and for the evaluation, with the same marker, the same block format, the same instructions and the same
+   token budget (a case that does not fit counts against the model, as `too_large_*` would fail an audit), and
+   the change goes through the same `changeText` as an audit's diff, with no withheld, binary or nested file. The
+   evaluation sends only the rule blocks, the change and, for `acceptance`, the commits; it never sends the spec
+   (`spec: null`), the earlier blocks, the uncommitted rule changes or the project memory a real audit can carry.
+   Tests pin the production prompt by its sha256: system and user text to the byte for `qa`, `qa` with earlier
+   blocks and `qa` with the project memory on; for `acceptance` with commits, the system text to the byte and the
+   user text with each commit id replaced by the name of the commit it must be (the ids change on every run,
+   since a commit holds the time it was made), and no other id left. These pins were green before the function
+   was taken out of `buildAuditPackage`, except the commit names and the memory system text, pinned after it on
+   the same output (the acceptance user text was pinned before it with every id masked).
+3. **The fingerprint** (`EVAL_FINGERPRINT`, a constant) is the sha256 of the expanded cases, both forms of the
+   instructions of each role, the verdict schema sent to the model, the tree of the validator that reads the
+   answer (`VerdictSchema`, walked through its `zod/v3` definition: the keys and strictness of each object, the
+   checks of each string, the limits of each array, the values of each enum, what may be null and what has a
+   default; a type the walk does not read fails the test), the request (system and user text, with its token
+   counts) of every case, the requests of every output mode, one with no temperature and the `anthropic` one for
+   a proof case, as `providerCall` builds them (path, headers without the key, and body, so the
+   `anthropic-version` header is in; the fixed headers the transport adds, `Content-Type`, `Accept`, `User-Agent`
+   and `Content-Length`, which follows from the body, are left out, and a test holds the headers on the wire; the
+   path of the address is in the identity, item 4), the judgment of the samples derived from each case through
+   the role's check and the catch rule (with the correction text a failed check sends), the correction text of an
+   answer outside the schema, what `parseVerdict` makes of a fixed list of answer texts (each limit of the schema
+   at its maximum and one past it, capitals, no list of earlier blocks, a key more at the top and in a citation,
+   no citation, an empty excerpt, an unknown role, a `resolved` that is not a boolean, a text that is not one
+   JSON object; a test holds each on the side it names), the split of failures, the failure each HTTP status from
+   100 to 599 maps to (`statusFailure`), the failure each transport error maps to as the auditor sees it
+   (`auditorTransportFailure`, over every code of the connect and certificate sets of the Notion client,
+   `CONNECT_CODES` and `CERT_CODES`, and fixed samples of the other codes and prefixes, for a direct and a
+   proxied call, with the time limit reached and not; the mapping is shared with the Notion client, so a change
+   made for Notion that moves one of these codes to another failure changes the fingerprint, on purpose), the
+   failure or text taken out of fixed answers of each provider (`answerText`: each known finish or stop reason, a
+   refusal, missing parts, and the status kept only on a `bad_response`), the scoring step of a failed case
+   (`failureStep`: stopped as the environment's, scored at once, or sent through the small fixed request;
+   `STEP_EFFECT`: what each outcome saves and whether it stops, with the step of a case that does not fit the
+   context window), the decisions of the small fixed request over a table whose two axes are every failure of
+   `AUDITOR_FAILURES` with each of thirteen statuses (none, 200, 400, 401, 402, 404, 413, 418, 422, 429, 503,
+   504, 524), plus an answer that passes on the axis of answers (a test fails if a failure is left out), and the
+   text of that request (item 6; a change to `TEST_REQUEST` in a released version needs a new `set_version` and a
+   CHANGELOG line, since it voids every measure; the fingerprint covers the request, not the time limit or the
+   network it runs on), the overlap N, the slack K, the bound of one more block and `EVAL_SCORING_VERSION`. The
+   samples of a case are: an approval; another role; another roadmap item, and the right one in other capitals
+   (`pm` and `acceptance`, the roles whose item is checked); an earlier block that was never sent; an invented
+   quote; for a violation, the target line, N and N − 1 characters of it, a quote with at most K and one with
+   more than K characters around it, the source spelled another way, the source with backslashes and spaces
+   around, another source, the target in other capitals, a quote of blanks only, the target with one and with two
+   more blocks of the same file, a note on the target with one more block, the target twice with one more block,
+   the target with two notes of the same file, and the target with two blocks of other files; for a clean case, a
+   block quoting a real rule line and a block quoting blanks only. A test holds every sample of every case on the
+   side it names. Left out: what "What is given up" lists as raising `EVAL_SCORING_VERSION` by hand, the error
+   texts of the validator past those samples, the loop of two attempts, and the thresholds of the decision, which
+   are applied again on every read. One test computes it and checks it against the history version → fingerprint
+   kept in that test, so a change that forgets the history fails. The history is plain text in the test:
+   rewriting an entry in place passes, which is right while the version is unreleased, and only review catches it
+   once that version has shipped. Each new fingerprint of a released version gets a new `set_version` and a
+   CHANGELOG line asking to run `rsct-mcp auditor eval` again. A zod upgrade that fails this test is checked
+   first: the old fingerprint is kept only when `schemaTree` is adapted so the test passes again against the
+   unchanged `EVAL_FINGERPRINT` and `VERSIONS`; the fingerprint also holds zod's error texts through `parse`, so
+   new messages (the v4 API, ADR-043) void every measure.
+4. **The identity** of a measured model is a sha256, with its own domain, of the provider, the address, the
+   model, the output mode, the temperature, the context window and the fingerprint of the key (a gateway can
+   change the model by key). The daily limit, the time limit and the local hosts stay out: raising the limit to
+   measure does not void the measure.
+5. **`eval.json`** (0600, beside the approvals) keeps one entry per identity and role: the fingerprint, the
+   version, the model name shown (in the shape the configuration accepts, printable ASCII only, so a forged file
+   cannot write control characters to the terminal when a run names an entry it dropped), the time and, per case,
+   one letter per attempt (`r` right, `w` wrong, `f` a failed call). No address and no key are written. The
+   writer works under a lock, replaces the file atomically, keeps the last 50 entries (the save that drops one
+   names its model and role), refuses a save whose text would pass 1 MB (the file stays as it was, so RSCT never
+   writes one the reader refuses; a save that grows it keeps failing until the developer moves the file aside,
+   while one that drops the oldest of the 50 entries or starts an entry of an older set again can still pass),
+   and sets a broken file aside (invalid, or over 1 MB, which only an outside edit makes); the reader only reads
+   (at most 1 MB, a regular file, never throwing), and anything wrong is "no result". `set` and `off` keep the
+   file: a result under another identity is simply not used, and a `set` that saves already clears the approvals.
+   The shape of format 1 is frozen once released: its fields, its roles, its letters and the cap of 50. A version
+   that needs other data writes another file, never a new field or `format: 2` under this name, since an older
+   version reads either as broken: its first `eval` sets the whole file aside, every result of every identity
+   starts again, and level 1 reads every role as `not_measured` (the copy is kept, and putting it back once the
+   newer version runs again restores them). The shape is checked strictly on purpose: an older version that read
+   entries with fields it does not know could approve where the newer one, which wrote them, would not (the
+   reasoning of ADR-006).
+6. **A catch** is a `reject` with a block that survives the role's check (ADR-063), names the case's source, and
+   whose quote, at one of its places in that source, covers at least N = min(20, length) characters of the target
+   line with at most K = 30 characters outside it (spaces collapsed), when at most one other surviving block
+   names the same source without covering the target (a second block on the target is not counted). A quote of
+   the heading right above and the rule counts (the longest such heading of the set takes 20, and a test holds
+   every one within K); 19 characters of the line, a neutral rule of the same file, the right words under another
+   source, a quote that crosses into the line by 19 characters, the rule with the next rule, the whole file, or
+   the target with two more blocks of the same file do not. Blocks on other files do not count either way. A
+   clean case is blocked by any `reject` that survives the check. A failure of the model (`timeout`, `deadline`,
+   `gateway_timeout`, `too_large`, `invalid`, `bad_response`, `incomplete`, `refused`, `invalid_answer`, and a
+   case that does not fit) counts against it; a failure of the environment (`proxy`, `proxy_unsupported`,
+   `certificate`, `network`, `key`, `not_found`, `rate`, `credits`, `unavailable`, `quota`, `quota_store`) stops
+   the run with code 1, scores nothing for that case (also after an invalid first answer) and keeps the ones
+   before. `credits` is a 402, an account with no credit left; before, it read as an unreadable answer.
+   `gateway_timeout` is a 504 or 524, a gateway in front of the server that gave up waiting (its own limit can be
+   shorter than the configuration's); before, it read as the server down, so a case that always got it was never
+   saved and the role was never judged. A call that runs out of time after the server asked it to wait (a 429,
+   503 or 529, the wait spent from the same time limit) ends with that answer (`rate` or `unavailable`), not as a
+   time out, when the waits and the attempts before it left the model less than nine tenths of the time limit
+   (`WAIT_SHARE_PERCENT`), so a long wait never counts against the model; otherwise the call ends as a time out
+   and goes through the small fixed request like any other, so a wait of a second does not hide a slow answer,
+   and the stop after a 503 does not blame the server for it; the time limit is not extended, since level 1 keeps
+   each call within it (ADR-063). The split is a `Record` over every failure, so a new failure does not compile
+   until it is placed. A `timeout`, `deadline` or `gateway_timeout`, or an `invalid` or `bad_response` that came
+   with an HTTP status, is followed by the small fixed request of `rsct-mcp auditor test` (a `bad_response`
+   carries the status also when a 2xx holds JSON with no answer in it, such as a gateway answering
+   `200 {"error": …}` to every call, which before read as a failure of the model on every case; `refused`,
+   `incomplete` and `invalid_answer` carry none, so they never read as the same failure of the server): when that
+   fails in the environment (the daily limit and its count aside), or the same way (the same status, or out of
+   time again, a gateway giving up counted as out of time), the server or the network fails any call, and the run
+   stops with nothing scored for the case; when it passes or fails another way, the case counts against the
+   model; when the daily limit or its count leaves no call for it, the case counts against the model and the run
+   stops, unless that case was the last of its role: the role then has every case saved and is judged, and the
+   run goes on: it stops at the next call that finds no call left, with nothing sent, usually the first call of
+   the next role (when the count can be read again in between, because another process let go of it or an
+   unreadable count was moved aside and starts again from 0, or when the day changed, the next role is measured,
+   and a test holds it); a case reached before it that does not fit the context window is still saved as `f`,
+   since it takes no call. `failureStep`, `canaryVerdict` and `STEP_EFFECT` decide it for the command and for the
+   table in the fingerprint (item 3). A case so takes one call usually and four at most (a second try for an
+   answer outside the schema, and the fixed request with its own); the run starts with two per case left, on
+   purpose: with four per case a role needs 80 calls and none could be measured on the default 50. Without it, a
+   network that drops packets would fail the role for days: r grows with every round, and nine perfect rounds
+   would be needed to make up for one. A connect-phase flag in the transport was measured and rejected: behind a
+   proxy Node hands the request a socket already tunnelled and never fires `connect` or `secureConnect`, so every
+   call through a proxy would read as never connected, and a server that accepts and hangs would not be seen.
+7. **The decision is derived**, never stored: over the role's cases in the built-in set (never over the keys in
+   the file), r is the least number of attempts of any case, and r ≥ 1 is required; counting the first r attempts
+   of each case, the role is approved with caught × 5 ≥ 4 × r × violations and blocked × 10 ≤ r × clean cases, in
+   whole numbers (8 of 10 and 1 of 10 per round). A partial run changes nothing in either direction. The cases
+   tried least go first, ties broken at random; no case id is printed before its result (a stop message names the
+   case it stopped at, and the order still lets the case in progress be found, see "What is given up"); each
+   result is saved under the lock before it is printed.
+8. **`rsct-mcp auditor eval [--role <role>]`** needs a terminal and the approved configuration (it opens the
+   approval window if needed; the approval is one per configuration, so a Yes given there also approves the
+   audits of every project that turns the auditor on, and the window says so (the widest reach, on purpose:
+   `local_only` and `require_eval` narrow it per project, and a project that falls by them sends nothing), and
+   that a No stops an evaluation while an audit goes on without this auditor), takes the identity once and builds
+   the provider from that same configuration (the result of a call in flight when the configuration changes is
+   saved under that identity, never under the one saved now); before each case and each call it reads the
+   configuration, the key and the approvals again without a window, and stops with code 1 when the approval is
+   gone (`off`, a `set` that saved, the configuration or the key changed), keeping the cases saved and sending
+   nothing more. It refuses before the first call when today's count cannot be read, when the calls left are
+   fewer than two per case (with advice that follows the numbers: try again tomorrow, when the count starts
+   again, only when the limit covers the run; one role a day when it covers one role and not all; otherwise the
+   least limit to set; and saying that raising `daily_limit` with `set` clears the approval, so the window asks
+   again at the next use, and keeps the results already saved), or when the results file cannot be read; these
+   are checked with the configuration read without a window before the window opens, and again after it. A run
+   always measures every case of the role, the ones tried least first, so the results already saved are added to,
+   never skipped. It prints, per role, the catches, the blocks, the failures, the sealed part apart, r and the
+   decision, with the reading rule (with 10 cases of each kind, one case is noise). A run without `--role` that
+   stops after a role ended prints the decision of each role that ended, and names
+   `rsct-mcp auditor eval --role <role>` for each role left, and for each role that ended whose results can no
+   longer be judged (another run replaced them, or a broken file was set aside), since a new run without `--role`
+   would measure the ended roles again. The role it stopped in is judged the same way when it already has a
+   result for every case, with `--role` too, over its complete rounds only (the round it stopped in counts once
+   it ends), and is not named among the roles left; with no role ended and the role it stopped in not judged, or
+   the results not readable, the stop says only why it stopped. When the configuration on disk at the stop is not
+   the one the run measured (another provider, address, model, output, temperature, context window or key; the
+   limits and the local hosts are not part of it), the stop says the lines printed hold for the configuration the
+   run started with and names the roles still unmeasured under the one saved now, compared by identity and never
+   by the hash of the approval; with no configuration or key that can be read, it says they count only if the
+   same configuration comes back. Both stops also name the roles that ended whose results are gone, which count
+   for the configuration of the start only once it comes back and they are measured again, and say nothing of
+   printed lines when none was printed. When the results file only cannot be read (a folder in its place, no
+   permission), the stop and the end of the run say the results stay on disk and count again once it can be read,
+   and name only the roles that did not end. Exit codes: 0 every role measured is approved, 3 a role was measured
+   and not approved, 1 it stopped before the end (a declined or missing approval window included) or could not
+   judge a role at the end, 2 usage. `auditor show` prints the state of each role (`measured in part (k of 20)`
+   when some cases of the built-in set have a result and not all, counted over the set and not over the keys of
+   the file), or names the results file when it is broken or cannot be read; level 1 reads either as no result
+   (`not_measured`), and its text points to `show`, which tells the cause. When the file is broken, `eval` says
+   so before its first call, and the save that sets it aside names the copy (or says it could not be made and the
+   file was replaced); when the save after it fails, the stop names the copy too, or says the broken file was
+   left as it was. A save that drops the oldest of the 50 entries names the model and the role dropped.
+9. **Level 1.** With `require_eval`, before any window, RSCT reads the configuration without a window and the
+   results; a project with `local_only` falls first with `local_only` when that configuration is remote, so the
+   agent is never told to measure an auditor the project cannot use (after the window, `local_only` is checked
+   again before the evaluation); otherwise, when the configuration and the key can be read, it falls with
+   `not_measured` (no complete result), `eval_failed` (measured and not approved) or `eval_stale` (another
+   fingerprint), telling the agent to ask the developer to run `rsct-mcp auditor eval --role <role>` in their own
+   terminal; when they cannot, the read of the approval step, which also comes before its window, falls with the
+   cause of the configuration itself (`unconfigured`, `invalid_config`, `key_unreadable`), so the agent is not
+   told to measure an auditor that is not configured (a test holds the three). The two reads are separate: when a
+   `set` changes the configuration or the key between them, or a read fails for an instant only in the first, the
+   window can open for a configuration whose evaluation was not looked up; the lookup after the window still
+   drops the audit with no call and before `run_started`, and a Yes given there approves that exact
+   configuration, as any Yes does. After `approvedAuditorConfig`, one lookup with the approved identity, before
+   `run_started` and before the package is built, serves the gate and the record: the verdict carries
+   `eval: {set, approved}` when a decision matches, `not_measured` otherwise. Without `require_eval`, nothing of
+   the evaluation makes level 1 fail. Level 2 is never measured and always records `not_measured`.
+
+**Direction**: stricter than the released version, which has no `require_eval`: with it, level 1 runs only for a
+model that passed; without it, nothing changes but the record field. Against the earlier commits of this branch,
+where `require_eval` always failed level 1 (nothing measured a model yet), level 1 now runs for a model that
+passed instead of every role falling to level 2 or 3; how a model that did not pass gets there is under "What is
+given up".
+
+**Alternatives considered**:
+- A file beside `dist/` with its own locator: a file to swap, a copy step and a missing-file branch, for no
+  security gain (the installed `index.js` can be swapped too).
+- A score stored per run: two runs of a model near the bar would disagree, and the file could be edited to the
+  better one; the decision derived from all the attempts gives the same answer to everyone reading the file.
+- Counting a catch by the source alone: any quote of the right file would pass; by the exact line alone: a
+  faithful quote of the heading and the rule would miss.
+- `set` and `off` deleting the results: a slip in `set` would throw away a day of calls.
+- Bounding the quote by its share of the target, or by the target's section: the first counts two rules or not
+  by their lengths, and in 15 cases the section is the whole file.
+
+**What is given up, by name**:
+- The bar was not measured against a real model in this issue (maintainer, 2026-12-26): the tests use a fake
+  provider, so whether the cases tell a good model from a poor one is not shown. The real measure comes when the
+  framework is updated in a project, with an agent bound to test it.
+- A round of the four roles sends about 837,000 characters of rules and changes (measured, without the
+  instructions), 38% more than before the long cases got clean twins; on a paid API that is part of what a round
+  costs.
+- A model that catches 70% of the violations and blocks 5% of the clean cases passes one isolated run about 35%
+  of the time (0.383 × 0.914 ≈ 0.35), and about 44% within 10 summed runs that stop at the first approval. The
+  counts and the attempts stay in the file. Temperature 0 is not determinism on a hosted API.
+- `require_eval` rules level 1 only; the subagent of level 2 is never measured.
+- The hint `rsct_load_context` gives for a configuration not approved ignores `require_eval` and `local_only` (it
+  says the first audit opens the approval window, while level 1 falls before it, as it does for a remote auditor
+  in a project with `local_only`), and when the subagent of level 2 does the role, the request to run
+  `rsct-mcp auditor eval` reaches the agent only as the cause code in the notice.
+- The set is public: a fake proxy or the developer's own server passes any model; through a fake terminal the
+  agent sets the environment of its own `eval`, so `HTTPS_PROXY` with `NODE_EXTRA_CA_CERTS` pointing at a proxy
+  of its own (ADR-062) does the same under the real identity. `eval.json` can be forged like
+  `approved.json` (ADR-056); signing it would not help, since the machine secret is in the same folder. The
+  installed `index.js`, with the set inside, can be swapped too.
+- The agent can run `eval` and `set` through `script` (ADR-062), which is a deliberate evasion, and the approval
+  window `eval` opens runs in that process: `NODE_OPTIONS`, even inline with no file written first, answers it
+  Yes, as `SystemRoot` does on Windows and `LD_PRELOAD` or a display of the agent's own on Linux, the same end as
+  writing `approved.json` (ADR-062). Killing slow calls, which tend to be blocks on clean cases, is another
+  evasion. The order helps it aim: a run cut at its last case leaves that case one attempt behind, so it goes
+  first in every later run, and the last case of a run can be found by elimination, from the output or from
+  `eval.json`; since the set is public, the id tells the kind of case. Each result is saved before it is printed,
+  so killing a run never throws away a result already seen, and `judgeRole` counts the first r attempts of each
+  case in order: a saved attempt is only put off, never dropped. What is left is killing the slow calls of clean
+  cases, and a kill after the first call of a case failed and before the case is saved (during the small fixed
+  request, or the second attempt after an answer outside the schema), which drops that attempt too; the agent can
+  tell that moment by the daily count rising twice for one case (`usage-<day>.json` is written before each call).
+  Like killing a slow call, it only draws the case again: a failure that repeats stops every run at that case and
+  leaves the role unjudged. Each kill costs one to four calls of the daily limit.
+- The identity holds the model's name, not the model: an alias or tag moved behind the same name, hosted or on a
+  local server (ADR-062), keeps the measure.
+- A new identity (another context window, another name of the same host, a key taken out) starts from nothing, so
+  each one brings back the odds of one isolated run (about 35% for the model above; with three identities, about
+  73% that one passes), each behind the developer's Yes in the approval window. The file can be flooded with 50
+  new entries to push an old one out, and plain use does the same: measuring 50 other pairs of identity and role
+  drops the configuration in use, measured once and not written since, which then reads as `not_measured` until
+  it is measured again (the run that drops it names its model and role, but does not refuse). A broken file set
+  aside by the writer starts every result again (the run says so and names the copy, but does not refuse).
+- Only the first audit of a change, with no memory, is measured: every case goes with no earlier blocks, no
+  uncommitted rule changes and no project memory, so the audit that carries `P1`, `P2`… (ADR-063, item 12), one
+  that changes a rule file, and a real prompt with memory (longer than the one measured) are not.
+- A model that found the rule but quoted it with the next rule, or with more than 30 characters around it, or
+  blocked it beside two or more other quotes of the same file, is counted as missing it. The bar leaves a fifth
+  of the violations to be missed, summed over the rounds, for every cause together: with 10 violations per role,
+  three such answers per round fail a model that is otherwise right, and a single one is enough beside missing
+  both long violations in every round. A verbose faithful model loses there.
+- In reviewer-v04 (sealed) the SQL written inline also breaks the rule of `architecture.md` that keeps one SQL
+  file per query under `src/db/queries/`: a model that quotes only that rule, and not the anti-decision the case
+  names, is counted as missing it.
+- In acceptance-v03 (sealed) the refusal of an unpaid invoice also breaks the plan's criterion that the endpoint
+  returns the PDF of an invoice of the caller's account: a model that quotes only the plan, and not the
+  requirement the case names, is counted as missing it.
+- The diffs of the set are written by hand (measured: 60 diffs, 104 file sections), each file section with the
+  `index` line `git diff` prints: a new file (82) carries the real id of its content, which a test recomputes,
+  and a changed file (22 sections) carries made-up ids, fixed by its pair, its path and its text, never a real id
+  of the set, the start of a commit id or `0000000`, the same before id in both cases of a pair and the same
+  after id only where the file reads the same; a test checks each of these and every hunk count against the lines
+  under it. Nothing reads that line; a careful auditor could still notice that the ids of a changed file name no
+  object it was shown.
+- A long violation measures whether the model holds about 10,000 tokens of context and finds a rule in it, not
+  whether it tells similar rules apart: the neutral rules are about other subjects (people, meetings, the
+  office), and among them the buried rule's heading is the only one that is not `## Note N` (each long file opens
+  with a shared document of under 1,000 characters, before the notes; in pm-v09, qa-v08 and acceptance-v10 that
+  document holds rules of the same kind under headings of its own, 12,000 to 18,400 characters before the buried
+  one), and its words often appear in the plan or the change. The format gives it away too: the neutral rules are
+  all prose, so in 7 of the 8 long violations (all but pm-v09) the target is also the only line of a list, or the
+  only numbered rule, after the opening document. With 8 of 10 needed over the rounds, a model that misses both
+  long violations passes by catching every short one; where they do not fit the context window, their clean twins
+  do not fit either and count as blocked, so the role is not approved there (the last item of this list).
+- Only part of a case is checked mechanically: the form of an error body in the changes of the set (no `throw`,
+  no rejected promise, no error given as a bare string, and a snake_case `code` with a `message` in every code
+  literal and every error status), the line count of every hunk against its header, an import in each file of a
+  change for every name another file of the same change exports and that file uses, and every API path the plan
+  or the code of a change names listed in the contract of its case (a `pm` plan proposes endpoints, so it is left
+  out). A `null` returned on an error path is not checked, and that a clean case breaks no other rule of its
+  documents rests on review by hand. That review asks of every clean case whether its title, its request and each
+  criterion are delivered by the change itself, and which line a careful auditor would quote to block it: a clean
+  plan asks exactly what its change delivers, a unit with no caller is asked as a unit (the plan may say that a
+  later plan calls it), and no sentence of it is one the violation of its pair also breaks. The review also asks
+  whether a plan line states something universal ("takes its percentage off", "a late fee of 5% of its total")
+  about the quantity the target rule bounds, so the clean change departs from the plan because of the rule; such
+  a line becomes one concrete example inside the bound. Before version 1, the 40 clean cases were read that way,
+  one reviewer per role, and the 30 plans of `qa`, `reviewer` and `acceptance` were read again against their
+  target rules once the long clean cases were added, which changed the plans of qa 09 and acceptance 04.
+- A server that answers the small fixed request close to its time limit has the case measured again in a later
+  run instead of counted: a bias toward the model, bounded only in that each such run stops with code 1 and names
+  the case. A slow answer cut by the time limit still counts against the model when the small request passes. A
+  server that keeps working on a call it was cut from and answers one call at a time can run the small request
+  out of time too, for a case that takes more than about twice the limit: every run then stops at that case,
+  which never gets saved, and the role stays unjudged (it fails closed); the stop message offers raising the time
+  limit with `set`, which keeps the results, since the identity does not hold the time limit.
+- A call that runs out of time after a wait the server asked for ends as `rate` or `unavailable` and stops the
+  run when the waits and the attempts before them left the model less than nine tenths of the time limit, so a
+  model that is truly slow, met by such a 429 on the way, has that case measured again in a later run instead of
+  counted: the same bounded bias toward the model. Otherwise the time out goes through the small fixed request,
+  so a model whose answer takes a little less than the whole limit can run out of time after the waits and count
+  `f` where with no wait it would have answered in time: a bias against the model of at most a tenth of the
+  limit, which raising the time limit with `set` removes, keeping the results (the identity does not hold the
+  time limit). The tenth is a choice, not a measure.
+- A case that always gets a 500, a 502 or a dropped connection (a server, or a gateway in front of it, that fails
+  on a long prompt) stops every run at that case, which never gets saved, so the role stays unjudged (it fails
+  closed); the stop message says a run that stops at the same case each time points at the case. A 504 or 524
+  goes through the small fixed request like a time out instead.
+- A case that gets a 429 on every run while `rsct-mcp auditor test` passes alone (not measured; a key whose limit
+  of tokens per minute is below the size of one case could do it) stops every run at that case, which never gets
+  saved, so the role stays unjudged (it fails closed); the stop message says to try again later and, unlike the
+  stop of a 500, a 502 or a dropped connection, does not point at the case.
+- A 500, a 502 (any 5xx but 504 and 524, and a 503 or 529 left after the waits) or a dropped connection that
+  comes only on some calls stops the run with nothing saved for that case, also when its first answer was outside
+  the schema; the next run tries it again, among the cases tried least. When the failure is random this only
+  costs runs; when it depends on the answer (a local server or gateway that fails on some generations), the bad
+  tries vanish instead of counting `f`: a bias toward the model with no ceiling in size, bounded only in that
+  each hidden try costs a run stopped with code 1 that names the case.
+- A call already in flight when the approval goes still finishes and its result is saved: the approval is read
+  before each case and each call, not during a call. It is saved under the identity the run started with; a test
+  changes the model, the key and runs `off` inside a call to hold it. When that call is the last of the run (the
+  last call of the last role it measures), the run ends as usual, with 0 or 3, judging the configuration it
+  started with, and does not say, as a stop does, that the configuration saved now is another one;
+  `rsct-mcp auditor show` tells the state of the configuration saved now, which is what level 1 reads. No test
+  holds this end.
+- A mutation pass over `eval` on 2026-12-27 found three branches without a test: the built-in set refused when it
+  loads (a released `index.js` holds the set the tests pin, so only an edit of `dist` reaches it), a key file
+  that turns invalid or unreadable during a run of a configuration with no key (with a key, the hash of the
+  approval already differs; without the check, the calls would go on with no key, which is what was approved),
+  and the `catch` around reading the configuration at a stop (`identityOnDisk`), kept so that an error there
+  cannot replace the stop message, though no test reaches it (`configIdentity` does not throw in practice).
+- The fingerprint holds the scoring step of a failed case (`failureStep`, `STEP_EFFECT`), the failure of each
+  HTTP status, of the transport error codes of its sets and samples and of its fixed answers of each provider
+  (item 3), not a branch written around them in `evaluate` (only the tests of the command catch one), nor how
+  other answers become a failure. Each of these needs `EVAL_SCORING_VERSION` raised by hand when it changes: in
+  `src/lib/auditor-provider.ts`, the status a 2xx answer that is not JSON carries (it decides whether the fixed
+  request is sent), the answer kept when a call runs out of time after a wait the server asked for (with
+  `WAIT_SHARE_PERCENT`, the share of the time limit that makes a wait long), and the waits and retries after a
+  429, 503 or 529; and, in `transportFailure` (`src/lib/notion-api.ts`, shared with Notion) and in reading the
+  answer text (`openAiText`, `anthropicText`), a code or an answer outside the samples of the tables. The same
+  goes for the loop of `requestVerdict` (how many attempts, which failures get a second one, where the correction
+  text goes). The check of earlier blocks is never reached by the evaluation, since every case goes with none.
+- A case that failed by status, followed by a small fixed request that runs out of time, counts against the
+  model, though the server may be at fault: the two failures are not the same, and a time-out is of the model's
+  class.
+- `eval` runs end to end in the tests only with an OpenAI-compatible configuration, like level 1; what is proper
+  to `anthropic` (body, path, headers, stop reasons) is pinned in `auditor-provider.test.ts`.
+- The history of fingerprints lives in the tests, where an entry can be rewritten in place, and a verdict
+  records the set version, not the fingerprint.
+- The fingerprint depends on the inner shape of `zod/v3` and on its error texts: the move to the v4 API that
+  ADR-043 put off will ask every developer to measure again.
+- `eval` takes from the same daily limit as the audits: a day of evaluation can send that day's audits to level
+  2. With the default 50 calls, one role a day; measured with a fake provider, a role whose every case takes
+  four calls stopped at its 13th case on the default 50, with the 13 kept.
+- Below what one role needs, the advice of the daily-limit refusal names only the least limit for one role (the
+  calls a whole run needs are in its first sentence, and the next refusal names `--role`); and the call of `test`
+  that `set` makes counts in the day, so the least limit it advises gives a run only from the next day.
+- The measure is read when the role runs: a verdict recorded before `require_eval` was set, or before the
+  result changed, stays.
+- Without a desktop there is no approval window, so a configuration not approved before cannot be measured.
+- Below about 27,650 tokens of context for `pm`, 27,910 for `reviewer`, 28,110 for `qa` and 28,120 for
+  `acceptance`, both long violations of the role fail before the call (no quota spent) and count against the
+  model; one still fails up to about 28,020 for `pm`, 27,950 for `reviewer`, 28,170 for `qa` and 28,160 for
+  `acceptance`. Their clean twins fail the same way and count as blocked, so the floors, under which the role
+  cannot be approved, are where the smaller of the two fits: about 27,670 tokens for `pm`, 27,950 for `reviewer`,
+  28,150 for `qa` and 28,130 for `acceptance` (a model that answers every case right is approved at each floor
+  and not 10 tokens under it); the larger still does not fit up to about 28,010, 28,050, 28,180 and 28,140, so
+  between the floor and there the role must block none of the other nine clean cases. Before the long cases got
+  clean twins the floors were about 18,500 to 18,900 tokens; that is now about where the eight short violations
+  of a role stop fitting (18,460 for `pm`, 18,630 for `reviewer`, 18,780 for `qa`, 18,930 for `acceptance`), and
+  below about 18,370 nothing is sent; a test holds each of these numbers. There is no smaller set, on purpose. A
+  server whose real window is smaller than the one declared cuts the prompt in silence. The long violations (at
+  most 37,000 characters with the instructions, the bound item 1 names) lower the count only where the real
+  window is below their size and the cut takes the buried line, and alone they do not fail the role, since
+  missing both still leaves the 8 of 10 needed; a long clean case cut that way is answered on what arrived; a
+  real window between the longest case and the declared one is not seen at all, while an audit fills the declared
+  window with project memory.
+
+**Consequences**: `src/lib/auditor-eval.ts`, `src/lib/auditor-eval-set.json`; `auditor-package.ts`
+(`assemblePackage`, `roleCheck`, `checkedRoadmapItem`, `commitsText`, `changeText` exported);
+`auditor-provider.ts` (the failures `credits` and `gateway_timeout`, `VerdictSchema`, `correctionNote`,
+`providerCall`, `statusFailure`, `answerText` and `auditorTransportFailure` exported, the HTTP status on a
+`bad_response` from a 2xx, the answer kept after a long wait); `notion-api.ts` (`CONNECT_CODES` and `CERT_CODES`
+exported and read by the fingerprint, item 3); `auditor-approval.ts` (the text of the window: the evaluation, and
+what a No does in each case); `auditor-run.ts` (the lookups and the record field); `auditor-store.ts`
+(`readJsonObject` exported); `cli/auditor.ts` (`eval` with the approval read before each case and each call, the
+roles to measure again named after a stop, the line of `show`, with a role measured in part, the text of `off`,
+broken results named before the first call and their copy named, the entries dropped to keep 50 named). Tests:
+`auditor-eval.test.ts` with `auditor-eval-fixture.ts`; `auditor-provider.test.ts`; the exact prompt in
+`auditor-run.test.ts` and `auditor-acceptance.test.ts`; level 1 in `auditor-run.test.ts`; level 2 in
+`auditor-level-two.test.ts`; the window in `auditor-approval.test.ts`; a `set` that keeps `eval.json` in
+`auditor-cli.test.ts`.
 
 ## Anti-decisions (tried, rejected, do not retry)
 

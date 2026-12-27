@@ -208,7 +208,7 @@ export function nodeTransport(target: TransportTarget, plan: ProxyPlan): NotionT
     })
 }
 
-const CERT_CODES = new Set([
+export const CERT_CODES: ReadonlySet<string> = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
   'UNABLE_TO_GET_ISSUER_CERT',
   'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
@@ -220,7 +220,7 @@ const CERT_CODES = new Set([
   'CERT_REJECTED',
   'ERR_TLS_CERT_ALTNAME_INVALID',
 ])
-const CONNECT_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE'])
+export const CONNECT_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE'])
 
 export function transportFailure(err: unknown, plan: ProxyPlan, deadlineHit: boolean): NotionFailure {
   const code = String((err as { code?: unknown } | null)?.code ?? '')

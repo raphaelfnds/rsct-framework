@@ -8,6 +8,7 @@ export type AuditorRole = (typeof AUDITOR_ROLES)[number]
 export const ANTHROPIC_VERSION = '2026-10-21'
 export const ANTHROPIC_MAX_TOKENS = 16_000
 const MAX_RETRIES = 2
+const WAIT_SHARE_PERCENT = 10
 const MAX_FINDINGS = 20
 
 export const AUDITOR_FAILURES = [
@@ -17,11 +18,13 @@ export const AUDITOR_FAILURES = [
   'network',
   'timeout',
   'deadline',
+  'gateway_timeout',
   'too_large',
   'key',
   'not_found',
   'invalid',
   'rate',
+  'credits',
   'unavailable',
   'bad_response',
   'incomplete',
@@ -80,7 +83,7 @@ export const VERDICT_JSON_SCHEMA = {
   additionalProperties: false,
 } as const
 
-const VerdictSchema = z.strictObject({
+export const VerdictSchema = z.strictObject({
   role: z.enum(AUDITOR_ROLES),
   roadmap_item: z.string().min(1).max(64),
   findings: z
@@ -173,11 +176,13 @@ function errorCodeOf(json: Record<string, unknown> | null, key: string | null): 
   return null
 }
 
-function statusFailure(status: number): AuditorFailure {
+export function statusFailure(status: number): AuditorFailure {
   if (status === 401 || status === 403) return 'key'
   if (status === 404) return 'not_found'
   if (status === 400 || status === 413 || status === 422) return 'invalid'
   if (status === 429) return 'rate'
+  if (status === 402) return 'credits'
+  if (status === 504 || status === 524) return 'gateway_timeout'
   if (status >= 500) return 'unavailable'
   return 'bad_response'
 }
@@ -200,12 +205,14 @@ class AuditorHttp {
     this.transport = opts.transport ?? nodeTransport(target, this.plan)
   }
 
-  async post(path: string, headers: Record<string, string>, body: string): Promise<{ ok: true; json: Record<string, unknown> } | { ok: false; failure: AuditorFailure; status: number | null; code: string | null }> {
+  async post(path: string, headers: Record<string, string>, body: string): Promise<{ ok: true; json: Record<string, unknown>; status: number } | { ok: false; failure: AuditorFailure; status: number | null; code: string | null }> {
     if (this.plan.kind === 'refused') return { ok: false, failure: this.plan.failure, status: null, code: null }
     const deadline = this.now() + this.timeoutMs
+    let slowed: { ok: false; failure: AuditorFailure; status: number; code: string | null } | null = null
     for (let attempt = 0; ; attempt++) {
       const left = deadline - this.now()
-      if (left <= 0) return { ok: false, failure: 'deadline', status: null, code: null }
+      if (left <= 0) return slowed ?? { ok: false, failure: 'deadline', status: null, code: null }
+      const waitedLong = left * 100 < this.timeoutMs * (100 - WAIT_SHARE_PERCENT)
       let res: RawResponse
       try {
         res = await this.transport({
@@ -218,18 +225,20 @@ class AuditorHttp {
           signal: new AbortController().signal,
         })
       } catch (err) {
-        const failure = transportFailure(err, this.plan, this.now() >= deadline)
-        return { ok: false, failure: (AUDITOR_FAILURES as readonly string[]).includes(failure) ? (failure as AuditorFailure) : 'network', status: null, code: null }
+        const failure = auditorTransportFailure(err, this.plan, this.now() >= deadline)
+        if (slowed !== null && waitedLong && (failure === 'timeout' || failure === 'deadline')) return slowed
+        return { ok: false, failure, status: null, code: null }
       }
       const json = parseObject(res.body)
       if (res.status >= 200 && res.status < 300) {
-        return json === null ? { ok: false, failure: 'bad_response', status: res.status, code: null } : { ok: true, json }
+        return json === null ? { ok: false, failure: 'bad_response', status: res.status, code: null } : { ok: true, json, status: res.status }
       }
       const code = errorCodeOf(json, this.key)
       if (res.status === 429 || res.status === 503 || res.status === 529) {
         const after = retryAfterSeconds(header(res.headers, 'retry-after'))
         const wait = (after ?? 2 ** attempt) * 1000
         if (attempt < MAX_RETRIES && this.now() + wait < deadline) {
+          slowed = { ok: false, failure: statusFailure(res.status), status: res.status, code }
           await this.sleep(wait)
           continue
         }
@@ -271,6 +280,11 @@ export function anthropicBody(config: AuditorConfig, req: AuditorRequest): strin
   })
 }
 
+export function auditorTransportFailure(err: unknown, plan: ProxyPlan, deadlineHit: boolean): AuditorFailure {
+  const failure = transportFailure(err, plan, deadlineHit)
+  return (AUDITOR_FAILURES as readonly string[]).includes(failure) ? (failure as AuditorFailure) : 'network'
+}
+
 function openAiText(json: Record<string, unknown>): { ok: true; text: string } | { ok: false; failure: AuditorFailure } {
   const choices = json.choices
   if (!Array.isArray(choices) || choices.length === 0) return { ok: false, failure: 'bad_response' }
@@ -296,6 +310,16 @@ function anthropicText(json: Record<string, unknown>): { ok: true; text: string 
   return last === undefined ? { ok: false, failure: 'bad_response' } : { ok: true, text: last.text }
 }
 
+export function answerText(provider: AuditorConfig['provider'], status: number, json: Record<string, unknown>): { ok: true; text: string } | { ok: false; failure: AuditorFailure; status: number | null; code: null } {
+  const text = provider === 'anthropic' ? anthropicText(json) : openAiText(json)
+  return text.ok ? text : { ok: false, failure: text.failure, status: text.failure === 'bad_response' ? status : null, code: null }
+}
+
+export function providerCall(config: AuditorConfig, key: string | null, req: AuditorRequest): { path: string; headers: Record<string, string>; body: string } {
+  if (config.provider === 'anthropic') return { path: '/v1/messages', headers: { ...(key !== null ? { 'x-api-key': key } : {}), 'anthropic-version': ANTHROPIC_VERSION }, body: anthropicBody(config, req) }
+  return { path: '/chat/completions', headers: key !== null ? { Authorization: `Bearer ${key}` } : {}, body: openAiCompatibleBody(config, req) }
+}
+
 export function createAuditorProvider(config: AuditorConfig, target: BaseUrl, key: string | null, opts: ProviderOptions = {}): AuditorProvider {
   const http = new AuditorHttp(target, config.timeout_s * 1000, key, opts)
   if (config.provider === 'anthropic') {
@@ -303,10 +327,11 @@ export function createAuditorProvider(config: AuditorConfig, target: BaseUrl, ke
       provider: 'anthropic',
       model: config.model,
       async complete(req) {
-        const r = await http.post('/v1/messages', { ...(key !== null ? { 'x-api-key': key } : {}), 'anthropic-version': ANTHROPIC_VERSION }, anthropicBody(config, req))
+        const call = providerCall(config, key, req)
+        const r = await http.post(call.path, call.headers, call.body)
         if (!r.ok) return r
-        const text = anthropicText(r.json)
-        return text.ok ? { ok: true, text: text.text, sampling: { temperature: null } } : { ok: false, failure: text.failure, status: null, code: null }
+        const text = answerText('anthropic', r.status, r.json)
+        return text.ok ? { ok: true, text: text.text, sampling: { temperature: null } } : text
       },
     }
   }
@@ -314,10 +339,11 @@ export function createAuditorProvider(config: AuditorConfig, target: BaseUrl, ke
     provider: 'openai-compatible',
     model: config.model,
     async complete(req) {
-      const r = await http.post('/chat/completions', key !== null ? { Authorization: `Bearer ${key}` } : {}, openAiCompatibleBody(config, req))
+      const call = providerCall(config, key, req)
+      const r = await http.post(call.path, call.headers, call.body)
       if (!r.ok) return r
-      const text = openAiText(r.json)
-      return text.ok ? { ok: true, text: text.text, sampling: { temperature: config.temperature } } : { ok: false, failure: text.failure, status: null, code: null }
+      const text = answerText('openai-compatible', r.status, r.json)
+      return text.ok ? { ok: true, text: text.text, sampling: { temperature: config.temperature } } : text
     },
   }
 }
@@ -330,7 +356,7 @@ export type VerdictCheck = (verdict: AuditorVerdict) => { ok: true; verdict: Aud
 
 const ACCEPT: VerdictCheck = (verdict) => ({ ok: true, verdict })
 
-function correctionNote(error: string): string {
+export function correctionNote(error: string): string {
   return `Your previous answer was not valid (${error}). Answer again with only the JSON object the schema describes.`
 }
 
@@ -376,6 +402,8 @@ export function auditorFailureMessage(failure: AuditorFailure): string {
     case 'timeout':
     case 'deadline':
       return 'the server took longer than the time limit in the configuration'
+    case 'gateway_timeout':
+      return 'a gateway in front of the server gave up waiting for it (504 or 524); its own time limit may be shorter than the one in the configuration'
     case 'too_large':
       return 'the answer was larger than 8 MB and was not read'
     case 'key':
@@ -386,6 +414,8 @@ export function auditorFailureMessage(failure: AuditorFailure): string {
       return 'the server rejected the request as invalid (400, 413 or 422): the model may not support this output mode or temperature, or the request is too large'
     case 'rate':
       return 'the server slowed this key down (429); try again later'
+    case 'credits':
+      return 'the server refused the call for payment (402): the account of this key has no credit left'
     case 'unavailable':
       return 'the server did not answer normally (5xx or overloaded); try again later'
     case 'bad_response':

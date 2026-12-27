@@ -44,6 +44,13 @@ describe('the citation rule', () => {
     }
   })
 
+  it('turns into a note a block that quotes the rule in other capitals, or quotes only blanks', () => {
+    const capitals = finding({ citation: { source: 'CONVENTIONS.md', excerpt: 'STORE EVERY TIMESTAMP IN UTC.', ref: '' } })
+    const blank = finding({ citation: { source: 'CONVENTIONS.md', excerpt: ' \t ', ref: '' } })
+    expect(applyCitationRule(verdict({ findings: [capitals] }), RULES).findings[0]!.severity, 'mutation: the quote compared without case').toBe('note')
+    expect(applyCitationRule(verdict({ findings: [blank] }), RULES).findings[0]!.severity, 'mutation: an empty quote, found in every rule, kept as a block').toBe('note')
+  })
+
   it('an approve that carries a valid block becomes a reject', () => {
     expect(applyCitationRule(verdict({ decision: 'approve' }), RULES).decision, 'mutation: the decision of the model trusted over a cited block').toBe('reject')
   })

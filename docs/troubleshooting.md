@@ -705,6 +705,118 @@ approved or the developer released. Its qa or reviewer done by the agent itself,
 verdict, a submodule pointer, a file mode or a new executable file makes the commit need a per-action
 `dev_approval`, whose dialog the developer answers.
 
+## `rsct_auditor_run` falls with `not_measured`, `eval_failed` or `eval_stale`
+
+The project sets `require_eval`, and the auditor configured on this machine has not passed the evaluation set in
+this role (ADR-065): `not_measured` when it was never measured in full, `eval_failed` when it was measured and did
+not pass, `eval_stale` when it was measured with another version of the set or of the instructions (after an RSCT
+update, for example). Ask the developer to run `rsct-mcp auditor eval --role <role>` in their own terminal; for
+`eval_failed`, choosing another model with `rsct-mcp auditor set` comes first, since new runs add to the results
+already saved and never replace them. A new configuration (another provider, address, model, output mode,
+temperature, context window or key) starts from nothing; the daily limit, the time limit and the local hosts do not
+count. Below about 27,700 tokens of context no role can pass, and `qa` and `acceptance` need about 28,150 (each
+floor is in ADR-065): the long cases do not fit and count against the model, so another run only spends calls;
+declare a larger context window with `rsct-mcp auditor set` if the model holds one, or choose another model. Without
+`require_eval`, the auditor runs and the verdict records `eval` as it is.
+
+## `rsct-mcp auditor eval` refuses or stops
+
+- **"The evaluation measures only an auditor configuration approved on this machine"** — run `rsct-mcp auditor
+  set`, or answer the approval window; without a desktop there is no window, and no evaluation. A Yes in that
+  window also approves the audits of every project that turns the auditor on, as any approval of the
+  configuration does.
+- **"… needs N calls left to start (two per case; …), and X of the L allowed today are left"** — a case usually
+  takes one call and can take up to four, and a run starts only with two per case left; one that starts can still
+  stop at the limit, keeping what it saved. The advice follows the numbers: try again tomorrow, when the count
+  starts again (the audits count against it too), only when the daily limit covers the run; without `--role`,
+  measure one role now when one fits, or one role a day when the limit covers one role and not all four;
+  otherwise raise the daily limit to at least the number it names, with `rsct-mcp auditor set` (this clears the
+  approval: the window asks again at the next use, an `eval` or an audit); the results already saved stay, and a
+  new run measures every case of the role again. This is checked before the approval window opens, and again
+  after it.
+- **"The call count for today could not be read"** — the file `usage-<day>.json` in the auditor's folder is held
+  by another program, is not a file, or its text is not a valid count; nothing was sent. This check never moves
+  it aside, so `eval` refuses again until the count is fixed. The next call that counts against the daily limit
+  (`rsct-mcp auditor test`, for example) moves aside only a file whose text is not a valid count, fails, and the
+  call after it starts the count again; a folder in its place, a file held by another program or one without
+  permission stays, and every call fails until it is fixed.
+- **"Stopped at case …"** — the network, the proxy, the certificate, the key (401/403), the address or the model
+  (404), the server's rate limit (429, also a provider out of quota, and a 429 that ran out of time after it asked
+  to wait, when the waits and the tries before them took more than a tenth of the time limit), an account with no
+  credit left (402), a server error (5xx or overloaded, a 503 or 529 also when the time ran out after such waits; a
+  504 or 524 is the next item), the daily limit used up meanwhile, or the daily count failed (exit 1). The cases
+  before it are kept; solve the cause and run it again, and the cases tried least go first. When a server error or a
+  dropped connection stops every run at the same case, the server, or a gateway in front of it, fails on that case
+  (a long prompt), not for a while, and the role cannot be measured with that server as it is. A 429 that stops
+  every run at the same case while `rsct-mcp auditor test` passes alone may come from a key whose limit of tokens
+  per minute is below the size of that case (not measured); the stop says to try again later and does not point at
+  the case. A stop during the run prints the decision of each role it can judge: the roles that ended, and the role
+  it stopped in when that role already has a result for every case (from an earlier run too), counted over its
+  complete rounds only; the roles it names to measure one by one leave those out.
+- **"… and the small fixed request of `rsct-mcp auditor test` failed too"** — the case ran out of time, a gateway
+  in front of the server gave up waiting (504 or 524), or the server rejected it by status (400, 413, 422, or a
+  status RSCT gives no meaning of its own) or sent a reply RSCT could not read, and the fixed request failed the
+  same way (the same status, or out of time again, a gateway giving up counted as out of time) or with any other
+  failure of the list above (the daily limit and its count aside, see the next item): the server or the network
+  failed the next call too, so nothing was scored for the case. Check them with `rsct-mcp auditor test`, then run
+  the evaluation again. When the fixed request passes or fails another way, the case counts against the model and
+  the run goes on. An answer of the model outside the schema, too large, cut short or refused counts against it
+  without the fixed request. After a time-out, if `rsct-mcp auditor test` passes alone and every run stops at the
+  same case, the server may still be working on the call it gave up: raise the time limit with
+  `rsct-mcp auditor set` (this clears the approval: the window asks again at the next use, an `eval` or an audit;
+  the results already saved stay, and the limit applies to the audits too). After a 504 or 524, the same pattern
+  means a gateway in front of the server gives up on that long case before the server answers: raise the time
+  limit of that gateway; a longer one in the configuration does not help.
+- **"… could not be finished (…), so the case counts against the model"** — the fixed request that tells a
+  failure of the model from one of the server needed one more call, and the daily limit or its count had none:
+  the case was saved as failed and the run stopped. At the last case of a role, the role is judged instead and
+  the run goes on: the next call that finds no call left stops it, with nothing sent, usually the first call of
+  the next role; when the count can be read again in between (another RSCT process let go of it, or an unreadable
+  count was moved aside and starts again from 0) or the day changed, the next role is measured. A case that does
+  not fit the context window takes no call and is saved as failed before that stop.
+- **"Stopped before the next call: the approval of this configuration is gone"** — `rsct-mcp auditor off` ran,
+  `rsct-mcp auditor set` saved a configuration, or the configuration or the key changed while the run went on
+  (exit 1). The cases measured before it stay and no other call was sent; a call already in flight finishes. Run
+  `rsct-mcp auditor eval` again: it asks the approval of the configuration on disk.
+- **"The configuration saved now is not the one this run measured"** — after a stop, the configuration on disk is
+  another one (another provider, address, model, output mode, temperature, context window or key): the roles
+  judged above hold for the configuration the run started with; measure the roles it names for the one saved now.
+  A role it names as ended with its results gone (replaced by another run, or a broken file set aside) counts for
+  the configuration of the start only once that configuration comes back and the role is measured again. **"No
+  auditor configuration can be read now"** says the same when `off` ran, or the configuration or the key cannot
+  be read.
+- **"The results could not be saved: …"** — before the first call, `eval.json` in the auditor's folder cannot be
+  read (not a regular file, such as a folder or a symbolic link in its place, or no permission); nothing was
+  sent. Fix or remove it and run again.
+- **"The result of case … could not be saved"** — `eval.json` in the auditor's folder could not be read or
+  written, would pass 1 MB with this save (`are full`), or another RSCT process was writing it. The cases saved
+  before it stay, unless the stop says the file was broken. A file whose text is not valid, or that is over 1 MB
+  (only an outside edit makes one), is moved aside instead, and every result starts again: the run says so before
+  its first call ("… are broken: the first result this run saves sets them aside …") and names the copy when it
+  makes it ("… set aside as …"), also when the save after it fails; the copy keeps the old text. A newer RSCT
+  that changed the file makes an older one read it as broken: to keep those results, put the copy back as
+  `eval.json` once the newer version runs again. When it is full, move `eval.json` aside (or remove it) and run
+  again: every saved result goes, for every model and role, and each role reads `not_measured` until measured
+  again.
+- **"The saved results keep at most 50 entries, so the results of … were dropped"** — `eval.json` keeps one entry
+  per configuration and role, 50 at most, and the save that needed room dropped the one written longest ago: that
+  model, as configured then, reads `not_measured` for that role until measured again. An entry is written only
+  when it is measured, so a configuration in use, measured once, is the first to go after many others are
+  measured.
+- **"… not judged, because …"** (exit 1) — at the end, the saved results could not be read back, or no longer
+  hold every case of the role (another run replaced them, or a broken file was set aside). Run it again: it
+  measures every case of the role again (one to four calls each), the ones it cannot find first. When the file
+  only cannot be read (a folder in its place, no permission), the results stay on disk: fix that and check with
+  `rsct-mcp auditor show` before measuring again; a stop of a run without `--role` says the same.
+- **`Evaluation set 1: unknown, because …`** in `rsct-mcp auditor show` — `eval.json` in the auditor's folder is
+  broken (the next `eval` sets it aside and starts again) or cannot be read (fix or remove it); level 1 reads
+  either as no result, `not_measured`. When it says **the saved key could not be read**, `eval.json` is not the
+  cause: keep it and run `rsct-mcp auditor set`, which saves the key again (this clears the approval: the window
+  asks again at the next use). The results count again once the same key is saved, since the measure holds the
+  key's fingerprint; meanwhile level 1 falls with `key_unreadable`.
+- Exit 3 means a role was measured and did not pass. With 10 cases of each kind one case is noise: another
+  round adds to the count, and a model near the bar may need a few.
+
 ## `rsct_auditor_run` answers `subagent`
 
 The auditor could not do the role, and the project has the subagent mode. Start the subagent with the Agent
@@ -798,7 +910,11 @@ The auditor could not do the role, and the work goes on with your own review (`r
 - `not_approved`: answer Yes in the approval window; in run alone no window opens, so approve it in a normal
   session first.
 - `local_only`: the project allows only an auditor on this machine, and the one configured is not.
-- `not_measured`: the project sets `require_eval`, and no evaluation of a model exists yet.
+- `not_measured`, `eval_failed`, `eval_stale`: the project sets `require_eval`, and the model configured here has
+  not passed the evaluation set in this role (never measured in full, measured and not approved, or measured with
+  another version of the set or of the instructions). Ask the developer to run
+  `rsct-mcp auditor eval --role <role>` in their own terminal (for `eval_failed`, choosing another model with
+  `rsct-mcp auditor set` comes first); `rsct-mcp auditor show` prints the state of each role.
 - `source_missing`: a source of the project's rules could not be read: the universe the project links to,
   the Notion governance (no key saved, or part of it not read), or the frozen copy of the plan.
 - `change_moved`: a file of the change changed while RSCT read it. Call `rsct_auditor_run` again once nothing
@@ -819,10 +935,11 @@ The auditor could not do the role, and the work goes on with your own review (`r
   folder, or take the name or the escape out of its front matter. This includes the definition setup wrote
   in a folder above the project when it ran there too.
 - `client_version`: Claude Code is older than 2.1.271, or did not say its version.
-- `too_large_body`, `too_large_change`: the package does not fit the subagent's context (200,000 tokens
-  unless declared). Declare the context of the model the session uses, in your own terminal:
-  `rsct-mcp auditor subagent --context <tokens>`; the next audit asks you to approve it in a dialog. With no
-  desktop dialog (WSL without `zenity`, for one) the value stays 200,000. Run the command in the environment
+- `too_large_body`, `too_large_change`: the package does not fit the subagent's context (200,000 tokens unless
+  declared). Declare the context of the model the session uses, in your own terminal:
+  `rsct-mcp auditor subagent --context <tokens>` (a whole number from 32000 to 2000000; any other value is
+  refused with exit 1 before the check for a terminal); the next audit asks you to approve it in a dialog. With
+  no desktop dialog (WSL without `zenity`, for one) the value stays 200,000. Run the command in the environment
   where Claude Code runs: on Windows with Claude Code inside WSL, inside WSL.
 - `subagent_stopped_after_package`: a subagent already read this change's package and stopped with no verdict;
   a new draw of the same change is not given. Change the work, or do your own review. The records and the

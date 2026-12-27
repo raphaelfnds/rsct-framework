@@ -41,8 +41,8 @@ export function approvalDialog(config: AuditorConfig, target: BaseUrl, key: stri
     `Daily limit: ${config.daily_limit} calls`,
     `Hosts marked as local: ${config.local_hosts.length === 0 ? 'none' : config.local_hosts.join(', ')}`,
     '',
-    'RSCT will send the audit package (project rules, plan and change) to this address.',
-    'Approve only if you set this up yourself with `rsct-mcp auditor set`. If you did not, answer No: the work is not blocked, and RSCT records that this auditor was not used.',
+    'After a Yes, RSCT sends to this address the audit package (project rules, plan and change) of every project that turns the auditor on, and, when `rsct-mcp auditor eval` runs, the public cases of the evaluation set and, after some failures, the fixed request of `rsct-mcp auditor test`, with no project data. This Yes covers this exact configuration and key, even if the files are changed by hand and changed back, until at the latest `rsct-mcp auditor set` saves a configuration, or `off` runs, after this window closes.',
+    'Approve only if you set this up yourself with `rsct-mcp auditor set`. If you did not, answer No: nothing is sent; an audit goes on without this auditor and RSCT records that it was not used, and an evaluation stops.',
   ]
   return { title: 'RSCT: approve the auditor', message: lines.join('\n') }
 }

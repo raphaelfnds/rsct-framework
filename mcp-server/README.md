@@ -1445,18 +1445,21 @@ files included, ignored files and `.rsct/` left out, hashed by path, status and 
   last rejection with ids (`P1`, `P2`…), and the answer says whether each was resolved. A valid verdict is
   final for the same change (`already_audited`).
 - The verdict is recorded, signed, in `.rsct/auditor/records.jsonl`, with the model, the address host, the
-  hash of the approved configuration, the temperature sent and the hash and commit of each source; the whole
+  hash of the approved configuration, the temperature sent, the hash and commit of each source and `eval`:
+  `{set, approved}` when the evaluation set judged this configuration in the role, `not_measured` otherwise (and
+  always at level 2); the whole
   report goes to `.rsct/reports/auditor-<time>-<role>.md`, and the answer shows the findings, blocks first,
   cut to fit.
 - When the auditor cannot do the role, the work goes on: no configuration, one not approved (in run alone no
-  window opens), a project that allows only a local auditor (`local_only`) or a measured model
-  (`require_eval`), a source that cannot be read (`source_missing`, the Notion key included), a file that
-  changed while RSCT read the change (`change_moved`), rules that do not
-  fit the model's context (`too_large_body`: choose a larger model) or a change that does not (`too_large_change`,
-  with the largest files), an error of the server, the daily limit, or two invalid answers. RSCT records the
-  fall (`fallback`) and tries the `rsct-auditor` subagent (below). When that cannot run either, it records
-  that fall too, keeps a notice for the developer in `~/.rsct/keys/auditor/notices.json`, and the answer sends
-  the agent to `rsct_auditor_self_review`. A call already running for the same change answers `in_progress`.
+  window opens), a project that allows only a local auditor (`local_only`) or a measured model (`require_eval`:
+  `not_measured`, `eval_failed` or `eval_stale`), both checked before any window and again with the approved
+  configuration, a source that cannot be read (`source_missing`, the Notion key included), a file that changed
+  while RSCT read the change (`change_moved`), rules that do not fit the model's context (`too_large_body`: choose
+  a larger model) or a change that does not (`too_large_change`, with the largest files), an error of the server,
+  the daily limit, or two invalid answers. RSCT records the fall (`fallback`) and tries the `rsct-auditor`
+  subagent (below). When that cannot run either, it records that fall too, keeps a notice for the developer in
+  `~/.rsct/keys/auditor/notices.json`, and the answer sends the agent to `rsct_auditor_self_review`. A call
+  already running for the same change answers `in_progress`.
 - **The subagent level.** When the auditor fails, RSCT writes the package to `.rsct/auditor/pending/` and
   answers `subagent` with a one-time code (valid 30 minutes): the agent starts the `rsct-auditor` subagent
   with the Agent tool, `subagent_type: "rsct-auditor"`, `description: "RSCT auditor"` and the code as the whole prompt, then calls
@@ -2301,11 +2304,46 @@ change where the code is sent. It lives in `~/.rsct/keys/auditor/`, a folder the
 - `rsct-mcp auditor show` prints the configuration, a fingerprint of the key and today's calls, never the key.
   `test` sends the fixed request again. `off` removes the configuration, the key and the approvals, keeps a
   mark that they were removed, which `show` reports, and ends with exit 1 when one of them could not be removed
-  or the mark could not be written; the machine secret stays.
-- `set`, `test` and `off` need a terminal. That is not a barrier against the agent, which can fake one, so a
-  configuration is used only after the developer approves it in an OS dialog that shows every field and the
-  fingerprint of the key. A changed field or a new key asks again, a server on `localhost` included, and so
-  does a configuration approved before: each `set` clears the approvals.
+  or the mark could not be written; the machine secret, the call counts and the evaluation results stay.
+- `rsct-mcp auditor eval [--role <role>]` measures the approved configuration against the evaluation set built
+  into RSCT (ADR-065): per role, 10 cases that break a rule and 10 clean ones, built the same way as a real audit
+  (without the spec, earlier blocks, uncommitted rule changes or project memory). Only these public cases, and
+  after some failures the fixed request of `test`, are sent, never the project's code. A block counts as a catch
+  only when it quotes the broken rule (a heading above it may come along), not the whole file. A role is approved
+  when, summed over every complete round (a round cut short counts only once it ends), the model catches at least
+  8 of every 10 violations and blocks at most 1 of every 10 clean cases; `show` prints the state of each role
+  (`measured in part (k of 20)` when only some of its cases have a result), and a project with `require_eval` uses
+  the auditor only in a role it passed. A case usually takes one call from the daily limit and can take up to four
+  (a second try of an answer outside the schema, and the fixed request of `test` with its own second try); the run
+  refuses before the first call when fewer than two per case are left, and stops with what it saved if the limit
+  runs out; with the default 50 calls, one role a day. It needs a terminal and opens the approval window if the
+  configuration is not approved, and stops before the next call if the approval goes during the run (`off`, a
+  `set` that saves, the configuration or the key changed); a Yes there also approves the audits of every project
+  that turns the auditor on, as any approval of the configuration does. A failure of the network, the proxy or the
+  certificate, the key (401, 403), the address (404), the rate (429, also when the time runs out after the server
+  asked it to wait, when the waits and the tries before them took more than a tenth of the time limit), the credit
+  (402), the server (5xx other than 504 and 524, a 503 or 529 also when the time runs out after such waits), the
+  daily limit or its count stops it at once with exit 1 and keeps the results already saved. When a case runs out
+  of time, a gateway in front of the server gives up waiting (504 or 524), or the server rejects it by status
+  (400, 413, 422, or a status RSCT gives no meaning of its own) or sends a reply RSCT cannot read, the run sends
+  the fixed request of `test`; an answer of the model that is outside the schema, too large, cut short or refused
+  counts against it without that check. When the fixed request cannot be finished because the daily limit is used
+  up or its count fails, the case counts against the model and the run stops (at the last case of a role, the role
+  is judged first and the run goes on, to stop at the next call that finds no call left, with nothing sent); when
+  it fails the same way (the same status, or out of time again, a gateway giving up counted as out of time) or
+  with any failure that stops the run at once (the list above, the daily limit and its count aside), the run stops
+  with nothing scored for the case; when it passes or fails another way, the case counts against the model and the
+  run goes on. A new run measures every case of the role again, the ones tried least first. A case that does not
+  fit the configured context window counts against the model with no call, so no role can be approved below about
+  27,700 tokens of context, and `qa` and `acceptance` need about 28,150 (each floor is in ADR-065); a window of
+  32,768 tokens fits every case. Exit 0 means every role measured was approved, 3 that one was not, and 1 also
+  that a role could not be judged at the end or the results file could not be read; `show` names the results file
+  when it is broken or cannot be read.
+- `set`, `test`, `off` and `eval` need a terminal. That is not a barrier against the agent, which can fake one,
+  so a configuration is used only after the developer approves it in an OS dialog that shows every field and the
+  fingerprint of the key (the dialog the MCP server opens; the one `eval` opens runs in a process whose
+  environment the agent can set, ADR-065). A changed field or a new key asks again, a server on `localhost`
+  included, and so does a configuration approved before: each `set` that saves clears the approvals.
 - Plain `http://` is accepted only for `localhost`, `127.x`, `::1` and the hosts marked as local (the
   Windows address seen from WSL in NAT mode, for example; that address can change when Windows restarts, and the
   call then fails and falls to the next level until the address is set again). A local host never goes through a proxy;

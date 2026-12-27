@@ -363,9 +363,9 @@ export function readAuditorRemoval(home: string = auditorHome()): { at: string }
   return { at: 'unknown' }
 }
 
-type JsonRead = { kind: 'absent' } | { kind: 'object'; value: Record<string, unknown> } | { kind: 'corrupt' } | { kind: 'unreadable'; reason: string }
+export type JsonRead = { kind: 'absent' } | { kind: 'object'; value: Record<string, unknown> } | { kind: 'corrupt' } | { kind: 'unreadable'; reason: string }
 
-function readJsonObject(path: string, max: number = MAX_SMALL_BYTES): JsonRead {
+export function readJsonObject(path: string, max: number = MAX_SMALL_BYTES): JsonRead {
   const read = readRegular(path, max)
   if (read.kind === 'absent') return { kind: 'absent' }
   if (read.kind === 'unreadable') return { kind: 'unreadable', reason: read.reason }
