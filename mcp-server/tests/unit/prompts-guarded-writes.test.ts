@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 const PROMPTS = resolve(__dirname, '..', '..', '..', 'prompts')
 const EDITOR_TOOL = /\b(?:Edit|Write|MultiEdit|NotebookEdit) tool\b|\bfile-write tool\b|\beditor tools?\b/i
-const GUARDED = /\.mcp\.json|\.claude\.json|settings(?:\.local)?\.json|managed-settings|enabledMcpjsonServers|enableAllProjectMcpServers/i
+const GUARDED = /\.mcp\.json|\.claude\.json|settings(?:\.local)?\.json|managed-settings|enabledMcpjsonServers|enableAllProjectMcpServers|rsct-auditor\.md/i
 
 function proseParagraphs(text: string): string[] {
   const prose = text.replace(/^```[\s\S]*?^```/gm, '')
@@ -31,10 +31,13 @@ describe('prompts write the files the edit guard refuses only from bash blocks (
     expect(bashBlocks(setup)).toMatch(/enabledMcpjsonServers/)
     expect(bashBlocks(uninstall)).toMatch(/\.mcp\.json/)
     expect(bashBlocks(uninstall)).toMatch(/enabledMcpjsonServers/)
+    expect(bashBlocks(setup), 'mutation: the setup stops writing the auditor definition from bash').toMatch(/rsct-auditor\.md/)
+    expect(bashBlocks(uninstall), 'mutation: the uninstall stops removing the auditor definition from bash').toMatch(/rsct-auditor\.md/)
   })
 
   it('positive control — a paragraph that asks for the editor on .mcp.json is reported, one in a bash block is not', () => {
     expect(editorWritesToGuarded('Use your Edit tool to add the rsct entry to `.mcp.json`.')).toHaveLength(1)
+    expect(editorWritesToGuarded('Use the Write tool to create `.claude/agents/rsct-auditor.md`.'), 'mutation: the auditor definition left out of the guarded files').toHaveLength(1)
     expect(editorWritesToGuarded('```bash\n# Edit tool on .mcp.json\n```\n')).toEqual([])
   })
 })

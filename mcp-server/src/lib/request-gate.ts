@@ -54,6 +54,7 @@ export interface GateOptions {
   forceDialogReason?: string
   promptFn?: (options: DialogOptions) => Promise<DialogResult>
   now?: Date
+  acceptAuditorOverride?: boolean
 }
 
 export async function gateRequest(opts: GateOptions): Promise<GateResult> {
@@ -64,6 +65,7 @@ export async function gateRequest(opts: GateOptions): Promise<GateResult> {
   if (opts.approvalModes !== undefined) validateOpts.approvalModes = opts.approvalModes
   if (opts.now !== undefined) validateOpts.now = opts.now
   if (opts.auditConfig !== undefined) validateOpts.auditConfig = opts.auditConfig
+  if (opts.acceptAuditorOverride === true) validateOpts.acceptAuditorOverride = true
 
   const validation = validateDevApproval(opts.approval, validateOpts)
 

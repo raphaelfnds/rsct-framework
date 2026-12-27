@@ -662,6 +662,373 @@ authorization never covers. Commit it with a per-action `dev_approval`; its dial
 token keeps its actions for the other commits. If you turned the memory off by hand, it counts as on until
 the commit that carries that change to `.rsct.json`.
 
+## A plan-token commit is refused with `auditor_changed`
+
+The commit switches the auditor off or loosens it in a `.rsct.json` (takes a tier out, or changes
+`local_only` or `require_eval`), which a batch authorization never covers. Commit it with a per-action
+`dev_approval`; its dialog names the change.
+
+## `rsct_phase_code_start` is refused with `auditor_plan_changed`
+
+The auditor is on, and the V of this `spec_ref` named another master plan than the `plan_slug` you passed.
+Pass the `plan_slug` the message names, or run the V again with the other plan.
+
+## A phase is refused with `auditor_verdict_missing`
+
+The auditor is on and covers the task's tier, and the role of this phase has no record for the plan or change
+as it is now (`pm` at the end of V, `qa` at the end of T, `reviewer` and the `qa` of the change the REVIEW
+started from at the end of REVIEW; the `pm` again at the code start). Call `rsct_auditor_run`; when it answers
+`fallback`, do the role with `rsct_auditor_self_review`. A record covers exact bytes: a file changed after the
+audit needs a new one. "The code changed after the T" means the REVIEW started from code the `qa` never saw:
+run the T again with its audit, then start the REVIEW again.
+
+## A phase is refused with `auditor_rejected`
+
+The auditor rejected the role with blocks that quote the project's rules. Fix each block and call
+`rsct_auditor_run` again; the next audit says whether each was resolved. If the developer decides to go on with
+a block open, `rsct_auditor_release` asks them in a dialog; with no desktop dialog there is no release. In the
+REVIEW, a rejected `qa` of the change it started from is settled in the T: discard the REVIEW
+(`rsct_phase_abandon`), run the T again, then start the REVIEW again.
+
+## A phase is refused with `auditor_plan_changed`
+
+The plan changed after the code start, or its frozen copy is gone or no longer matches (then it was set aside
+and `rsct_load_context` says so). The auditor checks the work against the plan the V approved: put the plan
+back, or run the V again and start the code phase again. The `Status` and `Last update` rows and the
+`## Approval` section can change freely.
+
+## A plan-token commit is refused with `auditor_unreviewed`
+
+With the auditor on, a batch authorization covers a commit only when each file it carries, at those exact bytes,
+is in a change of the task in `.rsct/phase-state.json`, since its last code start, that the reviewer role
+approved or the developer released. Its qa or reviewer done by the agent itself, a file changed after the
+verdict, a submodule pointer, a file mode or a new executable file makes the commit need a per-action
+`dev_approval`, whose dialog the developer answers.
+
+## `rsct_auditor_run` falls with `not_measured`, `eval_failed` or `eval_stale`
+
+The project sets `require_eval`, and the auditor configured on this machine has not passed the evaluation set in
+this role (ADR-065): `not_measured` when it was never measured in full, `eval_failed` when it was measured and did
+not pass, `eval_stale` when it was measured with another version of the set or of the instructions (after an RSCT
+update, for example). Ask the developer to run `rsct-mcp auditor eval --role <role>` in their own terminal; for
+`eval_failed`, choosing another model with `rsct-mcp auditor set` comes first, since new runs add to the results
+already saved and never replace them. A new configuration (another provider, address, model, output mode,
+temperature, context window or key) starts from nothing; the daily limit, the time limit and the local hosts do not
+count. Below about 27,700 tokens of context no role can pass, and `qa` and `acceptance` need about 28,150 (each
+floor is in ADR-065): the long cases do not fit and count against the model, so another run only spends calls;
+declare a larger context window with `rsct-mcp auditor set` if the model holds one, or choose another model. Without
+`require_eval`, the auditor runs and the verdict records `eval` as it is.
+
+## `rsct-mcp auditor eval` refuses or stops
+
+- **"The evaluation measures only an auditor configuration approved on this machine"** — run `rsct-mcp auditor
+  set`, or answer the approval window; without a desktop there is no window, and no evaluation. A Yes in that
+  window also approves the audits of every project that turns the auditor on, as any approval of the
+  configuration does.
+- **"… needs N calls left to start (two per case; …), and X of the L allowed today are left"** — a case usually
+  takes one call and can take up to four, and a run starts only with two per case left; one that starts can still
+  stop at the limit, keeping what it saved. The advice follows the numbers: try again tomorrow, when the count
+  starts again (the audits count against it too), only when the daily limit covers the run; without `--role`,
+  measure one role now when one fits, or one role a day when the limit covers one role and not all four;
+  otherwise raise the daily limit to at least the number it names, with `rsct-mcp auditor set` (this clears the
+  approval: the window asks again at the next use, an `eval` or an audit); the results already saved stay, and a
+  new run measures every case of the role again. This is checked before the approval window opens, and again
+  after it.
+- **"The call count for today could not be read"** — the file `usage-<day>.json` in the auditor's folder is held
+  by another program, is not a file, or its text is not a valid count; nothing was sent. This check never moves
+  it aside, so `eval` refuses again until the count is fixed. The next call that counts against the daily limit
+  (`rsct-mcp auditor test`, for example) moves aside only a file whose text is not a valid count, fails, and the
+  call after it starts the count again; a folder in its place, a file held by another program or one without
+  permission stays, and every call fails until it is fixed.
+- **"Stopped at case …"** — the network, the proxy, the certificate, the key (401/403), the address or the model
+  (404), the server's rate limit (429, also a provider out of quota, and a 429 that ran out of time after it asked
+  to wait, when the waits and the tries before them took more than a tenth of the time limit), an account with no
+  credit left (402), a server error (5xx or overloaded, a 503 or 529 also when the time ran out after such waits; a
+  504 or 524 is the next item), the daily limit used up meanwhile, or the daily count failed (exit 1). The cases
+  before it are kept; solve the cause and run it again, and the cases tried least go first. When a server error or a
+  dropped connection stops every run at the same case, the server, or a gateway in front of it, fails on that case
+  (a long prompt), not for a while, and the role cannot be measured with that server as it is. A 429 that stops
+  every run at the same case while `rsct-mcp auditor test` passes alone may come from a key whose limit of tokens
+  per minute is below the size of that case (not measured); the stop says to try again later and does not point at
+  the case. A stop during the run prints the decision of each role it can judge: the roles that ended, and the role
+  it stopped in when that role already has a result for every case (from an earlier run too), counted over its
+  complete rounds only; the roles it names to measure one by one leave those out.
+- **"… and the small fixed request of `rsct-mcp auditor test` failed too"** — the case ran out of time, a gateway
+  in front of the server gave up waiting (504 or 524), or the server rejected it by status (400, 413, 422, or a
+  status RSCT gives no meaning of its own) or sent a reply RSCT could not read, and the fixed request failed the
+  same way (the same status, or out of time again, a gateway giving up counted as out of time) or with any other
+  failure of the list above (the daily limit and its count aside, see the next item): the server or the network
+  failed the next call too, so nothing was scored for the case. Check them with `rsct-mcp auditor test`, then run
+  the evaluation again. When the fixed request passes or fails another way, the case counts against the model and
+  the run goes on. An answer of the model outside the schema, too large, cut short or refused counts against it
+  without the fixed request. After a time-out, if `rsct-mcp auditor test` passes alone and every run stops at the
+  same case, the server may still be working on the call it gave up: raise the time limit with
+  `rsct-mcp auditor set` (this clears the approval: the window asks again at the next use, an `eval` or an audit;
+  the results already saved stay, and the limit applies to the audits too). After a 504 or 524, the same pattern
+  means a gateway in front of the server gives up on that long case before the server answers: raise the time
+  limit of that gateway; a longer one in the configuration does not help.
+- **"… could not be finished (…), so the case counts against the model"** — the fixed request that tells a
+  failure of the model from one of the server needed one more call, and the daily limit or its count had none:
+  the case was saved as failed and the run stopped. At the last case of a role, the role is judged instead and
+  the run goes on: the next call that finds no call left stops it, with nothing sent, usually the first call of
+  the next role; when the count can be read again in between (another RSCT process let go of it, or an unreadable
+  count was moved aside and starts again from 0) or the day changed, the next role is measured. A case that does
+  not fit the context window takes no call and is saved as failed before that stop.
+- **"Stopped before the next call: the approval of this configuration is gone"** — `rsct-mcp auditor off` ran,
+  `rsct-mcp auditor set` saved a configuration, or the configuration or the key changed while the run went on
+  (exit 1). The cases measured before it stay and no other call was sent; a call already in flight finishes. Run
+  `rsct-mcp auditor eval` again: it asks the approval of the configuration on disk.
+- **"The configuration saved now is not the one this run measured"** — after a stop, the configuration on disk is
+  another one (another provider, address, model, output mode, temperature, context window or key): the roles
+  judged above hold for the configuration the run started with; measure the roles it names for the one saved now.
+  A role it names as ended with its results gone (replaced by another run, or a broken file set aside) counts for
+  the configuration of the start only once that configuration comes back and the role is measured again. **"No
+  auditor configuration can be read now"** says the same when `off` ran, or the configuration or the key cannot
+  be read.
+- **"The results could not be saved: …"** — before the first call, `eval.json` in the auditor's folder cannot be
+  read (not a regular file, such as a folder or a symbolic link in its place, or no permission); nothing was
+  sent. Fix or remove it and run again.
+- **"The result of case … could not be saved"** — `eval.json` in the auditor's folder could not be read or
+  written, would pass 1 MB with this save (`are full`), or another RSCT process was writing it. The cases saved
+  before it stay, unless the stop says the file was broken. A file whose text is not valid, or that is over 1 MB
+  (only an outside edit makes one), is moved aside instead, and every result starts again: the run says so before
+  its first call ("… are broken: the first result this run saves sets them aside …") and names the copy when it
+  makes it ("… set aside as …"), also when the save after it fails; the copy keeps the old text. A newer RSCT
+  that changed the file makes an older one read it as broken: to keep those results, put the copy back as
+  `eval.json` once the newer version runs again. When it is full, move `eval.json` aside (or remove it) and run
+  again: every saved result goes, for every model and role, and each role reads `not_measured` until measured
+  again.
+- **"The saved results keep at most 50 entries, so the results of … were dropped"** — `eval.json` keeps one entry
+  per configuration and role, 50 at most, and the save that needed room dropped the one written longest ago: that
+  model, as configured then, reads `not_measured` for that role until measured again. An entry is written only
+  when it is measured, so a configuration in use, measured once, is the first to go after many others are
+  measured.
+- **"… not judged, because …"** (exit 1) — at the end, the saved results could not be read back, or no longer
+  hold every case of the role (another run replaced them, or a broken file was set aside). Run it again: it
+  measures every case of the role again (one to four calls each), the ones it cannot find first. When the file
+  only cannot be read (a folder in its place, no permission), the results stay on disk: fix that and check with
+  `rsct-mcp auditor show` before measuring again; a stop of a run without `--role` says the same.
+- **`Evaluation set 1: unknown, because …`** in `rsct-mcp auditor show` — `eval.json` in the auditor's folder is
+  broken (the next `eval` sets it aside and starts again) or cannot be read (fix or remove it); level 1 reads
+  either as no result, `not_measured`. When it says **the saved key could not be read**, `eval.json` is not the
+  cause: keep it and run `rsct-mcp auditor set`, which saves the key again (this clears the approval: the window
+  asks again at the next use). The results count again once the same key is saved, since the measure holds the
+  key's fingerprint; meanwhile level 1 falls with `key_unreadable`.
+- Exit 3 means a role was measured and did not pass. With 10 cases of each kind one case is noise: another
+  round adds to the count, and a model near the bar may need a few.
+
+## `rsct_auditor_run` answers `subagent`
+
+The auditor could not do the role, and the project has the subagent mode. Start the subagent with the Agent
+tool: `subagent_type` `"rsct-auditor"`, `description` `"RSCT auditor"`, the code as the whole prompt, and no other parameter but
+`run_in_background`, which Claude Code adds by itself (a `model`, a `name` or an `isolation` closes the code). Then call `rsct_auditor_run` again: it answers `in_progress` while
+the subagent works (do not start it again), and its verdict once it answered. Do not send the subagent messages while it works: they
+are refused, and a message that resumes it closes the code. If the subagent cannot run or stopped with no
+verdict, call `rsct_auditor_run` with `subagent_failed` and one sentence saying why, also after RSCT closed
+the code; the developer sees it as declared by you, and the role falls to your own review. For the
+acceptance, add `role "acceptance"` and the same `source` to each of these calls.
+
+When the hook refuses the start with **"the marker of this code is not in this project's folder"**, the server
+wrote the code for another project folder than the one the hook reads (a session opened in a subfolder of the
+project or in another folder of the repository), or the marker in `.rsct/auditor/waiting/` was deleted or
+changed (rarely, the clock moved back since the code was given). Call `rsct_auditor_run` with
+`subagent_failed`; the code is still open until then. When it refuses because **"the folder of the auditor
+markers (…) is a link or a file, cannot be listed, or holds an entry RSCT cannot check"**, fix that folder as
+the entry below says, keeping the markers in it, and start the subagent again.
+
+## Every Agent call is refused by the hook of the subagent mode
+
+The hook of the subagent mode refuses only the `rsct-auditor` subagent; when every subagent is refused, with
+the shell's or Node's own error (`node: command not found`, `Cannot find module`), the hook cannot run (no
+`node`, the script `.rsct/scripts/auditor-agent-guard.js` missing or broken). Run
+`/rsct-setup`; or, in your own editor, remove the entries that run `auditor-agent-guard.js`,
+`auditor-caller-guard.js` and `auditor-subagent-start.js` from `.claude/settings.json`. Right after setup
+turned the auditor off, neither helps, because the entries are already gone from the file: restart Claude
+Code (see "After turning the auditor off" below).
+
+With the auditor on, the install notice says it too: it names an auditor script missing or unreadable in
+`.rsct/scripts`, and each entry still registered without its script, which refuses every call it matches
+until `/rsct-setup` puts the script back (an entry edited from the form RSCT writes may refuse those calls or
+let them through). Until then level 2 falls with `hooks_missing`. **"The auditor script … is not the copy this
+rsct-mcp ships"** means the script in `.rsct/scripts` differs from the one the installed rsct-mcp carries (an
+older setup, or an edit): run `/rsct-setup`; level 2 still runs meanwhile.
+
+## `/rsct-setup` did not install or remove the subagent mode
+
+Setup Phase 4.V.e3 says why in one line:
+
+- **"the auditor switch could not be read (…): the subagent mode was left as it is"** — a `.rsct.json` from
+  this folder up to the top of the repository, in the working copy or at `HEAD`, is not valid JSON or cannot
+  be read, or git failed. The parentheses name the file, by its path from the top of the repository, the
+  folder that could not be resolved, or the git step and the first line git printed (for example `detected dubious ownership`: add the folder to git's
+  `safe.directory` only if you trust its owner). Fix it and run `/rsct-setup` again; until then setup neither installs nor removes anything of the
+  subagent mode.
+- **"… was changed after RSCT wrote it, so it was kept … installed by rsct-mcp vY, this is vX"** —
+  `.claude/agents/rsct-auditor.md` keeps RSCT's `rsct_version:` line, but its text is not one an RSCT version
+  shipped. If vY is newer, update rsct-mcp; otherwise delete the file yourself and run `/rsct-setup`. While it
+  stays, the server answers `definition_changed`.
+- **"… was not written by RSCT (it has no rsct_version line), so it was kept"** — move the file out of
+  `.claude/agents` or delete it, then run `/rsct-setup`. Renaming it inside `.claude/agents` is not enough: the
+  server refuses while any other definition there, in a parent folder's `.claude/agents` or in
+  `~/.claude/agents`, names `rsct-auditor` in its front matter. To keep your own agent, give it another file
+  name and another `name:` line.
+- **"… has the text this rsct-mcp ships but no rsct_version line"** — the subagent mode can use it, but setup
+  will not update it. Delete it and run `/rsct-setup` to let RSCT manage it.
+- **"… is a link"**, **".claude/agents is a link"** — make it a plain file or folder, or delete it, then run
+  `/rsct-setup`. Setup never writes through a link; the server still accepts a correct definition in the
+  folder a linked `.claude/agents` points to.
+- **After turning the auditor off, Claude Code refuses every Agent, Task or SendMessage call** (a hook cannot
+  run) — the session still runs the hook entries it read before setup removed them and their scripts.
+  Claude Code reloads its settings when the file changes, but a `ConfigChange` hook can skip that reload
+  without a message, and the old entries then stay until a restart. Restart Claude Code.
+- **"the RSCT auditor hooks could not be removed from .claude/settings.json"** (auditor off) — the file could
+  not be written. Setup keeps the scripts and the definition, because an entry without its script refuses
+  every call it sees, and ends with exit 1. Make the file writable and run `/rsct-setup` again.
+- **"an auditor hook script is missing beside the sanitizer"**, **"agents/rsct-auditor.md not found in
+  rsct-mcp"** — the rsct-mcp installed is older than the setup prompt; update it and run `/rsct-setup`.
+- **"an RSCT auditor hook is still registered in a file RSCT does not change here"** (auditor off) — the entry
+  is in `.claude/settings.local.json`, which setup never writes. Remove it in your own editor and run
+  `/rsct-setup`: setup keeps the scripts until then, because an entry without its script refuses every call
+  it sees. **"a settings file could not be read, so the RSCT auditor scripts and definition were kept"** asks
+  for the same, after you fix the named file.
+
+Claude Code picks up the new hooks when the settings file changes and the definition within a few seconds; a
+`ConfigChange` hook can skip either reload without a message, and Claude Code does not watch a
+`.claude/agents/` inside a folder added with `--add-dir` or `/add-dir`, nor any in a session run with
+`--disable-slash-commands`. If the next audited phase does not find the
+`rsct-auditor` subagent, or a notice says the auditor subagent failed, declared by the agent (its codes end
+as `no_caller` in the audit log, most often because the hooks are not running), restart Claude Code. The `SubagentStart` hook exists since Claude Code
+2.0.43 (its public changelog); the subagent mode needs 2.1.271 or later anyway (`client_version`).
+
+## `rsct_auditor_run` answers `fallback`
+
+The auditor could not do the role, and the work goes on with your own review (`rsct_auditor_self_review`).
+`causes[0].cause` says why the auditor did not do it:
+
+- `unconfigured`, `invalid_config`, `key_unreadable`: run `rsct-mcp auditor set` (or `show`, to see what is
+  wrong) in your own terminal.
+- `not_approved`: answer Yes in the approval window; in run alone no window opens, so approve it in a normal
+  session first.
+- `local_only`: the project allows only an auditor on this machine, and the one configured is not.
+- `not_measured`, `eval_failed`, `eval_stale`: the project sets `require_eval`, and the model configured here has
+  not passed the evaluation set in this role (never measured in full, measured and not approved, or measured with
+  another version of the set or of the instructions). Ask the developer to run
+  `rsct-mcp auditor eval --role <role>` in their own terminal (for `eval_failed`, choosing another model with
+  `rsct-mcp auditor set` comes first); `rsct-mcp auditor show` prints the state of each role.
+- `source_missing`: a source of the project's rules could not be read: the universe the project links to,
+  the Notion governance (no key saved, or part of it not read), or the frozen copy of the plan.
+- `change_moved`: a file of the change changed while RSCT read it. Call `rsct_auditor_run` again once nothing
+  is writing to the files.
+- `too_large_body`: the project's rules alone do not fit the model's context; choose a model with a larger
+  context. `too_large_change`: the change does not fit; the message names its largest files.
+- Any other cause is the server's (address, key, limit, time, invalid answers); `rsct-mcp auditor test`
+  shows it.
+
+`causes[1].cause` says why the `rsct-auditor` subagent did not do it either:
+
+- `hooks_missing`, `definition_changed`: the subagent mode is not installed (an entry, or a script in
+  `.rsct/scripts`, is missing or cannot be read), or its definition
+  `.claude/agents/rsct-auditor.md` is missing or edited; run `/rsct-setup`. The same cause comes when another
+  markdown file under a `.claude/agents` folder (the project's, its parents' up to the top of the repository,
+  or your home's) names `rsct-auditor` in its front matter, holds a front matter line with a double quote and
+  a backslash, or cannot be read: the answer's message names the file; move it out of every `.claude/agents`
+  folder, or take the name or the escape out of its front matter. This includes the definition setup wrote
+  in a folder above the project when it ran there too.
+- `client_version`: Claude Code is older than 2.1.271, or did not say its version.
+- `too_large_body`, `too_large_change`: the package does not fit the subagent's context (200,000 tokens unless
+  declared). Declare the context of the model the session uses, in your own terminal:
+  `rsct-mcp auditor subagent --context <tokens>` (a whole number from 32000 to 2000000; any other value is
+  refused with exit 1 before the check for a terminal); the next audit asks you to approve it in a dialog. With
+  no desktop dialog (WSL without `zenity`, for one) the value stays 200,000. Run the command in the environment
+  where Claude Code runs: on Windows with Claude Code inside WSL, inside WSL.
+- `subagent_stopped_after_package`: a subagent already read this change's package and stopped with no verdict;
+  a new draw of the same change is not given. Change the work, or do your own review. The records and the
+  audit log say how its code ended: `subagent_timeout` (no verdict in 30 minutes), `subagent_invalid` (two
+  invalid verdicts), `subagent_call_refused`, `subagent_duplicate`, `subagent_resumed` (a start with other
+  parameters, a second subagent or a code started twice, a message to it), `no_caller` (its tools called
+  without the hooks). The same ends before any page was read are not a fall: the next run gives a new code.
+- `no_secret`, `pending_unwritable`: the machine secret, the pending file, or the code's marker in the
+  project's own `.rsct/auditor/waiting/` could not be had (for the marker: a file or a link where that folder
+  or the project's `.rsct/auditor` goes, or a folder that cannot be written); the message names why.
+
+When the agent declared that the subagent cannot run, `causes` holds that one cause, `subagent_unavailable`,
+and the developer's notice says it was declared by the agent.
+
+`rsct_load_context` lists the roles the auditor did not do, and those the subagent did in its place, so the
+fall is never silent.
+
+## The auditor records cannot be written, or a message is refused while an auditor code waits
+
+- **"another RSCT process is writing the auditor records (lock file: …)"** — RSCT waits 5 seconds for the
+  lock, and takes over one older than 30 seconds by the time written inside it. When no RSCT process is
+  running and the answer stays, a process died while it created the lock and the time inside was never
+  written; inside WSL with the project on the Windows disk (`/mnt/c`), or on Windows with the project inside
+  WSL (`\\wsl.localhost\…`), the file's own time comes from the other side's clock. Delete the file the
+  message names. A project kept on WSL's own disk, with Claude Code inside WSL, keeps every file on one side.
+- **"a message cannot be checked: the folder of the auditor codes (…) cannot be listed"** — that folder is a
+  link, a file, or cannot be read, so every message is refused while the auditor is on. Make it a plain folder
+  RSCT can read, or delete it; RSCT makes it again when it gives the next code.
+- **"a message cannot be checked: the folder of the auditor markers (…) is a link or a file, cannot be listed,
+  or holds an entry RSCT cannot check"** — the project's own `.rsct/auditor/waiting/` is a link, a file, or cannot be listed or
+  read, so every message is refused, with the auditor on or off. A file or a link there holds no marker RSCT
+  wrote: remove it, and RSCT makes the folder again when it gives the next code. A folder: give it back read
+  and search permission, keeping the markers in it. Deleting a folder that holds markers leaves each open code
+  unable to start its subagent, so the agent has to declare `subagent_failed` for each.
+- **"a message cannot be checked while an auditor code is waiting (codes in …, markers in …)"** — the auditor
+  records or the machine secret cannot be read while a code waits in those folders. The message lasts until
+  the code's time ends (30 minutes); the cause after the colon says what could not be read. With the auditor
+  off it comes only while a marker in its time waits, except when nothing follows the parentheses: then the
+  hook could not read the call or failed inside, and a code in its time counts too, with the auditor on or off.
+- **"a message cannot be checked while an auditor code is waiting that no record of this project names"** —
+  for a few seconds, the server is still writing the code's record. Besides the codes, the hook counts each
+  code's marker, which the server writes in the project folder itself (`.rsct/auditor/waiting/`) without
+  asking git, so a git failure that moves the folder the hook reads (a project below the top of its
+  repository, a linked worktree, a repository inside another) still finds the code waiting. If it lasts, the hook finds no record it
+  reads as this project's for that code. The usual causes: git could not open the repository in one RSCT
+  process and could in another, the server or the hook (a `.git` it cannot read, git refusing a folder of
+  another owner — add it to `safe.directory` only if you trust the owner —, a git that timed out), so the
+  record was written, or is read, under another identity of the project: fix git. When only the hook's git
+  failed, that is enough: the next call reads the code under this project again. When the server's git
+  failed, restart Claude Code so the codes after this one are recorded under this project; the code it
+  already wrote goes on being refused until 30 minutes after it was written. A project made a git repository after the server started also needs a restart.
+  A project folder moved or renamed after the code was written has the same effect, but a restart does not
+  help: move it back, or wait. Or the records no longer name the code, in every session
+  of this project: the records file was moved (putting it back restores them), deleted, emptied or edited,
+  or RSCT set it aside as tampered
+  (a line it did not sign, a file that is not a regular file or is too large); the machine secret was
+  created again (records signed with the old one are no longer read); or the server stopped between
+  writing the code and its record. Restarting does not help then. Either way, the code stops counting 30
+  minutes after its file was written, and its marker at the time written in it.
+
+## `rsct_auditor_self_review` answers `not_yet`
+
+Your own review is taken only after `rsct_auditor_run` recorded that the auditor and the subagent failed for
+the change as it is now. Call `rsct_auditor_run` first; if you changed files since, call it again.
+
+## A commit is refused with `plan_trailer_in_message`
+
+With the auditor on, RSCT writes the `RSCT-Plan: sha256:<hash>` line itself, at the end of the message, and
+only for a task whose frozen plan has a hash (a plan or spec file) and a tier the auditor covers. Take the line out of the
+message, whatever its case or separator, and commit again: the dialog shows the message as git will record it.
+If the hints say the line did not land, a `commit-msg` hook removed it; the link to the plan stays on this
+machine only, so keep the hook from touching that line.
+
+## A merge, push or rebase is refused with `auditor_acceptance_missing`
+
+The integration brings commits linked to a plan (by their `RSCT-Plan` line or a link recorded on this machine)
+whose acceptance for this tip has no verdict. Call `rsct_auditor_run` with `role: 'acceptance'` and the
+`source` the refusal names; one call audits one plan, so call it again while the refusal names another. A new
+commit on the source needs a new acceptance. When the auditor cannot do the role, `rsct_auditor_self_review`
+with the same pair does it, and that counts. The override never covers a missing verdict.
+
+## A merge, push or rebase is refused with `auditor_acceptance_rejected`
+
+The auditor found that the delivery does not meet the plan. Fix each block, commit, and run the acceptance
+again. If the developer decides to integrate with the blocks open, retry with `override_auditor_acceptance:
+{ reason }` in the `dev_approval`: the dialog shows the blocks and your reason, and Yes records the override for
+this tree. `auditor_verdict_missing` instead means RSCT could not read what the acceptance needs (the
+repository, the commits, the auditor records or the frozen plan); the message says which.
+
 ## `/rsct-setup` or `/rsct-uninstall` is refused for naming Claude Code's memory folder
 
 With the project memory on, the terminal guard asks you before a command that names that folder, and refuses

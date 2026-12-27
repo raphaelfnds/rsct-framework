@@ -30,6 +30,22 @@ export const DevApprovalSchema = z
 
 export type DevApproval = z.infer<typeof DevApprovalSchema>
 
+export const AcceptanceApprovalSchema = DevApprovalSchema.extend({
+  override_auditor_acceptance: z
+    .object({ reason: z.string().min(1, 'override reason required') })
+    .strict()
+    .optional(),
+}).strict()
+
+export function acceptanceOverride(approval: unknown): { reason: string } | undefined {
+  const parsed = AcceptanceApprovalSchema.safeParse(approval)
+  return parsed.success ? parsed.data.override_auditor_acceptance : undefined
+}
+
+export function approvalSchema(acceptAuditorOverride: boolean): typeof DevApprovalSchema | typeof AcceptanceApprovalSchema {
+  return acceptAuditorOverride ? AcceptanceApprovalSchema : DevApprovalSchema
+}
+
 export type FabricationSignal =
   | 'reason_too_short'
   | 'implausibly_fast'
@@ -57,6 +73,7 @@ export interface ValidateOptions {
   now?: Date
   toolName?: string
   auditConfig?: RsctAuditConfig | undefined
+  acceptAuditorOverride?: boolean
 }
 
 const EXPECTED_SCOPE_TOKENS: Record<string, readonly string[]> = {
@@ -181,7 +198,7 @@ export function validateDevApproval(
   raw: unknown,
   options: ValidateOptions,
 ): ValidateResult {
-  const parsed = DevApprovalSchema.safeParse(raw)
+  const parsed = approvalSchema(options.acceptAuditorOverride === true).safeParse(raw)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
     const reason = issue

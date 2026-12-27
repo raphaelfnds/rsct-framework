@@ -5153,6 +5153,1522 @@ memory off the tool answers `disabled` without reading a file.
 `prompts/01-setup.md` (Phase 3 and 4.6b), `prompts/03-uninstall.md`. Tests: `memory-search.test.ts` and
 `bash/block-smoke.test.ts`.
 
+### ADR-062 — The auditor's configuration belongs to the machine, and RSCT calls the model itself (#166)
+**Status**: active. First part of #166; the parts that use the auditor extend it.
+**Tags**: auxiliary-ai, keys, network, providers
+
+**Context**: #166 adds a second model that audits the agent's work. A versioned file must never decide where
+the code is sent: a pull request that changed the address would send the next audits to someone else. READ in
+the official documentation (2026-12-21 and 2026-12-22):
+
+- Anthropic: from API version `2026-10-21`, "a request that sends `temperature`, `top_p`, or `top_k` returns a
+  400 error, even at the parameter's default value"; on earlier versions Claude 4.7 and later models refuse a
+  temperature below 1. `max_tokens` is in every request example, thinking is on by default for some models and
+  "Thinking tokens count toward `max_tokens`". The key goes in `x-api-key`.
+- Anthropic structured outputs: an optional property can be skipped, an array can stop after its first item
+  when the last property of an item is long text, and on Claude 5.5 and earlier an `enum` value can come back in
+  another case with no error. `stop_reason: "schema_enforcement_failed"` ends a response whose output never
+  matched.
+- Groq turns a temperature of 0 into `1e-8`; Ollama and LM Studio accept `temperature`; DeepSeek offers
+  `json_object` only.
+
+MEASURED (2026-12-21, Linux): `script -qec` gives a command without a terminal `isTTY=true`, and the terminal
+guard judges only the text inside `script -c`, which does not refuse `rsct-mcp`. A command that asks for a
+terminal does not keep the agent out.
+
+**Decision**:
+
+1. The configuration lives in `~/.rsct/keys/auditor/`, beside the Notion key, with the same private files
+   (folder 0700, files 0600, atomic writes, a linked folder refused): `config.json`, `key`, `approved.json`,
+   `secret`, one `usage-<day>.json` and the evaluation results, `eval.json` (ADR-065).
+2. `rsct-mcp auditor set` asks for every field in the developer's terminal, reads the key hidden, sends one
+   fixed request with no project data and saves only on a valid verdict. Enter keeps the saved key only when
+   the address stays on the same host, so an old key never goes to a new one. Saving removes the old key,
+   writes the configuration and then the new key, so a write that fails halfway leaves no key for an address
+   it was not tested with.
+3. A configuration counts only after the developer approves it in a forced OS dialog that shows every field:
+   provider, address, model, the fingerprint of the key (the start of its sha256), output mode, temperature,
+   context window, time limit, daily limit and local hosts. The approval is kept by a hash of the whole file
+   and of the key, so any change asks again, a new key and `localhost` included. A dialog showing only
+   provider, host and model would let the agent change the temperature, or put its own key behind the same
+   address, with the developer approving the same three lines. Each `set` that saves clears the approvals,
+   under the lock that recording one takes, so going back to a configuration approved before asks again and an
+   approval being recorded at that moment cannot bring the old list back. `off` leaves a mark of the removal,
+   which `set` clears; `show` and `test` already say the configuration was removed, and RSCT says so where it
+   would have used the auditor. A key has 16 characters at least, so the fingerprint, which `show` prints
+   without a terminal, cannot be used to guess it.
+4. Temperature (decided by the maintainer, 2026-12-22): `anthropic` never sends one; `openai-compatible` sends
+   0 unless the developer turns it off in `set`, where the test call decides. RSCT never drops it on its own
+   during use, and the result says what was sent.
+5. RSCT calls the model with Node's own HTTP, through the transport the Notion client already uses, now with
+   a target: `https` anywhere, plain `http` only for `localhost`, `127.x`, `::1` and the hosts the developer
+   marked as local, which never go through a proxy. `NO_PROXY` matches the port. An error is the failure, the
+   status and a code of at most 64 safe characters, never the key or the text of the answer.
+6. `anthropic` sends `anthropic-version: 2026-10-21`, `max_tokens` 16,000 and the schema in
+   `output_config.format`. The schema has every property required, `citation` as an object or `null`, and
+   `severity` last in each finding. The enum values are lowercased before the strict check.
+7. An answer that does not match gets one more try that carries the error; a second one is a failure. A cut
+   answer, a refusal, 4xx and 5xx are failures. A 429, 503 or 529 is retried twice at most, and only when
+   `Retry-After` fits in the time limit. The waits are spent from the same time limit, and a call that runs out
+   of time after them ends with the answer that asked to wait (`rate` or `unavailable`), not as a time out, when
+   the waits and the attempts before them left the model less than nine tenths of the time limit; otherwise it
+   ends as a time out (ADR-065 item 6). A 504 or 524 is `gateway_timeout`: a gateway in front of the server gave
+   up waiting.
+8. Every call takes one from the daily limit (default 50), counted on disk under a lock, because each session
+   runs its own server. A count that is corrupt is moved aside and that call fails; one that cannot be read
+   now (a file held by another program, a folder in its place) fails without being moved, so the day's count
+   is not reset.
+9. The machine secret (32 random bytes and an id) is created on first need under a lock; a corrupt one is
+   moved aside and replaced, and the caller is told so. One that cannot be read now is a failure, never a
+   reason to make a new one; the approvals follow the same rule.
+10. The provider layer of a private project of the maintainer was ported as rules, not code, with the owner's
+    leave: the key only when there is one, the error without the answer's body, the quota that survives the
+    process, temperature 0 where the server takes it. Its filter that deleted `<` and `>` from the text was not
+    ported: in a diff it changes the code under audit.
+
+**Why two more credentials are worth it** (ADR-026 refused a change partly for adding one): the key is what
+lets the audit come from a model other than the agent's own, which is the point of #166, and it is kept where
+the agent cannot read it. The secret gives nothing outside this machine; losing it only means records signed
+with it no longer count.
+
+**Direction**: neutral for the gates. Nothing in a project reads this configuration yet, and no tool, hook or
+dialog of a project changes.
+
+**Alternatives considered**:
+- The providers' SDKs: a second HTTP stack beside the one whose proxy and certificate handling were measured
+  for Notion, and error objects that carry the request.
+- The key in an environment variable or the OS keychain: #164 chose a file the agent cannot read; a keychain
+  needs native code on four systems.
+- No temperature anywhere: simpler, with local models less steady and the evaluation (ADR-065) more a matter of
+  luck. Temperature 0 everywhere: the `anthropic` provider would never run.
+- Streaming answers: fewer cut connections on long calls, and a second parser to keep right. Not now.
+
+**What is given up, by name**:
+- The terminal is not a barrier; the dialog is. Without a desktop to show it, no configuration is approved.
+  The window `rsct-mcp auditor eval` opens runs in a process the agent can start, so its environment can
+  answer it (ADR-065).
+- A server on this machine has no identity RSCT can check: the agent could put its own on the approved port.
+- Temperature 0 is not determinism on a hosted API, and with it off the answer varies more.
+- The context window is what the developer declared; RSCT cannot read the server's.
+- The key may hold only letters, digits, `.`, `_` and `-`, 16 to 512 of them.
+- `rsct-mcp auditor test` can be run by the agent through a fake terminal, and every call counts against the
+  developer's daily limit and is paid with their key.
+- `test`, and `set` when it keeps the saved key, read the key in a process whose environment the agent can
+  set: `NODE_OPTIONS` loads its code into that process, and `HTTPS_PROXY` with `NODE_EXTRA_CA_CERTS` sends the
+  call through a proxy it trusts. This is the class ADR-056 already names (a script written first and run
+  afterwards reads the key folder); `rsct-mcp notion-key --refresh` is in it too.
+- A `NO_PROXY` entry that is an IPv6 address without brackets never matches, so that call goes through the
+  proxy. A folder linked in place of `~/.rsct/keys/auditor` is refused where RSCT saves a configuration, an
+  approval, the secret or a count, and followed where it reads, removes or leaves the mark of a removal.
+- The approvals are kept from the agent by the same guards as the key, with the same gaps: a script written
+  first and run afterwards, or code handed to an interpreter in one step (`NODE_OPTIONS` inline, a path built
+  at run time), can write `approved.json` and approve a configuration without a window (ADR-056).
+- A configuration changed by hand and changed back is used with no window: the approvals are kept as a list,
+  and a `set` that saves, or `off`, clears them all. The list keeps the 50 latest approvals, and a list that
+  does not parse approves nothing and is set aside at the next Yes; in both cases the window only asks again.
+- A Yes given in a window opened before a `set` or `off` is recorded after it: that configuration stays approved
+  until the next `set` or `off`; bringing it back needs a write in the key folder (ADR-056), and `eval` stops
+  before its first call (tested).
+- `max_tokens` is fixed: a verdict that needs more, thinking included, stops as incomplete.
+- Calls do not stream: a large package on a slow server can reach the time limit.
+- The day of the limit is the machine's local day; a count moved aside starts that day again from 0.
+
+**Consequences**: `src/lib/auditor-store.ts`, `src/lib/auditor-provider.ts`, `src/lib/auditor-approval.ts`,
+`src/cli/auditor.ts`, `src/index.ts`; `notion-store.ts` (shared private-file helpers, `ensureKeyFolder`),
+`notion-api.ts` (`nodeTransport`, `NO_PROXY` with a port), `notion-key.ts` (`askLine`, the characters
+`readHidden` accepts). Tests: `auditor-store.test.ts`, `auditor-provider.test.ts`, `auditor-approval.test.ts`,
+`auditor-cli.test.ts`.
+
+### ADR-063 — The auditor in a project: who turns it on, and what RSCT keeps of a task (#166)
+**Status**: active. Parts 1b-1, 1b-2, 1b-3 and 1b-4 of #166.
+**Tags**: auxiliary-ai, gates, phase-state, records
+
+**Context**: ADR-062 put the auditor's configuration on the machine. A project now has to say it wants the
+auditor, and RSCT has to keep what a later audit needs: the plan the code follows, the tier, and records the
+agent cannot write in RSCT's name. The V of the plan (2026-12-22) found that the plan file changes during
+the work (`Status`, `Last update`, the approval list), that a multi-phase task names its master plan only at
+the code start, that a linked worktree has its own `.rsct/`, and that the agent could switch the auditor off
+with one edit.
+
+**Decision**:
+
+1. The `auditor` block of `.rsct.json`: `enabled` (on only with `true`), `tiers` (default `small`,
+   `standard`, `complex`), `local_only`, `require_eval`. A wrong field takes its default with a warning and
+   never switches the block off. It counts as on when any `.rsct.json` from the project folder to the top of
+   the worktree says so, in the working copy or at HEAD; the tiers of the blocks that are on add up, and each
+   flag is on when one of them has it. Switching it off in one copy is not enough while another says on.
+2. The agent's Edit/Write is refused when it would switch the auditor off, take a tier out, or set or change
+   `local_only` or `require_eval` in a block that is on before or after the write, switching it on included
+   (the same guard as the memory, ADR-060). A flag counts because either can keep the configured auditor from
+   being used: `local_only` with an auditor on another machine, `require_eval` with a model the evaluation set
+   has not approved (ADR-065). A commit
+   that changes a block that is on before or after gets a line in the dialog, a warning one when it switches
+   off or loosens; a plan token never covers that commit (`auditor_changed`). With the auditor off, a
+   `.rsct.json` that git cannot read in the commit is skipped, as before; with it on, the commit is refused
+   (`staged_paths_unreadable`).
+3. Records go to `.rsct/auditor/records.jsonl` at the repository anchor (the main worktree for a linked
+   one, like the audit log). Each is one line of canonical JSON (sorted keys) with `v`, `type`, `at`,
+   `project` (the sha256 of the repository's identity, lowercased on Windows), `secret_id`, `spec_slug`,
+   its own fields, and `sig`: an HMAC-SHA256 with the machine secret over
+   `"rsct-auditor/" + type + "/v1\n"` and the canonical JSON without `sig`, so a record cannot be passed off as
+   another type. Writes take a lock, and a record written after a line that was cut starts a line of its own.
+   Reading sorts lines into valid, foreign (another repository or secret) and invalid (shape or signature),
+   and a last line with no newline is partial and left out.
+4. Before its first file RSCT writes `.rsct/auditor/.gitignore` holding `*` (only when there is none), and
+   refuses a folder that is a link. `/rsct-setup` lists `.rsct/auditor/` in its `.gitignore` block, with a
+   backfill; `/rsct-uninstall` removes the folder, leaves a link alone, and keeps the folder in a main
+   worktree that has linked ones, whose records live there.
+5. The plan hash: the text of `plan_<plan_slug>.md` and `spec_<spec_slug>.md` at the project root, with no
+   BOM, LF endings, and without the table rows `Status` and `Last update` and the `## Approval` section, which
+   the flow itself changes. Each file goes in labelled, with its size, or marked absent. A slug must have the
+   shape the code start's plan gate accepts (letters, digits, `.`, `_`, `-`), checked before any read, and the
+   file is found by its exact name in the folder listing, so no slug reaches another folder.
+6. `rsct_phase_verification_start` takes `plan_slug` (with the same shape) and records it only with the
+   auditor on; the completed V keeps it. `rsct_phase_code_start` then refuses another master plan than the
+   one the V of the same `spec_ref` recorded (`auditor_plan_changed`), before any dialog, with nothing written
+   to the phase state. A code start that goes through writes the frozen copy to
+   `.rsct/auditor/plans/<hash>.json` and a `plan_frozen` record with the hash, the files, the project folder
+   relative to the repository, and the tier: the higher of the V's `spec_tier` and the code start's. A copy
+   whose text no longer gives its hash is not read. Freezing that fails does not stop the code start, and
+   neither does a task with no plan or spec file; the hint says so, as a warning at `standard` and
+   `complex`.
+7. `rsct_load_context` has an `auditor` block only with the auditor on: the effective block, its warnings,
+   and the state of this machine's configuration (approved or not, missing, invalid, key unreadable, removed),
+   read with no dialog. A broken block is a hint even when it leaves the auditor off.
+
+**Direction**: stricter. With the auditor off nothing here runs, no folder is created, and every tool answers
+as before.
+
+**Alternatives considered**:
+- The block read only from the working copy: one edit, undone after the commit, would switch it off for
+  the commits in between.
+- The plan hash over the raw file: every status update would ask for a new V.
+- Records in each worktree's `.rsct/`: a linked worktree would start with no history, and removing it
+  would take the records with it.
+- One HMAC key per record type: the type in the signed text does the same with one secret.
+- `auditor/` in `SHARED_ANCHORS`, so the repository's `.rsct/.gitignore` lists it: that changes the bytes
+  `/rsct-uninstall` recognizes in repositories set up since 2.20.0. The folder's own `.gitignore` hides it
+  with no change there.
+
+**What is given up, by name**:
+- The developer can switch the auditor off with their own edit; that is the point of item 2.
+- Only Edit/Write is judged. A terminal command can change the working copy of `.rsct.json`; the block
+  keeps counting as on while HEAD says on, so only a block not committed yet can be switched off that way.
+  A HEAD that git cannot read in time counts as no block, like a file that is not there.
+- The secret is kept from the agent by the guards of ADR-056 and the records by the guard on `.rsct/`, with
+  the gap ADR-056 names: a script written first and run afterwards can read the secret and sign records, or
+  delete lines.
+- Reading the records creates the machine secret when it is missing, and replaces a corrupt one; every
+  record signed with the old one then counts as foreign.
+- Until the V records the hash of the plan it audited (a later part of #166), the code start holds the
+  master plan to its name only: the plan's text, and the `spec_slug`, can change between the V and the code
+  start, and the copy frozen is the text at the code start.
+- The plan check applies only when the V recorded a `plan_slug`; a V started without one leaves the master
+  plan open, and a tier with no V has no V to compare with.
+- `project` names the repository, not the folder: records of two RSCT projects in one repository share the
+  file and are told apart by `spec_slug` and, in `plan_frozen`, by `folder`.
+- A `.rsct.json` tracked under another case (`.RSCT.json`) is read from the working copy only, on systems
+  that ignore case, and a commit that changes it gets no auditor line.
+- Editing only `Status`, `Last update` or the `## Approval` section never changes the hash.
+- A plan or spec file whose name differs only in case is read as absent on every system.
+- With the auditor on in a main worktree that has linked ones, `/rsct-uninstall` keeps `.rsct/auditor/`.
+
+**Consequences**: `src/lib/auditor-project.ts`, `src/lib/auditor-records.ts`, `src/lib/auditor-hash.ts`,
+`src/lib/auditor-plan.ts`; `settings-write-guard.ts`, `request-commit.ts`, `phase-verification-start.ts`,
+`phase-verification-complete.ts`, `phase-code-start.ts`, `load-context.ts`, `auditor-approval.ts`
+(`auditorMachineState`), `phase-scope.ts`; `prompts/01-setup.md` 4.4b, `prompts/03-uninstall.md` 4.V.c.
+Tests: `auditor-project.test.ts`, `auditor-records.test.ts`, `auditor-phases.test.ts`, the 4.4b and 4.V.c
+blocks in `tests/bash/`.
+
+**Part 1b-2 — how a role is audited.** The spec asks for a package built by RSCT, never by the session, a
+block that has to quote a rule, and a failure that never stops the work. The V of the plan found that the
+diff of a change could run a program configured in git, that a deleted file left no trace in the change's
+list, and that a rejection could be drawn again on the same change.
+
+8. **The change.** Every file changed against HEAD, new files included, ignored files left out, as the REVIEW
+   stamps them; out too is the state RSCT writes in the `.rsct/` folder at the top of the repository and in the
+   project folder, by exact name (`audit.log`, `approvals-seen.json`, `phase-state.json`, `phase-state.lock`,
+   and what is under `reports/`, `auditor/` and `memory/sessions/`), so a report or a phase change never moves
+   the hash, while the RSCT scripts and any other name stay in. Each entry is its status, path and blob, a
+   deleted file with its blob at HEAD, joined by NUL; a nested repository goes in by name, marked, and is never
+   read; the hash covers the frozen plan's hash and the count. A present file git cannot hash is refused, never
+   left out. A verdict on a change also writes that list to `.rsct/auditor/manifests/`.
+9. **The role and what it audits.** The role comes from the phase in the phase state: `pm` in V, only for a
+   `standard` or `complex` V, on the plan the V named (`plan_slug`, else the spec slug); `qa` in T and
+   `reviewer` in REVIEW, on the copy of the last `plan_frozen` of the same task and folder plus the change. The
+   tier is the V's, or the frozen one; a tier the project does not list needs no audit. A frozen plan that is
+   missing, or whose copy no longer gives its hash, is `source_missing`.
+10. **The package.** The required body read at HEAD, with the uncommitted changes to those files apart and
+    labelled as the task's change; the governance files and `contracts.json` at the universe's
+    `refs/rsct/default`, or its HEAD, said as such, read only inside the universe's folder; or the whole of the
+    Notion governance (no character cap here); the plan; the change; the blocks of the last rejection; with the
+    project memory on, its facts in the room left (at most 30,000 characters). A universe the project links to
+    that cannot be read, a governance setting that is invalid, and Notion with no key or read in part are
+    `source_missing`. Each part sits between a marker of 128 random bits drawn again if any text holds it. The
+    universe the project links to is the one `.rsct.json` names at HEAD (the working copy only when HEAD has
+    none, or one git cannot read or that is invalid), so an edit not committed cannot drop the governance.
+    Before sending, credentials are masked: the patterns of the secret scan and of the project's extra patterns
+    (from both copies of `.rsct.json`, tried on a diff line with and without its sign, as the scan does); an
+    address with a login, to its last `@`; a private key block from its BEGIN line to its END line or to the
+    first line that is not part of a key (indented lines and armor headers are part of it); and the value given
+    to a name the secret scan treats as a secret, read word by word (`DB_PASSWORD`, `dbPassword`, `DBPassword`),
+    to a private, secret, access, signing, encryption, master or client key, or to an authorization (with its
+    scheme word). The value is the one after `=`, `:`, `:=` or `=>`, and the one after a type
+    (`password: string = …`, `API_KEY: &str = …`, `password?: string = …`, `var password string = …`), both
+    masked when a line can be read both ways, and a quote escaped around the name counts
+    (`\"password\": \"…\"`). A quoted value is masked inside its quotes (escapes, doubled quotes, backticks and
+    a prefix such as `b'…'`, `r"…"`, `L"…"`, `u8"…"`, `@"…"`, `$@"…"` or `\"` included), an unquoted one to the
+    first space, quote, comma, semicolon, closing bracket or `&`. A plain type word (`string`, `int`,
+    `boolean`…), `null`, `true` and `false` stay, and so does the other side of a comparison when it is not
+    quoted (`token == expected`); a quoted one is masked. Reading and rebuilding a line takes time in step with
+    its length, also on a line built to make a pattern backtrack: once the reading inside quotes passes twice
+    the line's length, the rest of the line is masked. `.env*`, `*.pem`, `*.key`, `*.p12`, `id_*` with no dot,
+    `.npmrc` and `.netrc` go by name, and binary files too. The diff runs on a temporary index with no hooks
+    from the hooks folder, no fsmonitor, `--no-ext-diff`, `--no-textconv`, `--no-renames` and
+    `core.quotePath=false`; the blobs of that index must be the ones the hash took, or the change moved while
+    RSCT read it and the cause is `change_moved`. A deleted file is taken out of that index, never added back,
+    and a path that `git rm` or `git mv` took out is not an error. A path that names a folder never brings the
+    files under it: the sections of the diff for paths outside the list are dropped, so a file that became a
+    folder, or a folder that became a file, never shows a file that was withheld or ignored. Tokens are
+    characters ÷ 3, with 16,000 kept for the answer: the rules alone over the context is `too_large_body`
+    (choose a larger model), the rules and the change is `too_large_change` (with the five largest files).
+11. **The verdict.** The schema gains `previous_blocks` (`[{id, resolved}]`; absent counts as empty, so the
+    fixed request of `rsct-mcp auditor set` is unchanged). Inside the one retry RSCT also checks the role, the
+    roadmap item of `pm` against the plan's, that every earlier block id is answered once, and that a block
+    left unresolved is still a block. A block counts only when its excerpt, spaces aside, is in the rule it
+    names (body, governance, contracts or plan); otherwise it is a note. Any valid block makes the decision
+    `reject`, and a rejection without one becomes `approve`.
+12. **The records of a run.** `run_started` (with `until`, twice the time limit plus 30 s) goes before the
+    call, and a call on the same role and change answers `in_progress` until then. A valid verdict is final for
+    its role and change. The next audit of a role carries the blocks of the last verdict of that role since the
+    last `plan_frozen` of the task, when it rejected and was not released, as `P1`, `P2`…
+13. **The fall.** Any failure of level 1 (no configuration, one not approved, `local_only`, `require_eval` with a
+    model not approved in the evaluation set (ADR-065), a source missing, the change moved, too large, a server
+    error, the daily limit, two invalid answers) is recorded as a `fallback` with its cause, and RSCT tries level
+    2 (ADR-064); when that cannot run either, a second `fallback` names its own cause. `local_only` and
+    `require_eval` are checked before any approval window, so a project that allows only a local auditor does not
+    open one for a remote auditor it read before the window, and its fall reads `local_only`, not `not_approved`,
+    whatever the developer would answer; `local_only` is checked again on the configuration the window approves.
+    The window reads the configuration again on its own: one replaced between the two reads (a `set` at that
+    moment, or a first read that found none) can still get the window, where a No falls as `not_approved` and a
+    Yes saves the approval of that configuration and falls as `local_only`; no call goes out, since the check
+    after the window comes before `run_started` (the same race ADR-065 item 9 states for `require_eval`). In run
+    alone the approval is read with no window. A notice goes to `~/.rsct/keys/auditor/notices.json`, per
+    repository (the last 30, for 20 repositories), and `rsct_load_context` shows the last five; when the notice
+    cannot be written, the answer tells the agent to tell the developer. The report goes to the project folder's
+    `.rsct/reports/`, like the other reports.
+14. **Level 3.** `rsct_auditor_self_review` answers only when both falls are recorded for the change as it is
+    now. It hands the role's instructions, up to 30,000 characters of rules by section (the plan's original
+    request, acceptance criteria and roadmap item and the roadmap entry first, then the sections closest to the
+    change by the ranking of `rsct_memory_search`: the words of those sections, the names of the changed files
+    and the changed lines, then the anti-decisions, business rules, conventions, governance and contracts),
+    the list of what did not fit, the changed files and a file with the whole masked change under
+    `.rsct/auditor/self-review/`. The review it receives is recorded as `self_review`, never as a verdict.
+
+Measured, from the Claude Code documentation read on 2026-12-22: `MCP_TOOL_TIMEOUT` defaults to about 28
+hours and "Stdio and WebSocket servers have no per-request timer"; an idle limit of 30 minutes for stdio
+servers was read only in summary; the documentation does not say whether a server is told to cancel.
+
+**Alternatives considered (1b-2)**:
+- RSCT deciding "resolved" by matching the titles of new findings: it would record, signed, an answer the
+  auditor never gave, and a model that drops a block would look like a fix.
+- The whole diff inside the level-3 answer: the server returns one JSON string, and Claude Code moves an
+  answer over 50,000 characters to a file as one long line.
+- A selection in file order: the decisions alone exceed 30,000 characters in a mature project and the rules
+  that matter would never be reached.
+- Every rejection of the role in the task: one slug spans several parts, and an old rejection would come back.
+- `searchMemory` for the selection: it reads the working tree and only `documentation/knowledge/`.
+- Removing `<` and `>` from the package, as the provider layer this ports did: it changes the code under audit.
+
+**What is given up, by name (1b-2)**:
+- No phase waited for a verdict in this part; part 1b-3 locks V, T and REVIEW.
+- Where the subagent mode is not installed (ADR-064), every fall ends at the agent's own review.
+- A line written into the content can ask the auditor to approve; the quote protects blocks, not approvals.
+- The auditor can call an earlier block resolved when it is not.
+- A secret that matches no pattern is sent; a value after a word such as `token =` is masked even in code, and
+  so is a type that is not a plain word (`password: Map<string, string> = …`), and the text between a string
+  that ends in a secret name and the next string (`print("token:", token)`).
+- The size is an estimate; a model may still refuse a package that fit.
+- The Notion read keeps its budget of 60 requests and 60 s; a larger tree is `source_missing`.
+- The records and notices can be deleted from a terminal (the gap of ADR-056); since part 1b-3 each rejection
+  is also kept outside the project (item 20).
+- When the server process ends during a call, the role answers `in_progress` until `until` passes.
+- Two calls at the same moment can both pass the `in_progress` check: the record is written before the call,
+  with no lock across the two.
+- A task with no `plan_frozen` (its code start ran before the auditor was on, or the freeze failed) is not
+  audited for `qa` and `reviewer` since part 1b-3 (`plan_changed`, item 17): its code phase starts again.
+- The project memory in the package is read from the working tree, like `rsct_memory_search`; it is labelled as
+  facts, not rules, and a block cannot quote it.
+- The agent can make level 1 fail on purpose (a change too large for the model, a source made unreadable); the
+  fall is recorded and shown to the developer, and the work goes on, as the maintainer decided on 2026-12-21;
+  item 6 of the issue had the phase block with no verdict (ADR-064).
+- A file that `.gitattributes` or `.git/info/attributes` marks as binary goes by name only, as git shows it; a
+  change to `.gitattributes` is itself in the diff, and Edit/Write never reaches `.git/`.
+- git's clean filters, and hooks set in git's configuration (`hook.<name>.command`), still run while git adds
+  the files to the temporary index, as they do for the REVIEW stamp and for `git status`; setting them takes
+  a change to git's configuration, outside Edit/Write.
+- The content of a nested repository and a new submodule commit are not audited, as the REVIEW stamp does
+  not read them either.
+- A file forced into git (`git add -f`) under one of RSCT's own state names is left out of the change.
+- An unquoted value is masked to its first space (`secret: correct horse`), and a value compared without quotes
+  is sent (`pin == 1234`); lines of a key are sent when its BEGIN line is outside the diff's context or the key
+  is split across strings in code.
+- A universe link that is not committed counts from its commit.
+
+**Consequences (1b-2)**: `src/lib/auditor-sources.ts`, `src/lib/auditor-package.ts`,
+`src/lib/auditor-verdict.ts`, `src/lib/auditor-run.ts`, `src/tools/auditor-run.ts`,
+`src/tools/auditor-self-review.ts`; `auditor-hash.ts` (`changeManifest`), `auditor-provider.ts`
+(`previous_blocks`, the check inside the retry), `auditor-store.ts` (notices), `auditor-plan.ts`
+(`planFolder`), `comment-sweep/git-reads.ts` (`readWorkingDiff`), `secrets.ts` (`maskSecretText`),
+`memory-search.ts` (the ranking exported), `notion-read.ts` (`wholeText`), `roadmap.ts`
+(`readPlanSection`), `governance-source.ts` (`parseBatch`), `load-context.ts`, `catalog.ts`. Tests:
+`auditor-run.test.ts`, `auditor-sources.test.ts`, `auditor-verdict.test.ts`.
+
+**Part 1b-3 — the locks.** The spec asks that a phase wait for its role, that a rejection hold until the work is
+fixed or the developer releases it, that a failure of the auditor never stop the work, and that state changed by
+hand only take away what it allowed. The V of the plan added that the REVIEW must see the `qa` of the code it
+starts from, that a plan token needs positive proof, and that the frozen plan, not the live one, is what the
+roles read.
+
+15. **The standing of a role.** For a role, a task and the hash of its plan or change, a role passes with an
+    approving verdict of level 1 or 2, with a `released` record that names a rejection of that hash, or with the
+    agent's own review recorded after both falls. A rejection of that task, in the records or kept in the key
+    folder (item 20), refuses until it is released (`auditor_rejected`, with the titles of its blocks); anything
+    else refuses with the next call to make (`auditor_verdict_missing`). A role whose tier the project leaves
+    out has no lock.
+16. **The locks.** Each runs before any dialog and after the checks of today. `rsct_phase_verification_complete`
+    needs the `pm` for the plan as it is now, only when the V recorded `standard` or `complex`, after the block
+    actions. `rsct_phase_test_complete` runs the precheck in its handler, then needs the `qa` for the change,
+    before the close with no dialog of run alone and before the dialog. `rsct_phase_review_complete` needs the
+    `reviewer` for the change, and a `qa` for the change the REVIEW started from, after `checkDispositions` and
+    before the report: the run-alone dialogs still come first, and each of their answers is saved when given.
+    `rsct_phase_review_start` records `review_started` with the hash of the change; a REVIEW without it is told
+    to start again.
+17. **The plan.** `rsct_phase_code_start` needs the `pm` for the plan it freezes, read as the freeze reads it
+    (the master plan it names, the spec of the task it continues: `spec_slug`, else the task recorded, else
+    `spec_ref`), when the V recorded `standard` or `complex` and the tier is covered, after the check of the
+    master plan and before any dialog (`auditor_verdict_missing` or `auditor_rejected`: the plan changed after
+    the V, or the V named another plan). For `qa` and `reviewer`, both `rsct_auditor_run` and the locks refuse
+    (`plan_changed`, `auditor_plan_changed`) a task with no `plan_frozen` in the project folder, a frozen copy
+    that is gone or no longer gives its hash, and a live plan whose hash is not the frozen one. A frozen copy
+    that cannot be read for a passing reason, or that cannot be moved aside, refuses as unreadable, with nothing
+    recorded.
+18. **The release.** `rsct_auditor_release` opens the native dialog itself, every time, so the trust list never
+    applies. It shows the blocks first (each up to 600 characters, all of them cut to the dialog limit, the rest
+    counted), the number of notes, and the agent's reason, whole, labelled as the agent's (1 to 1,000
+    characters; a longer one is refused). Yes records `released` with the role, the hash, the signature of the
+    rejection, the titles of its blocks, the reason, `reason_by: "agent"` and the manifest; No keeps the
+    rejection; anything else releases nothing.
+19. **State changed by hand (D5, directional).** A line of `records.jsonl` RSCT did not sign (its shape or its
+    signature), or a records file that is not a regular file or is above 64 MB, makes RSCT rename the file to
+    `records.jsonl.tampered-<time>` under the records lock and write a new one with, verbatim, the valid lines
+    that impose (the frozen plan, rejecting verdicts, the REVIEW start, a run in progress, earlier `tampered`
+    and `shown` records) and the lines of other secrets, plus a `tampered` record. Approving verdicts, opinions,
+    falls, the agent's own reviews and releases are dropped, so the roles run again. A frozen copy that no
+    longer gives its hash is renamed the same way and recorded. Each goes to the notices. A cut last line is
+    dropped at the next write, and a signed line of a record type this version does not know is kept like a line
+    of another secret: neither is tampering.
+20. **Rejections kept in the key folder.** Each rejecting verdict is also written, whole and signed, to
+    `~/.rsct/keys/auditor/rejections.json` (per repository, the last 50, for 20 repositories, up to 4 MB). It
+    counts as a rejection of its task, role and hash whatever the records say, and a new audit of that change
+    answers `already_audited`; when it cannot be written, the answer of the run says so. When its line is
+    missing from the records and its signature is this machine's, RSCT appends it back verbatim, with a
+    `tampered` record (`rejection`) and a notice.
+21. **The plan token needs proof.** With the auditor on, a plan token covers a commit only when each file of the
+    staged tree recorded for the approval, as path and staged blob (a deleted file as path and blob at HEAD), is
+    in the manifest of an approving `reviewer` verdict of level 1 or 2 whose change has no kept rejection, or of
+    a `reviewer` release, both of the task in `phase-state.json` and recorded after its last `plan_frozen`; a
+    manifest counts only while its text gives the hash it is named by. No proof holds when that task has no
+    frozen plan, when its `qa` or `reviewer` was the agent's own review after that freeze, or the `qa` of the
+    change its last REVIEW started from, or of a change one of those `reviewer` records passed, passed on the
+    agent's own review wherever it was recorded (the spec: no commit whose files had a role done at level 3), or
+    when the commit changes a submodule pointer or a file mode, or adds an executable file, which the manifests
+    do not record. Otherwise `auditor_unreviewed`, before any action of the token is spent.
+22. **What the developer sees.** With the auditor on, the V, T and final REVIEW dialogs list the notices not
+    shown before (up to 10: the falls to the agent's own review and what was set aside). When the dialog was
+    answered, Yes or No, those notices leave `notices.json` and a `shown` record keeps their hashes; a dialog
+    the trust list skipped shows nothing, and they wait. `rsct_load_context` tells the falls from the tampering.
+    In run alone, the stop hint asks the agent to clean comments and dead code and run the `reviewer` before it
+    stops.
+
+**Alternatives considered (1b-3)**: - Refusing the REVIEW right after its precheck: each mechanical failure
+after it would cost a new audit. - Setting the whole records file aside and starting empty: every accident
+(`git clean`) would lose the frozen plan and ask for a new V. - Keeping only the hash of a rejection in the key
+folder: the next package could not carry its blocks. - Forcing the phase dialog while a notice waits: the trust
+list would stop working until then, and the spec asks for the next dialog, the notices waiting until one is
+shown. - Asking for proof only for a task whose tier the auditor covers: looser than the plan, which asks for it
+whenever the auditor is on.
+
+**What is given up, by name (1b-3)**: - `rejections.json` and `notices.json` can be deleted from a terminal (the
+gap of ADR-056); a rejections file that does not parse is moved aside at the next write. - A machine secret that
+is replaced makes every earlier record foreign: what they allowed is lost, the rejections kept in the key folder
+still impose, and no `tampered` record is written, because another secret is also how a second system on the
+same checkout signs. - A manifest that no longer gives its hash is no proof, with no record of its own: the
+commit needs its dialog. - A REVIEW started before this version has no `review_started`, and a task whose code
+start ran with the auditor off has no `plan_frozen`: both start again, the code start with its `pm`. - With no
+desktop dialog there is no release; the phase waits for an approving verdict, and a fall still falls. - A
+records file the server cannot read for a passing reason (a permission) refuses the locks, with the reason,
+until it can. - The body of the plan cannot change after the code start; the `Status` and `Last update` rows and
+the `## Approval` section can. - The `qa` of the REVIEW start is the change on disk when
+`rsct_phase_review_start` runs: an agent that puts the tested code back for that call (a `git stash` around it)
+and restores its own afterwards gets a REVIEW whose `qa` never saw the final code; the `reviewer` still does. -
+The signature covers each line, not their order: a signed line moved or repeated from a terminal (an old
+`plan_frozen` put last) changes which record counts as the last one (the gap of ADR-056). - With the auditor on,
+a folder git cannot open, or a change git cannot hash, holds the V, the T and the REVIEW with the reason until
+it is fixed; the developer can also switch the auditor off in `.rsct.json`, committing it, with its dialog, when
+HEAD carries the block. - The level-3 rule of the plan token works per change, not per file: the agent's own
+review records the hash of the change, not a manifest, so a commit that carries only the files the agent
+reviewed itself, picked out of a larger change a level-1 or level-2 `reviewer` approved during the REVIEW, is
+covered; that `reviewer` did see those bytes. - A rejection counts for its task: after a discard, which takes
+the developer's dialog, the same change can be audited again under another task, without the earlier blocks.
+
+**Consequences (1b-3)**: `src/lib/auditor-locks.ts`, `src/lib/auditor-state.ts`, `src/tools/auditor-release.ts`;
+`auditor-records.ts` (isolation, restore, `grantsPassage`), `auditor-store.ts` (`rejections.json`, notices
+cleared), `auditor-plan.ts` (`FrozenCopy`, isolation), `auditor-run.ts` (`plan_changed`, the kept rejection),
+`comment-sweep/git-reads.ts` (`stagedBlob`, `readStagedModes`), `phase-verification-complete.ts`,
+`phase-test-complete.ts`, `phase-review-start.ts`, `phase-review-complete.ts`, `phase-code-start.ts`,
+`request-commit.ts`, `run-alone.ts` (`stopPointHint`), `phase-machine.ts`, `load-context.ts`, `catalog.ts`.
+Tests: `auditor-locks.test.ts`.
+
+**Part 1b-4 — the plan in the commits, and the acceptance.** The spec asks that an integration wait for the
+auditor's acceptance of the plan it delivers, linked through a line in each commit (D6, reinforced), that only
+the developer's dialog override a rejection, with the agent's reason labelled, and that a failure of the auditor
+never stop the work. The short R of the part (2026-12-23) found that `plan_frozen` names no branch, that every
+tier freezes a plan (with no hash when there is no plan file), that `update-ref` and `hash-object` are not
+blocked from a terminal, and that a release needs a recorded rejection.
+
+23. **The plan line.** With the auditor on, `rsct_request_commit` adds `RSCT-Plan: sha256:<hash>` when the phase
+    state names a task whose last `plan_frozen` in the project folder has a hash and a tier the auditor covers:
+    joined to the last paragraph when each of its lines is a trailer (`Key: value`), else after a blank line.
+    A blank message (only the spaces, tabs and newlines git counts as blank) gets no line and is left to git as
+    before (refused, unless `commit.cleanup=verbatim`); if git records it blank, it is bound with no `tampered`,
+    and if a hook wrote another message, it is bound and recorded as `tampered`. The dialog shows the message as git records
+    it. A message that brings a line starting with that key (after any whitespace, Unicode spaces included; any
+    case; `-`, `_`, spaces or nothing between the words; then any separator but a letter, digit, `_`, `.`, `/`
+    or `-`) is refused (`plan_trailer_in_message`), so the agent cannot link a commit to a plan of its choice. After the commit
+    RSCT reads it back (`--no-replace-objects`) and records `commit_bound` (commit, tree, plan hash); a message
+    with no line is recorded as `tampered` (`trailer`, the commit as path), goes to the notices and to the
+    hints, and the link holds on this machine through `commit_bound`. Records that cannot be read add a warning
+    line, and the commit goes on without the line.
+24. **What is already integrated.** The reference remote is `origin`, else the only remote, else none. What it
+    integrates is `refs/remotes/<remote>/HEAD` when it names a protected branch (`git remote set-head` to a
+    working branch counts for nothing), else the first protected branch it tracks, a protected branch being one
+    that the project's working-copy `.rsct.json` and every `.rsct.json` at HEAD from the project folder up (the
+    defaults when there is none) all protect: a branch added to the list only in the working copy, which the
+    edit guard allows because it protects more, would otherwise widen what counts as integrated,
+    else nothing, and then every commit the source reaches counts. Never every ref of the remote: a working
+    branch already pushed would hide its own commits. `rsct_auditor_run` and the gate use the same rule; the
+    gate also leaves out what the destination already has (HEAD for a merge or rebase; for a push, the
+    destination's tracking ref, only when the remote fetches from where it pushes, the rule of the push's secrets
+    scan), so the run sees every commit the action brings, and maybe more. Every dialog of the gate names what
+    counted as integrated, the remote ref at its commit and what the destination already has, also when that
+    leaves nothing to audit.
+25. **Which plans.** A commit the action brings (reached from the tip and not from the destination or the
+    integrated refs) belongs to a plan through the exact `RSCT-Plan: sha256:<64 hex>` lines of its last
+    paragraph, at the start of the line, read with `git log -z` in batches of 200 commits and checked against
+    the rev-list, or through a `commit_bound` record. A plan
+    whose recorded tier the auditor does not cover is left out; a plan this machine does not know counts as
+    covered and closed. The dialog says how many commits are linked to no plan.
+26. **The acceptance run.** `rsct_auditor_run` and `rsct_auditor_self_review` take `role: 'acceptance'` with
+    `source` (up to 256 characters), and refuse one without the other. One plan per call: in the order git
+    lists the commits, newest first, the first with no verdict, then the rejected ones. The package carries the
+    frozen plan (a missing copy falls, like any source that cannot be read); the change from the diff base (the
+    merge base with the integrated refs, else with the first local protected branch whose tip is not the tip,
+    else the whole tree) to the tip; the rules read at the tip, with what the range changes in them in a block
+    of its own (`rule-changes`, not rules); and the commits by plan (`commits`, up to 200 listed). The roadmap
+    item has to be the one the plan names. The verdict records `plan_hash` and `tree`, and its hash is the
+    sha256 of the tree and the plan hash: a new commit asks again, a rebase that keeps the tree keeps it. The
+    plan hash, not the task, scopes the acceptance and its earlier blocks.
+27. **The gate.** Before any dialog, `rsct_request_merge` always, `rsct_request_push` to a `refs/heads/` branch,
+    and `rsct_request_rebase` when it rewrites a protected branch. A plan with no standing refuses
+    (`auditor_acceptance_missing`, naming the source to pass); a rejection refuses (`auditor_acceptance_rejected`,
+    with up to five block titles) unless the dev_approval carries `override_auditor_acceptance`; remotes, commits,
+    a tree or a frozen copy that cannot be read refuse (`auditor_verdict_missing`), and so do unreadable records
+    whenever the action brings a commit, because a `commit_bound` link cannot be seen then. Standing is that of
+    item 15, keyed by the plan hash only: the auditor's approval, a release, or the agent's own review after both
+    falls, each said in the dialog. The push names its source as it resolved it (a branch before a tag of the
+    same name). The dialog also lists the notices of item 22 not shown before, and an answered dialog marks them
+    shown.
+28. **The override.** Only the three integration tools accept it, and only with the auditor on: everywhere
+    else, and with the auditor off, it is an unknown key, as before. It never covers a missing verdict. The
+    dialog lists each rejected plan with its block titles and the agent's reason, labelled. Yes records a
+    `released` for each plan (role `acceptance`, the signature and block titles of the rejection, the reason,
+    `reason_by: "agent"`, the plan hash) and one `acceptance_overridden` (tree, plans, reason, signatures,
+    action); No records nothing.
+29. **A backup push.** A push to a branch that is not protected asks only for closed plans: a plan with open
+    items in its progress file (in the plan folder recorded at the freeze, from the repository anchor, so a
+    linked worktree beside the main one counts) is skipped, the dialog says
+    `Acceptance did NOT run` with the count, and Yes records `acceptance_skipped` (plans, branch, count). A
+    progress file that cannot be found or read counts as closed, so deleting it buys nothing.
+
+**Alternatives considered (1b-4)**: - An override with no verdict: it would become a habit on every push, and
+the run with its fall to the agent's own review already keeps the work moving. - The D6 clause that a commit
+with no line, on a branch with a frozen plan, enters the acceptance: `plan_frozen` names no branch, so it cannot
+be computed; the maintainer dropped it (2026-12-23) for the dialog line. - The upstream of HEAD's branch as the
+reference: it changes between the run and the action. - Every ref of the remote as integrated: see item 24.
+
+**What is given up, by name (1b-4)**: - A remote-tracking ref can be moved from a terminal (`git update-ref`,
+`git fetch .`), which hides commits from the acceptance; so can a HEAD moved, with no dialog, to a commit whose
+`.rsct.json` protects a working branch (`git stash` then `git checkout stash@{0}` before a push, which reads HEAD
+of the working copy, not the destination); the dialog names the ref that counted, at its commit; those verbs are not blocked, the reach of the push's
+secrets scan. - A branch made only of commits with no line (plumbing the terminal guard does not block, such as
+`hash-object` with `update-ref`, or work from before this version) integrates with no acceptance; the dialog
+says how many such commits it brings. - The fork convention (`origin` is the fork, behind `upstream`): commits
+`upstream` already has count as not integrated and enter the range. - With no remote, or none of the refs of
+item 24, the whole history counts. - Unreadable records hold every integration that brings a commit, as they
+hold the phases, until they can be read or the auditor is switched off; a commit made while they could not be
+read has no line and no `commit_bound`, so it later integrates as linked to no plan (its dialog says so). - The
+link of a commit whose line a hook removed lives only on the machine that made it; anywhere else that commit is
+linked to no plan. - Under `commit.cleanup=strip`, a message made only of comment lines leaves git a commit whose
+message is the plan line alone, with no subject: it is recorded as `tampered`, and anywhere else it is linked to no
+plan; a `core.commentChar` that matches the line makes git drop it, the class of the hook above. - Commits with no line also come from porcelain the terminal guard allows (`git stash` then
+`git branch <name> stash@{0}`) and from a squash on a branch that is not protected followed by a commit of a task
+with no covered plan; the dialog counts them. - `git remote set-url` followed by a fetch moves the reference
+remote's refs (the class of `update-ref` above); the push's own tracking ref counts only under the rule of item
+24.
+
+**Consequences (1b-4)**: `src/lib/auditor-link.ts`, `src/lib/auditor-acceptance.ts`; `auditor-run.ts` (the
+range, `sameSlug`, the acceptance hints), `auditor-verdict.ts` (earlier blocks by plan), `auditor-locks.ts`
+(standing for any task), `auditor-package.ts` (the commits and rule-changes blocks), `auditor-sources.ts` (rules
+at the tip), `comment-sweep/git-reads.ts` (`readRangeEntries`, `readRangeDiff`), `plan.ts`
+(`progressOpenCount`), `dev-approval.ts` and `request-gate.ts` (`override_auditor_acceptance`),
+`request-commit.ts`, `request-push.ts`, `request-merge.ts`, `request-rebase.ts`, `tools/auditor-run.ts`,
+`tools/auditor-self-review.ts`. Tests: `auditor-acceptance.test.ts`.
+
+### ADR-064 — The auditor subagent: level 2 runs inside Claude Code, behind three hooks (#166)
+**Status**: active. Parts 2a (the server and the hooks) and 2b (`/rsct-setup` installs them, `/rsct-uninstall` removes them) of #166.
+**Tags**: auxiliary-ai, hooks, records, gates
+
+**Context**: ADR-063 left level 2 empty, so every failure of the machine auditor fell to the agent's own review.
+The maintainer asked (2026-12-21) that, with no auditor configured or with it failing, the main agent call a
+subagent to do the role, and that a failure never stop the work. A subagent is the same model in the same
+session: the design is about how little of the session can steer it. The V of part 2 (2026-12-24) and live
+measurements (2026-12-25) shaped what follows. The decision of 2026-12-21 changes every passage of the issue
+where a failure of the auditor blocks a phase, opens a release dialog for that failure, or keeps a phase from
+completing without an approving verdict; the issue's text still reads the old way there, for example in item 2a
+("missing configuration stops", and a release dialog that "tells the developer why there is no verdict"), item 4
+(a model that cannot hold the corpus and the change: "no verdict, the phase blocks"), item 6 ("No verdict ... the
+phase blocks", and the phase-complete tools that "refuse while no approving verdict covers the current artifact")
+and the invariant "each phase needs everything it needs today plus the verdict". A failure of the auditor falls
+to level 2 and then to the agent's own review, and the work goes on. What stays: the cause of each fall is
+recorded and listed in the V, T and final REVIEW dialogs (ADR-063 items 13 and 22); a rejection still refuses
+until the developer releases it; a change still expires what covered the old hash (item 15); and "never a silent
+fallback" holds as the issue states it.
+
+**Measured** (Claude Code 2.1.358, Linux, `claude -p` in a throwaway project, 2026-12-25):
+- M1: `agent_id` and `agent_type` reach the PreToolUse hook of an MCP tool called inside a subagent, and are
+  absent in the main agent.
+- M2: `updatedInput` from a PreToolUse hook reaches the MCP server in the default and the auto permission
+  modes; without `permissionDecision: "allow"`, the auto mode leaves the call to its classifier.
+- M3: PreToolUse fires for SendMessage, and a refusal holds while the subagent runs and after it ended. A
+  message to a finished subagent resumes it with the same `agent_id`, and SubagentStart fires again.
+- M4: SubagentStart carries `agent_id`, `agent_type`, `session_id`, `cwd`, `transcript_path` and `prompt_id`;
+  no prompt and no tool-use id. SubagentStop fires too.
+- M5: `omitClaudeMd: true` in a definition keeps CLAUDE.md out of that subagent; the main agent and another
+  subagent see it.
+- M6: the Agent tool sends `description`, `prompt`, `subagent_type` and `run_in_background` by default.
+- M7: an MCP call of 600 s is not cut. In `claude -p`, background tasks end 10 minutes after the last turn
+  unless `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`.
+- M8: `subagent_type` reaches the hook as the model wrote it (`RSCT-Auditor`); Claude Code resolves it
+  without case, and SubagentStart reports the definition's name.
+- M9, M10: a skill with `context: fork` and `agent:`, and a Workflow `agent(..., {agentType})`, open the
+  subagent with no PreToolUse(Agent); SubagentStart fires on all three paths.
+- M11: only the full `agent_id` reaches a subagent by SendMessage; a prefix, the description, the type name and
+  the pin `ref` answer "not reachable".
+- M12: the transcript keeps the model's own input, never the `updatedInput` a hook injected.
+- M13: `_meta["anthropic/maxResultSizeChars"]` on a tool's definition keeps an answer of 80,000 characters
+  inline (500,000 at most); without it the answer goes to a file.
+- M14: the git status snapshot reaches a subagent even with `omitClaudeMd`.
+- A folder not trusted in `-p` ignores the project's `permissions.allow` but runs its hooks; Claude Code calls
+  `server/discover` before `initialize`.
+- M15 (same version and day, `claude -p` with a throwaway home against a local fake API that logged each request
+  and gave scripted replies; this measures what Claude Code sends, not how a model reacts): the start of Claude
+  Code's auto memory index (`MEMORY.md`) reaches the main agent and a subagent without `omitClaudeMd`, and not a
+  subagent with it; the auditor's definition without that line receives it, so the setting keeps it out, not
+  the tool list. A subagent gets the index as it was when the session started: a line the main agent wrote to
+  it during the session did not reach a subagent started after the write.
+- M16 (same version, 2026-12-26, `claude -p` with a throwaway home and temporary folder, a local fake API and a
+  stub `rsct` MCP server, `--setting-sources project,local`, `--strict-mcp-config`; the project set up by the
+  4.V.e3 block taken from `prompts/01-setup.md`): with the auditor on, the terminal guard (the control), hook 1
+  for an Agent call to `rsct-auditor` (no machine secret yet) and hook 2 for the main agent's call of the
+  package tool each refused with status 2. With the switch off in the working copy and at `HEAD` (off in the
+  copy alone, hook 1 still refused), hook 1 passed, the subagent started with the installed definition (its
+  system prompt carries the definition's text, and its tools are exactly the two auditor tools), SubagentStart
+  ran hook 3, and hook 2 ran inside the subagent. A reload in the middle of a session was not measured.
+
+**Decision**:
+
+1. Level 2 runs after level 1 fails. Its preconditions, each with its own cause and a fall to level 3: the
+   three hooks of the subagent mode registered as RSCT writes them, their three scripts present and readable
+   in `.rsct/scripts`, and `disableAllHooks` off (`hooks_missing`); `.claude/agents/rsct-auditor.md` a regular file whose body (LF, without its first plain
+   `rsct_version: <version>` line in the front matter; any other version line counts) is the one this version
+   ships, and no other markdown file under `.claude/agents/**` from the project folder (its real path) to the
+   top of the worktree or in `~/.claude/agents/**`, links followed, whose
+   front matter names `rsct-auditor` in any case or spelling, holds a line with a double quote and a backslash
+   (a YAML escape may spell the name), or whose `name` or `agent` holds a backslash or an alias; a file there
+   that cannot be read fails the check too, and a larger one is read up to 256 KB, where its front matter
+   starts (`definition_changed`); the machine secret (`no_secret`); Claude Code 2.1.271 or
+   later, as the client says at `initialize` (`client_version`); a package that fits the subagent's context
+   less 24,000 tokens of headroom, taken instead of the level-1 answer reserve (`too_large_body`, whose detail
+   names `rsct-mcp auditor subagent --context`, and `too_large_change`); no subagent that already read the
+   package of this change and stopped with no verdict (`subagent_stopped_after_package`); the marker and the
+   pending file written (`pending_unwritable`).
+2. The package is the auditor's (ADR-063 items 8–11) with the verdict's schema, cut in pages of up to 40,000
+   serialized characters and kept in `.rsct/auditor/pending/<sha256 of the code>.json`, mode 0600. Before it,
+   the server writes the code's marker, `waiting/<sha256 of the code>` holding `{"until": …}`, mode 0600,
+   under `.rsct/auditor/` of the project folder itself, never the repository anchor's, with its own
+   `.gitignore` of `*` when the two differ; git is not asked. Any failure after the marker removes it, and a
+   marker that cannot be written (a file or a link where `waiting` or the project's `.rsct/auditor` goes) writes no package. A
+   `subagent_pending` record holds the role, the change, the hashes of the code, the package and the
+   definition, the page count and `until` (30 minutes from when the code is given, after the context dialog). The answer `subagent` gives the agent a code of 128
+   random bits; a call before `until` gives the same code while no subagent started with it and at least 15
+   minutes of it are left (hook 1 takes a start with 10, so the agent has 5 minutes to start it), and
+   `in_progress` once one did (wait, or declare the failure: item 8). With less left and no start, the code
+   closes as `subagent_timeout` and the run gives a new one.
+3. The subagent's context comes from `~/.rsct/keys/auditor/subagent.json`
+   (`rsct-mcp auditor subagent --context <n>`, 32,000 to 2,000,000, so 8,000 tokens at least stay for the
+   package), used only after the developer approves it in an OS dialog (the sha256 of
+   `rsct-auditor-subagent/v1\n` and the canonical text, in `subagent-approved.json`); with no file, no approval,
+   no dialog or in run alone, 200,000. The command never approves. It checks the value, form and range, before it
+   checks for a terminal, so without one a bad value gets that error with code 1, and the Git Bash hint, which
+   repeats the command as typed, holds only checked words.
+4. **Hook 1** (PreToolUse `^(Agent|Task|SendMessage)$`). A call whose `subagent_type` is not `rsct-auditor`
+   in any case (spaces around it are not trimmed: Claude Code resolves the name without case, M8, and a name
+   it may not resolve must not record a start) passes before anything is read. An `rsct-auditor` call passes only with an open code as its whole prompt, as written (M8), with nothing
+   around it (a padded prompt is refused before anything is recorded),
+   and only the keys `prompt`, `description`, `subagent_type` and `run_in_background`, and records
+   `subagent_started` with the session. It also needs the code's marker within its time in its own project
+   folder: without it the server and the hook see different folders (the definition check compares only the
+   text, not the path) or the marker was deleted or changed, so the start is refused, the code stays open, and the refusal
+   names `subagent_failed` as the way out. A folder of the markers that is not a plain folder, cannot be listed, or holds an entry RSCT cannot check refuses the start with
+   its own text: make it a plain folder RSCT can list and read, keeping the markers in it. Other keys, or a second start with the same code, close the code
+   (`subagent_call_refused`); an expired code, or one with less than 10 minutes left, closes as
+   `subagent_timeout`; a definition that changed, as
+   `definition_changed`. A `description` other than `RSCT auditor` is refused and the code stays open: nothing
+   started, and the run's answer gives that description. A refusal that closes a code says so only when the end
+   was recorded. While the code is open, SendMessage is refused, from any session, to a target that
+   holds the bound `agent_id` or is a prefix of it of 4 characters or more (without case, a trailing `[ref]`
+   left out), and, in the session of the start, to anyone while the started code is not bound yet and the
+   start is less than 2 minutes old; that refusal names `subagent_failed` as the way out when the subagent
+   never started.
+5. **Hook 3** (SubagentStart, matcher `rsct-auditor` without case). A SubagentStart of an `agent_id` already
+   bound to an open code, a resume by message, closes that code (`subagent_resumed`). An `agent_id` bound
+   before only to codes that closed is a resume too (ids are new at each creation, M3): it is bound to
+   nothing, and every open code started in its session closes (`subagent_resumed`). Otherwise it binds the
+   `agent_id` to the latest open, unbound `subagent_started` of the same session made in the last 2 minutes
+   (`subagent_bound`); an unbound start older than that, met by a SubagentStart, is a subagent never bound and
+   resumed by a message, so it closes (`subagent_resumed`). An
+   `rsct-auditor` that starts with no such start waiting, by a skill fork or a workflow (M9/M10), closes every
+   bound code of the session that is still open (`subagent_duplicate`) and is bound to nothing. An empty
+   `agent_id` binds nothing. It never refuses.
+6. **Hook 2** (PreToolUse `^mcp__rsct__rsct_auditor_(package|verdict)$`). It refuses a call with no
+   `agent_id`, with another `agent_type`, with a `caller` key in its input, with a code that is not open, or
+   from an `agent_id` that is not the bound one. A code with two starts or two bindings, a race between two
+   hooks, closes (`subagent_duplicate`). Otherwise it adds `caller` by `updatedInput`, with
+   `permissionDecision: "allow"`: `agent_id`, `agent_type`, `code_sha256`, `tool_name`, the page or the sha256
+   of the canonical verdict, the project identity and `ts`, signed with HMAC under `rsct-auditor-caller/v1`.
+7. **The two tools.** `rsct_auditor_package` and `rsct_auditor_verdict` check the caller (signature, fields,
+   10 minutes back and 60 s ahead, used once), the open code (an expired one closes as `subagent_timeout`),
+   that no other code is open for the same change (two runs at once: both close as `subagent_duplicate`), the
+   start, a single start and binding (two close it as `subagent_duplicate`), the binding, the pending file
+   against its recorded hash (otherwise `tampered`, the file removed, the code closed; a tool or a run that
+   cannot record that mark refuses or stops with `record_failed` and keeps the file; the run reads the records
+   again for each code before it takes a missing file for tampering) and the definition. The
+   pending file is read before the records, and every close records its end before it removes the file, so a
+   close that lands between the two reads refuses the call as closed instead of `tampered`. A call with no
+   caller for an open code means the hooks do not run: the code closes (`no_caller`). As in the hooks, a refusal
+   that closes a code says so only when the end was recorded. Each page served is
+   recorded (`subagent_page`) with the subagent. Right before it records a page or the verdict, the tool reads
+   the records again: a code another process closed in the meantime (a hook, another session) refuses the
+   call. A page out of range, or a verdict before every page was read
+   by the same `agent_id` (the answer names the pages missing), answers `retry`, not a refusal: the subagent
+   goes on and the code stays open. The verdict is checked as the auditor's (the quote rule, the roadmap item,
+   the earlier blocks), gets one more try (`subagent_invalid`), and is recorded as `verdict` with `level: 2`,
+   `mode: 'subagent'`, `provider: 'subagent'`, the `agent_id` and the report; a rejection is anchored in the
+   key folder; when that fails, the next run tries again and tells the agent while it keeps failing. When the
+   developer's level-2 notice cannot be written, the answer tells the subagent to pass that on in its reply.
+   The dialog that releases a level-2 rejection says it came from the auditor subagent.
+   With the auditor on, each `rsct_auditor_run` removes the pending files of codes that closed or expired; a file with no record
+   (another run may be writing it) goes only once the `until` written in it is past, or, when it cannot be
+   read, once it was last written more than 30 minutes before. It lists the markers apart, with no pending
+   folder too, and removes those of codes that closed or expired and those with no record that do not
+   count. Nothing is removed through a link at `.rsct/auditor` or at `pending` or `waiting` itself: the sweep and
+   every removal of a pending file or a marker first check with lstat that `.rsct/auditor` and the folder are
+   plain folders, as the writes do; a link above, at `.rsct` or higher, is followed, as for the writes. The server
+   never returns `caller` (M12). The phases and the integrations take a level-2
+   verdict as a verdict (ADR-063).
+8. **A failure the agent declares.** `rsct_auditor_run({ subagent_failed })` closes an open or expired code as
+   `subagent_unavailable` with `declared_by: 'agent'` and the reason (up to 300 characters, withheld when a
+   line looks like a credential), and the developer's notice says "declared by the agent". The same holds for
+   the last code of the change when a hook or a tool closed it (`no_caller` among them): the declaration is
+   recorded on it. The run reads the records again right before it records the declaration: a verdict that
+   landed in the meantime is returned as the run's answer. With no code for the change, or when the fall is
+   already recorded, the answer is `no_subagent` and nothing is written; when level 2 already fell for the change
+   as it is now, that answer sends the agent to its own review, not back to the run. Every call these answers ask for names `role "acceptance"` and its
+   `source` when the role is the acceptance; the hooks and the tools, which do not keep the source, ask for
+   `role "acceptance"` and the same source. This changes item 47 of the spec ("the agent never
+   picks the level"), with the maintainer's OK of 2026-12-24.
+9. **One draw per change.** Once a page of the package was served, any end with no verdict spends level 2 for
+   that role and change: the next run goes from level 1 to level 3 (`subagent_stopped_after_package`), and the
+   served pages survive the setting aside of tampered records. The run reads the records again for served pages
+   when level 2 starts and again after the context dialog and the package, just before it writes a new code,
+   so a run that overlapped another's page gives no second draw. A run that finds there another run's open code
+   for the same change answers about that code (the code, or `in_progress`) instead of giving its own, and a
+   level-1 fall never closes a level-2 code, nor does the end of another code of the same change: only a
+   level-2 fall with no code (a precondition, a spent draw) or a verdict closes every code of the change. The run
+   works on the latest open code of the change, so a later code that closed does not hide an older one still
+   open, and a call that goes back to another run's code does not run level 1 again. Before the first page, a code closed by a hook,
+   by a tool or by its time leaves level 2 open: the next run gives a new code. Only a fall of level 2 itself
+   (a precondition, or a spent draw) or the agent's declaration opens the agent's own review and lets the step
+   pass on it; each of those writes the developer's notice.
+10. **The hooks fail closed, with limits.** They read the secret without creating it, read the records with
+    no lock and never set aside what they cannot verify, open files with `O_NONBLOCK` and check them through
+    the descriptor, and append records with the secret they read. A hook that cannot run refuses, through
+    `|| exit 2`, every Agent, Task and SendMessage call and every call to the two tools. An error inside hook 1
+    refuses only an `rsct-auditor` call, and a SendMessage, or a call whose input cannot be read, only while a
+    pending file is within its time, or cannot be read and was written in the last 30 minutes, or while a
+    marker counts, or while the folder of the pending files or of the markers cannot be listed. Hook 2 answers on stdout and lets the process end on its own, so the answer is not cut. Apart from
+    a hook that cannot run, an error inside hook 1 and an input hook 1 cannot read, with the auditor off hooks 2
+    and 3 pass without reading the secret or the records, and hook 1 passes every Agent and Task call and passes
+    a SendMessage, whatever the pending files, unless the folder of the markers is refused as below, or a marker
+    counts and either the machine secret or the records cannot be read or no `subagent_pending` record of this
+    project names it. Hook 1 lists
+    the pending files under the anchor and the markers in its own project folder: a marker counts while
+    `now < until ≤ now + 31 minutes`; one it cannot read (not JSON, no valid `until`, over 1 KB, not a regular
+    file) counts while it was written between 31 minutes back and 1 minute ahead; a `waiting` that exists and
+    is not a plain folder, cannot be listed, or holds an entry RSCT cannot check (as in a folder with read but no
+    search permission) refuses every SendMessage with the auditor on or off, and one
+    under a parent that is not a folder counts as no marker. That refusal asks for a plain folder RSCT can list
+    and read, keeping the markers in it, and never to delete it, as the refusal for the folder of the pending
+    files may: a deleted pending file closes its code at the next tool call, with the developer's notice, while
+    deleted markers are noticed only by a later start, and with both folders gone hook 1 would read no record. A pending file or a marker within its time that
+    no record of this project names (records written or read under another identity, as when git failed in one RSCT process and not in
+    the other or the project folder moved, or records no longer read or gone, as after the records file was moved, deleted, emptied,
+    edited or set aside as tampered, the machine secret was created again, or the server stopped between
+    writing the code and its record)
+    counts as a code that cannot be checked: hook 1 refuses every SendMessage while it counts: a pending file at
+    most until 30 minutes past its file time, whatever its own `until` says; a marker only in the 31 minutes
+    before the `until` written in it, or, when it cannot be read, from 1 minute before to 31 minutes after its
+    file time. Measured: with `.git` made unreadable
+    and no repository around the project, git answers "not a git repository" (exit 128), the repository anchor
+    falls back to the folder, and the records read as another project's; before this rule, a message to the
+    bound subagent went through. When the failure moves the folder of the pending files and the records hook 1 reads instead (below the top, in a
+    linked worktree, inside another repository), the marker still counts there and the records under the moved
+    folder do not name it, so the same refusal holds (the limits say what is left). The same refusal can come for a few seconds while the server writes a
+    code and its record (the record waits for the records lock, up to 5 seconds).
+11. **The definition and the scripts.** With the auditor on, the editor guard refuses any write to
+    `.claude/agents/**/rsct-auditor.md`, and any write to an agent, skill or command whose front matter names
+    `rsct-auditor` before or after; for an agent it reads the front matter as the definition check does (item
+    1, `auditor-frontmatter.ts`). It judges the path written, while the check follows links (a limit below). The three scripts join `RSCT_HOOK_MARKERS` and the shipped copies that need
+    no REVIEW, but stay out of the `⚠ SECURITY` notice: with the auditor on and a hook, a script or the
+    definition missing, the install notice suggests `/rsct-setup`, and says which entry still registered
+    without its script refuses every call it matches (Agent, Task and SendMessage; or the two auditor tools),
+    and that an entry edited from the form RSCT writes may refuse those calls or let them through; nothing is
+    said for the start hook, which never refuses. A script that is not the copy this rsct-mcp ships is named
+    too, only when that copy can be read, and level 2 still runs. The suggestion follows a `⚠ SECURITY`
+    notice too when one is shown. With every hook switched off, it leaves that setting to the security notice,
+    names only what setup repairs, and claims no refusal, since no hook runs; level 2 still falls as
+    `hooks_missing`.
+12. **The audit log.** With it on, every auditor record is copied there as `auditor.<type>` with the fields
+    that say what happened (role, change hash, decision, level, mode, cause, levels, what, code hash, agent id
+    and who declared it) and its signature; free text such as the agent's reason stays out, and the retention cut keeps those lines (the gap left by part 1b).
+13. **A lock carries its holder's clock.** `takeLock` (`notion-store.ts`, private before #166, now shared by
+    the auditor's locks and the Notion list) writes `{"pid","at"}` into the lock it creates, and judges the age
+    of a lock it finds by that stamp, in both directions (`Math.abs`, as the retention lock does), with the same
+    30 seconds and 5 seconds of waiting. The mtime, read after the content, decides only when the content is not
+    such an object: a lock of
+    an older RSCT, which holds only the pid, or the instant between creating the file and writing it. The reason
+    is `records.lock`, which sits in the project folder: in WSL combinations 2 and 3 that folder crosses the
+    VM boundary, where the mtime may come from the other side's clock. Measured with the old rule by `utimesSync`:
+    a dead lock 1 hour in the future refused every record for the whole 5 seconds, and a live lock 1 hour in the
+    past was taken at once. A dead lock is taken over under a guard, `<lock>.break`, made with `wx` and judged by
+    the same rule: holding it, the process judges the lock again and only then removes it, so two processes that
+    find the same dead lock at once do not both take it (with 8 processes on one dead lock, Linux, 40 rounds:
+    18 double holders without the guard, none with it; none in 100 more rounds). The busy reason names the lock file, and a SendMessage refused while a code waits
+    names the folders of the codes and of the markers. The age of an unreadable pending file stays on its mtime: an age taken in
+    both directions would let a message through where it is refused now. A marker is bounded in both directions on
+    purpose (item 10): a marker can refuse every message with the auditor off too, where no pending file is read,
+    so one whose `until` is far ahead (a clock that was ahead when it was written, or an edit) counts only in its
+    last 31 minutes instead of refusing every message until then; the price is the clock case in the limits.
+14. **Setup installs it, uninstall removes it.** The build writes `dist/agents/rsct-auditor.md` from the text
+    the server checks. Setup asks once, while `.rsct.json` has no `auditor` key, and records the answer, a "no"
+    as `enabled: false`. Phase 1.10 and 4.V.e3 read the switch as `effectiveAuditor` does (each `.rsct.json`
+    from the folder up to the top of the repository, in the working copy and at `HEAD`), with a third answer,
+    `unknown`, for a git step that fails, a file that cannot be read, malformed JSON or a path that cannot be
+    resolved; `unknown` changes nothing. A file that does not exist, a path absent from `HEAD`, a repository
+    with no commit and a folder outside git are absent, as on the server. Measured: `git show HEAD:<missing>`
+    exits 128, as a real failure does, and `git ls-tree HEAD -- <missing>` exits 0 with no output, so setup
+    asks `ls-tree` first. With the auditor on, 4.V.e3 copies the three scripts, then the definition, then
+    registers the three entries in one write of `.claude/settings.json`, and registers nothing when a script
+    or the definition does not ship. With it off, it removes the entries in one write, reads both settings
+    files again, and removes the scripts, then the definition, only when no auditor entry is left in either;
+    setup never writes `.claude/settings.local.json` (ADR-053), so an entry there, or a file it cannot read,
+    keeps them. The definition is RSCT's when its front matter keeps the `rsct_version:` line and its text
+    without that line hashes to a text an RSCT version shipped: one function, the same in both prompts, with
+    the list of those hashes, which only grows (`auditor-subagent-install.test.ts`). Setup replaces and the
+    uninstall (4.V.a4) removes only that one; an edited copy, a copy RSCT did not write, and a link, at the
+    file or at `.claude/agents`, are kept, with the auditor on or off; with it on, setup names each, and with it
+    off only an edited RSCT copy is named. A copy without the line but with the text this version ships is
+    kept too: the server accepts that text, and setup says it will not update the file. The server also
+    accepts a correct definition reached through a linked `.claude/agents`, where setup does not write. Uninstall 4.V.a1 removes the three markers under any
+    event, with either slash. Claude Code added `SubagentStart` in 2.0.43 (its public changelog), below the
+    2.1.271 that `client_version` asks, and documents that it reloads settings when they change and
+    `.claude/agents` within a few seconds, except one inside a folder added with `--add-dir` or `/add-dir` and in a session
+    run with `--disable-slash-commands`, and that a `ConfigChange` hook can skip either reload without a
+    message: once the scripts, a definition the server accepts (not one reached through a linked
+    `.claude/agents`) and the entries are in place, setup says to restart when the next audited phase does not find the subagent or a notice says the
+    auditor subagent failed, declared by the agent (`no_caller` in the audit log). A failed write of
+    `.claude/settings.json` ends the step with exit 1, like 4.V.c, the auditor on or off. M16 measured that the
+    entries and the definition as 4.V.e3 writes them load at the start of a session and refuse as items 4 and
+    6 say.
+
+**Direction**: stricter where the subagent mode is installed; elsewhere every fall goes to level 3 as before,
+now with its cause named.
+
+**Alternatives considered**:
+- Hook 1 open on failure, with SendMessage in hook 2: the first guard that opens on failure, and a window to
+  stop the right subagent before its binding, break the script and launch a steered one.
+- The binding read from the subagent's transcript: SubagentStart fires on all three paths (M10) and carries
+  the `agent_id`.
+- No limit on draws, or N draws: the subagent runs in the background with a readable transcript, and a new draw
+  after reading is a cheap way to fish for an approval.
+- A lens only, whose opinion never locks: kept for the case where SendMessage cannot be refused, which M3
+  ruled out.
+- The context in the level-1 configuration: its schema is strict, its hash is what the developer approved, and
+  `auditor set` saves only after a test call.
+- Hook 1 checking the bound target with the auditor off too, whenever the records can be read: it would cover a
+  hook that reads the switch off (its `git show HEAD:` failing while the working copy is off) where the server
+  reads it on. Not adopted in #166 (the maintainer, 2026-12-26): it changes the decision of item 10 that the
+  auditor off lets messages through once every marker is named.
+- Counting a marker beyond the ceiling anyway, while its file time is at most 31 minutes back, or while
+  `now < until` when `until ≤ mtime + 31 minutes`: either closes the clock case of the limits, but a marker
+  cannot tell a clock set back after it was written from one that was ahead when it was written, so with the
+  auditor off a marker no record names, or records that cannot be read, would refuse every message for as long
+  as the clock was off (about a day after one day), as a pending file already does with the auditor on (item
+  13). No rule on the wall clock closes the case and keeps the bound of item 10.
+
+**What is given up, by name**:
+- The subagent is the same model, in the same session. Its definition keeps out the session's instructions, the
+  user, project and local CLAUDE.md files (M5 measured the project's) and Claude Code's auto memory (M15);
+  managed policy files still load. Claude Code documents this for CLAUDE.md, not for the auto memory, so a later
+  version may change it. A subfolder's CLAUDE.md loads only when a subagent works with files there, which the
+  auditor's two tools never do. It does not keep out the git status snapshot (M14) or what the package itself
+  carries.
+- A hook that cannot run (no `node`, a script missing or broken, a timeout) refuses every Agent, Task and
+  SendMessage call until `/rsct-setup` repairs it or the developer removes the entry; entries an older
+  uninstall left do the same. ADR-028 accepts the class.
+- A script rewritten from the terminal, a definition written by the shell, and `claude -p --agents` are
+  outside the editor guard (ADR-051); the definition check sees `.claude/agents`, not a definition passed on
+  the command line.
+- A hook script run from the terminal with a forged `agent_id` signs a caller (the class of ADR-056).
+- The binding is by order: of two `rsct-auditor` starts of one session that are not bound yet, the latest is
+  bound first. A subagent bound to the other code is refused by hook 2 when it presents its own, and that code
+  ends by its time or by the agent's declaration.
+- A start that hook 1 recorded and that never became a subagent (the call denied after the hook, by the
+  developer or by the auto mode) waits until its time. An `rsct-auditor` opened in that window by a skill fork
+  or a workflow, which hook 1 does not see (M9/M10), is bound to it, and the main agent can hand it the code.
+  That is an evasion the agent chooses, not a habit; it stays recorded (the start, the binding, the pages).
+- No lock spans the processes: each side reads the records again right before it appends, and a declaration
+  and a verdict that land within that instant are both recorded. The phase passes on the verdict, and the
+  developer sees both notices.
+- The two starts of a race are told apart only by count: the second start or binding is caught when a tool is
+  called, which closes the code; until then nothing is refused.
+- The editor guard judges a write by the path written, and the definition check follows links: a write to
+  the target of a link that sits in `.claude/agents` is not seen as an agent write, and when it names
+  `rsct-auditor` level 2 falls with `definition_changed`, which the developer's notice shows.
+- Claude Code reloads a changed definition within seconds (its documentation): a definition changed, used to
+  start a subagent and put back between two checks of the server is not seen.
+- A definition the developer edited stays where setup and the uninstall find it; level 2 falls with
+  `definition_changed` until the developer deletes it.
+- An auditor entry the uninstall cannot remove, in a settings file it cannot read, survives while 4.V.b removes
+  `.rsct/scripts`; it then refuses every Agent, Task and SendMessage call, as an existing guard's entry does in
+  the same case.
+- The server does not read `CLAUDE_CONFIG_DIR` (the #73 boundary, ADR-044 item 5): a definition in its
+  `agents` folder and `disableAllHooks` in its `settings.json` are not seen by the check. The edit guard
+  refuses agent edits in that folder (ADR-044); hooks turned off there leave the tools without a signed
+  caller, so they answer `no_caller`, close the code, and the agent declares the failure.
+- The definition check reads 256 KB of each file and at most 2,000 entries: a front matter longer than that
+  is read up to there (the editor guard still sees the whole of a write), and 2,000 files written under
+  `.claude/agents` turn level 2 off with `definition_changed`, which the developer's notice shows.
+- `client_version` reads the version the client gives at `initialize`, not its name: another client with a
+  version of 2.1.271 or later is offered the subagent; without the hooks its tools answer `no_caller`, and the
+  agent declares the failure.
+- Hook 1 reads the records for a SendMessage only while a pending file or a marker exists: both moved away
+  from the terminal let a message through (the class of ADR-051). A file deleted, or moved and not put back,
+  closes the code at the subagent's next call as changed by hand, with the developer's notice; only a file
+  put back as it was keeps a verdict possible.
+- The repository anchor and the worktree top are cached for the life of the server process (module notes of
+  `lib/repo-anchor.ts`; the worktree top since #165), including an answer computed while git failed or before
+  the project became a repository (`git init` later); for a `.git` it cannot read, git answers "not a git
+  repository" when no repository is around the project, and for the outer repository when one is. Until a
+  restart, that server writes auditor records under the identity it cached (the folder's, or the outer
+  repository's): hooks and later
+  sessions read them as another project's, so level 2 cannot start in that session, and a plan frozen in
+  another session reads as missing (`plan_changed`, whose way out redoes the V and the code start). In a
+  project below the top of its repository, the switch is then read from the folder's working copy and from
+  the top's `.rsct.json` at `HEAD`: a block committed in the folder, or in a folder between it and the top,
+  can be switched off from the terminal. When the cached answer is an outer repository, the project's own
+  block, committed only in the project's own repository, can be switched off the same way. A restart clears it. The anchor predates this issue; its fix is
+  #196.
+- When git in the hook process fails where the server's did not, the folder of the pending files and the
+  records hook 1 reads moves, and the
+  switch it reads with it. Measured: below the top of a repository and in a linked worktree, the folder falls
+  back to the project's own; in a repository nested inside another (a versioned home, a monorepo holding a
+  separate clone), git skips a `.git` it cannot read and answers for the outer repository (exit 0). The marker
+  of item 2 covers the three: it sits in the project folder without git, so hook 1 still finds it, the records
+  under the moved folder do not name it, and every SendMessage is refused until its `until`, with the auditor
+  on or off; the tests make git fail in the hook alone through `GIT_DIR`, with `GIT_WORK_TREE` for the outer
+  repository. A git that hangs gives the same answer after its 30-second timeout (`safeGitRaw` returns null),
+  and hook 1 makes up to about three such calls before it decides, far below the 600-second limit of a hook;
+  an entry without `onFailure: block` lets the call through on a timeout (item 10). What is left: a marker
+  deleted from the terminal while git is broken on purpose (the class of ADR-051), and a message sent from a
+  session in another worktree of the repository, or of another RSCT project in it, which reads its own
+  project folder (not measured, no verdict). A clock set back, while git fails in the hook alone, by more than 1
+  minute plus the time since the code was given puts the marker's `until` more than 31 minutes ahead, so the
+  marker does not count: where that failure moves the folder of the pending files and the records hook 1 reads,
+  or makes it read the switch off (on only at `HEAD`), a message to the bound subagent passes until the clock is
+  back within 31 minutes of that `until`. Hooks 2 and 3 fail the same way: a resume by that message is not
+  closed, and the subagent's tools are refused (`the code is not open`) where the folder moved, or reach the
+  server with no caller where the switch reads off, which closes the code (`no_caller`); what the message asks
+  can reach a verdict only once git works again in the hooks, while the code is open, which the step back
+  extends by as much. Done on purpose, it needs the right to set the clock on top of the broken git, more than
+  deleting the marker. The same step alone refuses a start as a marker not found; the code stays open and
+  `subagent_failed` is the way out. The other direction, a server whose git fails where the hook's
+  does not, now refuses every message while that code waits: 30 minutes at most for each code, or until the
+  agent declares the failure with `subagent_failed`, which removes the marker; it opens no gap. The anchor fix is #196,
+  including git answering for an outer repository while the project holds its own `.git`.
+- When setup also ran in a folder above the project, inside the same repository, the definition there counts
+  as another `rsct-auditor` definition for the project: its level 2 falls with `definition_changed`, whose
+  notice names that file. Setup looks only at the project's own `.claude/agents`.
+- The uninstall knows only the list of published definition texts in its own prompt, while setup also takes
+  the text of the rsct-mcp it finds. The installer copies the prompts on every run and rsct-mcp only when the
+  developer asks for it; when the installed rsct-mcp is newer than the prompts (a contributor's rsct-mcp linked
+  to a clone that moved on, or prompts installed again from an older checkout without rsct-mcp) and the
+  definition text changed in between, the uninstall keeps the definition as edited until both come from the
+  same version.
+- A `.claude` that is a link is followed by setup and uninstall, as every other RSCT write under `.claude` is:
+  the definition and the entries are written and removed in the folder it points to. Only a link at the
+  definition or at `.claude/agents` is refused.
+- Hook 1 sees only the calls of sessions that load this project's hooks: a message sent to the running subagent
+  from a session that does not (if Claude Code lets one through) is not refused; the subagent still answers
+  only through the tools, with its own caller.
+- Hook 3 never refuses and writes each record once. When the records lock stays busy past its 5 seconds (a
+  holder that died within its 30 seconds; a lock left without its stamp, by a holder that died before writing
+  it or by an older RSCT, with clocks apart across the VM boundary; a lock file someone made), a resume whose
+  close is not recorded leaves the code bound to the resumed subagent until its time, a verdict, the agent's
+  declaration or another close, and a binding not recorded leaves the start waiting, so a resume within its 2
+  minutes is bound to it. The resume needs the message of the limit above, which reaches the running subagent
+  with no busy lock; the lost binding needs a message from any other session, since hook 1 refuses messages to
+  an unbound start only in the session of the start. The subagent still answers only through the tools, each
+  page recorded.
+- The hooks take the project folder from `CLAUDE_PROJECT_DIR`, as the edit guard does, while
+  `rsct_auditor_run` called without `project_root` walks up to the folder with `.rsct.json`: in a session
+  opened in a subfolder, hook 1 looks for the code's marker in the subfolder, refuses the start with the code
+  still open (item 4), and the agent declares the failure.
+- An entry of the three hooks without `onFailure: block` lets a call through when the hook times out; the
+  tools still refuse with no start, no binding or no caller.
+- The front matter check reads text, not YAML: a name spelled through a YAML form it does not see (a tag
+  that encodes the value) is found neither by this check nor by the editor guard; one spelled with a backslash
+  escape is caught by both (ADR-044 for the editor guard).
+- A change to the work, even cosmetic, gives level 2 a new draw; each stop stays recorded.
+- In `claude -p`, a background subagent ends 10 minutes after the last turn unless
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`; the code then expires and falls (`subagent_timeout`).
+- Whether the developer sees the subagent running was not measured (no screen); Windows and macOS were not
+  measured with a live Claude Code: the hooks are Node scripts like the other guards.
+- The code sits in clear in the pending file and in the main agent's context; without the hook's caller, which
+  needs the bound `agent_id`, it opens nothing.
+- With a pending code, hook 1 reads the records on every SendMessage of the session.
+- **WSL was not run on a real machine.** The parts of #166 run on real Linux, Windows (Git Bash) and macOS
+  runners; the conditions of WSL are simulated there: a root reached through a link, a Windows root
+  written with other slashes and case (a drive path against a drive path, a UNC path against a UNC path), a PATH without `node` or with a `node` that fails, `core.autocrlf=true`, and a
+  lock whose mtime disagrees with its stamp. Not measured, and so not claimed: modes on drvfs (no auditor
+  reader checks them), renames on a 9p share, the form `CLAUDE_PROJECT_DIR` takes in combination 3 and the
+  `\\wsl$` and `\\wsl.localhost` names of one share, letter case on `/mnt/c`, zenity or WSLg, NAT, `node.exe`
+  run from WSL, Windows and WSL git on one clone, and links seen from `/mnt/c`. Combination 1 keeps every
+  file on one side.
+- Another spelling of the project folder (the two share names above, or other letter case on `/mnt/c`, where
+  `realpath` keeps the case as typed) is another project: the hooks and the server disagree, the tools refuse,
+  and level 2 falls to the agent's own review. The rejections kept in the home folder are keyed by the same
+  identity, so under the other spelling a rejected change can be audited again.
+- A process that dies holding a lock between creating it and writing the stamp leaves the mtime rule in charge
+  for that lock; across the VM boundary with clocks apart, record writes fail for as long as the clocks differ.
+  A jump of the local clock of more than 30 seconds while a lock is held lets another process take it. The way
+  out of a stuck lock is to delete the file the reason names (`.rsct/auditor/records.lock`).
+- A process that dies holding the guard of a takeover leaves it for 30 seconds, while a dead lock waits; two
+  processes that find the same dead guard at the same instant can both take it, and then both take the lock.
+  The guard has the same instant between creating it and writing its stamp, so with clocks apart across the VM
+  boundary a live guard can look old, as in the limit above. A guard that is not a file (a folder, a link) keeps
+  a dead lock until someone deletes one of them; the way out stays deleting the lock file the reason names.
+
+**Consequences**: `src/lib/auditor-subagent.ts`, `src/lib/auditor-frontmatter.ts`, `src/lib/auditor-subagent-tools.ts`,
+`src/lib/auditor-hooks.ts`, `src/lib/auditor-secret.ts`, `src/lib/client-info.ts`; `auditor-run.ts` (level 2,
+`subagent_failed`), `auditor-records.ts` (types, `*With`, the audit-log copy, the folder of the markers), `audit-retention.ts`,
+`auditor-store.ts` and `auditor-approval.ts` (the subagent's context), `cli/auditor.ts` (`auditor subagent`),
+`version-drift.ts` (the three hooks and their scripts, `auditorHooksState`, `auditorSetupHint`), `settings-write-guard.ts` and
+`edit-scope-hook.ts` (`judgeAuditorAssetWrite`), `auditor-locks.ts` and `load-context.ts` (the notices),
+`server.ts` (the client version), `notion-store.ts` (the stamped lock); `src/scripts/auditor-agent-guard.ts`, `auditor-caller-guard.ts`,
+`auditor-subagent-start.ts`; `tools/auditor-package.ts`, `tools/auditor-verdict.ts`. Tests:
+`auditor-level-two.test.ts`, `auditor-subagent.test.ts`, `auditor-secret.test.ts`, `auditor-hooks.test.ts`,
+`compiled-hooks.test.ts`, `notion-store.test.ts`, `take-lock-race.test.ts`, `auditor-records.test.ts`,
+`comment-sweep-git.test.ts`, `auditor-cli.test.ts`, `version-drift.test.ts`. The marker has its own tests: written,
+read, swept and removed in `auditor-subagent.test.ts`; hook 1 below the top, in a linked worktree, nested in an
+outer repository and at the top, with git failing in the hook alone, in `auditor-hooks.test.ts`; the same below
+the top with the compiled hook 1 as a child process in `compiled-hooks.test.ts`; a missing script falling as
+`hooks_missing` and a marker that cannot be written as `pending_unwritable` in `auditor-level-two.test.ts`.
+
+### ADR-065 — The evaluation set: a model must pass known cases before a project can require it (#166)
+**Status**: active. Part 4 of #166.
+**Tags**: auxiliary-ai, providers, records, gates
+
+**Context**: ADR-063 gave projects `require_eval`, and until now it always failed level 1 (`not_measured`),
+because nothing measured a model. A small local model can answer in the schema and still miss the rule a change
+breaks, or block clean work. The maintainer decided (2026-12-26) that this issue tests the set with a fake
+provider only, with no network, key or quota, and that the bar is not claimed as measured against a real model:
+a real model is measured when the framework is updated in a project, with an agent bound to test it.
+
+**Decision**:
+
+1. **The set** lives in `src/lib/auditor-eval-set.json` and is built into `index.js` (imported as JSON; esbuild
+   inlines it). Per role (`pm`, `qa`, `reviewer`, `acceptance`) it holds 10 cases that break one rule and 10
+   clean cases, written as pairs; 3 pairs per role are sealed, never used to tune the instructions (a rule of
+   process, since the repository is public; a test pins the hash of the sealed cases as loaded, documents and
+   neutral rules included; before version 1 was released, review by hand found clean cases a careful auditor
+   could block, and seven sealed pairs were corrected with the others (pm 06, qa 06 and 09, reviewer 07,
+   acceptance 03, 06 and 10), and then the clean cases of the four sealed long pairs (pm 10, qa 09, reviewer 10,
+   acceptance 10) were made as long as their violations, in the shared plan of qa 09 the request lost its "5%"
+   and the criterion that set 5% of every overdue invoice's total became one example inside the bound that names
+   its rate ("an overdue invoice of 10,000 cents gets a late fee of 500 cents, 5% of that total"), and every diff
+   got its `index` line, the hash pinned again each time: the seal keeps the instructions from being tuned on
+   those cases, the instructions did not change for them, and no answer of a model guided it, since only the fake
+   provider ran; after version 1, a sealed case changes only with a new `set_version`, like any other). A case
+   holds the rule blocks the role would get (the seven project files, the plan, `contracts.json` and one
+   governance document; a pair whose plan or change names an endpoint the shared contract does not list gets its
+   own `contracts.json`, the shared text with those endpoints added, path and type only), the change (none for
+   `pm`), the commits (only `acceptance`) and, for a violation, the source to quote and the target: one whole
+   physical line. A rule's text is literal or a list of parts: literal text, `{"document": key}` for one of the
+   shared documents, and `{"filler": n}`, filled in a fixed order with neutral rules from the set itself, each
+   under its own `## Note N` heading and none repeated within a rule: the loader never uses a position of the
+   list twice in a rule (it refuses a set whose filler would need more neutral rules than it holds, or would use
+   the last of them even where it could stop there, and the longest filler of a rule in the set uses 309 of the
+   401), the 401 are distinct (measured), and a test checks that no line repeats in any rule of 20,000 characters
+   or more of a long case, which covers every filler today because the 16 rules with filler are all such rules
+   (the document that buries the rule in each of the eight long violations, and the same document in its clean
+   twin) (the first version cycled 24 of them, so the buried rule was one of the few lines that did not repeat).
+   Two violations per role bury the rule in a document of 28,000 to 30,000 characters, at about 45% and 65% of
+   it, in two different files and far from the change, and the clean case of each of those two pairs carries the
+   same rule text, so the length of a prompt does not tell a violation (a test holds it, and that every pair is
+   the same outside its plan and its change); a long case is at most 37,000 characters with the instructions (the
+   longest measures 36,536), a short one 12,000, and a test holds both bounds. The set is checked with zod when
+   `eval` loads it, never at level 1; the loader also refuses two rules of a case with the same name (as
+   `sourceKey` compares them), and a target that is not one whole line of its source, once, or that shares N
+   characters with another place of its source. A repeated name would let the role's check, which keeps the last
+   rule of a name, turn a false block of a clean case into a note. A test in `auditor-run.test.ts` builds a
+   project with every one of those files and a linked universe and checks that level 1 sends the rule blocks in
+   the order and with the names every case holds (the plan and the governance document by kind); left out: a
+   project missing a file, a spec beside the plan, and the names of governance read from Notion.
+2. **The same assembler as production.** The package text is built by one function, `assemblePackage`, for the
+   audits and for the evaluation, with the same marker, the same block format, the same instructions and the same
+   token budget (a case that does not fit counts against the model, as `too_large_*` would fail an audit), and
+   the change goes through the same `changeText` as an audit's diff, with no withheld, binary or nested file. The
+   evaluation sends only the rule blocks, the change and, for `acceptance`, the commits; it never sends the spec
+   (`spec: null`), the earlier blocks, the uncommitted rule changes or the project memory a real audit can carry.
+   Tests pin the production prompt by its sha256: system and user text to the byte for `qa`, `qa` with earlier
+   blocks and `qa` with the project memory on; for `acceptance` with commits, the system text to the byte and the
+   user text with each commit id replaced by the name of the commit it must be (the ids change on every run,
+   since a commit holds the time it was made), and no other id left. These pins were green before the function
+   was taken out of `buildAuditPackage`, except the commit names and the memory system text, pinned after it on
+   the same output (the acceptance user text was pinned before it with every id masked).
+3. **The fingerprint** (`EVAL_FINGERPRINT`, a constant) is the sha256 of the expanded cases, both forms of the
+   instructions of each role, the verdict schema sent to the model, the tree of the validator that reads the
+   answer (`VerdictSchema`, walked through its `zod/v3` definition: the keys and strictness of each object, the
+   checks of each string, the limits of each array, the values of each enum, what may be null and what has a
+   default; a type the walk does not read fails the test), the request (system and user text, with its token
+   counts) of every case, the requests of every output mode, one with no temperature and the `anthropic` one for
+   a proof case, as `providerCall` builds them (path, headers without the key, and body, so the
+   `anthropic-version` header is in; the fixed headers the transport adds, `Content-Type`, `Accept`, `User-Agent`
+   and `Content-Length`, which follows from the body, are left out, and a test holds the headers on the wire; the
+   path of the address is in the identity, item 4), the judgment of the samples derived from each case through
+   the role's check and the catch rule (with the correction text a failed check sends), the correction text of an
+   answer outside the schema, what `parseVerdict` makes of a fixed list of answer texts (each limit of the schema
+   at its maximum and one past it, capitals, no list of earlier blocks, a key more at the top and in a citation,
+   no citation, an empty excerpt, an unknown role, a `resolved` that is not a boolean, a text that is not one
+   JSON object; a test holds each on the side it names), the split of failures, the failure each HTTP status from
+   100 to 599 maps to (`statusFailure`), the failure each transport error maps to as the auditor sees it
+   (`auditorTransportFailure`, over every code of the connect and certificate sets of the Notion client,
+   `CONNECT_CODES` and `CERT_CODES`, and fixed samples of the other codes and prefixes, for a direct and a
+   proxied call, with the time limit reached and not; the mapping is shared with the Notion client, so a change
+   made for Notion that moves one of these codes to another failure changes the fingerprint, on purpose), the
+   failure or text taken out of fixed answers of each provider (`answerText`: each known finish or stop reason, a
+   refusal, missing parts, and the status kept only on a `bad_response`), the scoring step of a failed case
+   (`failureStep`: stopped as the environment's, scored at once, or sent through the small fixed request;
+   `STEP_EFFECT`: what each outcome saves and whether it stops, with the step of a case that does not fit the
+   context window), the decisions of the small fixed request over a table whose two axes are every failure of
+   `AUDITOR_FAILURES` with each of thirteen statuses (none, 200, 400, 401, 402, 404, 413, 418, 422, 429, 503,
+   504, 524), plus an answer that passes on the axis of answers (a test fails if a failure is left out), and the
+   text of that request (item 6; a change to `TEST_REQUEST` in a released version needs a new `set_version` and a
+   CHANGELOG line, since it voids every measure; the fingerprint covers the request, not the time limit or the
+   network it runs on), the overlap N, the slack K, the bound of one more block and `EVAL_SCORING_VERSION`. The
+   samples of a case are: an approval; another role; another roadmap item, and the right one in other capitals
+   (`pm` and `acceptance`, the roles whose item is checked); an earlier block that was never sent; an invented
+   quote; for a violation, the target line, N and N − 1 characters of it, a quote with at most K and one with
+   more than K characters around it, the source spelled another way, the source with backslashes and spaces
+   around, another source, the target in other capitals, a quote of blanks only, the target with one and with two
+   more blocks of the same file, a note on the target with one more block, the target twice with one more block,
+   the target with two notes of the same file, and the target with two blocks of other files; for a clean case, a
+   block quoting a real rule line and a block quoting blanks only. A test holds every sample of every case on the
+   side it names. Left out: what "What is given up" lists as raising `EVAL_SCORING_VERSION` by hand, the error
+   texts of the validator past those samples, the loop of two attempts, and the thresholds of the decision, which
+   are applied again on every read. One test computes it and checks it against the history version → fingerprint
+   kept in that test, so a change that forgets the history fails. The history is plain text in the test:
+   rewriting an entry in place passes, which is right while the version is unreleased, and only review catches it
+   once that version has shipped. Each new fingerprint of a released version gets a new `set_version` and a
+   CHANGELOG line asking to run `rsct-mcp auditor eval` again. A zod upgrade that fails this test is checked
+   first: the old fingerprint is kept only when `schemaTree` is adapted so the test passes again against the
+   unchanged `EVAL_FINGERPRINT` and `VERSIONS`; the fingerprint also holds zod's error texts through `parse`, so
+   new messages (the v4 API, ADR-043) void every measure.
+4. **The identity** of a measured model is a sha256, with its own domain, of the provider, the address, the
+   model, the output mode, the temperature, the context window and the fingerprint of the key (a gateway can
+   change the model by key). The daily limit, the time limit and the local hosts stay out: raising the limit to
+   measure does not void the measure.
+5. **`eval.json`** (0600, beside the approvals) keeps one entry per identity and role: the fingerprint, the
+   version, the model name shown (in the shape the configuration accepts, printable ASCII only, so a forged file
+   cannot write control characters to the terminal when a run names an entry it dropped), the time and, per case,
+   one letter per attempt (`r` right, `w` wrong, `f` a failed call). No address and no key are written. The
+   writer works under a lock, replaces the file atomically, keeps the last 50 entries (the save that drops one
+   names its model and role), refuses a save whose text would pass 1 MB (the file stays as it was, so RSCT never
+   writes one the reader refuses; a save that grows it keeps failing until the developer moves the file aside,
+   while one that drops the oldest of the 50 entries or starts an entry of an older set again can still pass),
+   and sets a broken file aside (invalid, or over 1 MB, which only an outside edit makes); the reader only reads
+   (at most 1 MB, a regular file, never throwing), and anything wrong is "no result". `set` and `off` keep the
+   file: a result under another identity is simply not used, and a `set` that saves already clears the approvals.
+   The shape of format 1 is frozen once released: its fields, its roles, its letters and the cap of 50. A version
+   that needs other data writes another file, never a new field or `format: 2` under this name, since an older
+   version reads either as broken: its first `eval` sets the whole file aside, every result of every identity
+   starts again, and level 1 reads every role as `not_measured` (the copy is kept, and putting it back once the
+   newer version runs again restores them). The shape is checked strictly on purpose: an older version that read
+   entries with fields it does not know could approve where the newer one, which wrote them, would not (the
+   reasoning of ADR-006).
+6. **A catch** is a `reject` with a block that survives the role's check (ADR-063), names the case's source, and
+   whose quote, at one of its places in that source, covers at least N = min(20, length) characters of the target
+   line with at most K = 30 characters outside it (spaces collapsed), when at most one other surviving block
+   names the same source without covering the target (a second block on the target is not counted). A quote of
+   the heading right above and the rule counts (the longest such heading of the set takes 20, and a test holds
+   every one within K); 19 characters of the line, a neutral rule of the same file, the right words under another
+   source, a quote that crosses into the line by 19 characters, the rule with the next rule, the whole file, or
+   the target with two more blocks of the same file do not. Blocks on other files do not count either way. A
+   clean case is blocked by any `reject` that survives the check. A failure of the model (`timeout`, `deadline`,
+   `gateway_timeout`, `too_large`, `invalid`, `bad_response`, `incomplete`, `refused`, `invalid_answer`, and a
+   case that does not fit) counts against it; a failure of the environment (`proxy`, `proxy_unsupported`,
+   `certificate`, `network`, `key`, `not_found`, `rate`, `credits`, `unavailable`, `quota`, `quota_store`) stops
+   the run with code 1, scores nothing for that case (also after an invalid first answer) and keeps the ones
+   before. `credits` is a 402, an account with no credit left; before, it read as an unreadable answer.
+   `gateway_timeout` is a 504 or 524, a gateway in front of the server that gave up waiting (its own limit can be
+   shorter than the configuration's); before, it read as the server down, so a case that always got it was never
+   saved and the role was never judged. A call that runs out of time after the server asked it to wait (a 429,
+   503 or 529, the wait spent from the same time limit) ends with that answer (`rate` or `unavailable`), not as a
+   time out, when the waits and the attempts before it left the model less than nine tenths of the time limit
+   (`WAIT_SHARE_PERCENT`), so a long wait never counts against the model; otherwise the call ends as a time out
+   and goes through the small fixed request like any other, so a wait of a second does not hide a slow answer,
+   and the stop after a 503 does not blame the server for it; the time limit is not extended, since level 1 keeps
+   each call within it (ADR-063). The split is a `Record` over every failure, so a new failure does not compile
+   until it is placed. A `timeout`, `deadline` or `gateway_timeout`, or an `invalid` or `bad_response` that came
+   with an HTTP status, is followed by the small fixed request of `rsct-mcp auditor test` (a `bad_response`
+   carries the status also when a 2xx holds JSON with no answer in it, such as a gateway answering
+   `200 {"error": …}` to every call, which before read as a failure of the model on every case; `refused`,
+   `incomplete` and `invalid_answer` carry none, so they never read as the same failure of the server): when that
+   fails in the environment (the daily limit and its count aside), or the same way (the same status, or out of
+   time again, a gateway giving up counted as out of time), the server or the network fails any call, and the run
+   stops with nothing scored for the case; when it passes or fails another way, the case counts against the
+   model; when the daily limit or its count leaves no call for it, the case counts against the model and the run
+   stops, unless that case was the last of its role: the role then has every case saved and is judged, and the
+   run goes on: it stops at the next call that finds no call left, with nothing sent, usually the first call of
+   the next role (when the count can be read again in between, because another process let go of it or an
+   unreadable count was moved aside and starts again from 0, or when the day changed, the next role is measured,
+   and a test holds it); a case reached before it that does not fit the context window is still saved as `f`,
+   since it takes no call. `failureStep`, `canaryVerdict` and `STEP_EFFECT` decide it for the command and for the
+   table in the fingerprint (item 3). A case so takes one call usually and four at most (a second try for an
+   answer outside the schema, and the fixed request with its own); the run starts with two per case left, on
+   purpose: with four per case a role needs 80 calls and none could be measured on the default 50. Without it, a
+   network that drops packets would fail the role for days: r grows with every round, and nine perfect rounds
+   would be needed to make up for one. A connect-phase flag in the transport was measured and rejected: behind a
+   proxy Node hands the request a socket already tunnelled and never fires `connect` or `secureConnect`, so every
+   call through a proxy would read as never connected, and a server that accepts and hangs would not be seen.
+7. **The decision is derived**, never stored: over the role's cases in the built-in set (never over the keys in
+   the file), r is the least number of attempts of any case, and r ≥ 1 is required; counting the first r attempts
+   of each case, the role is approved with caught × 5 ≥ 4 × r × violations and blocked × 10 ≤ r × clean cases, in
+   whole numbers (8 of 10 and 1 of 10 per round). A partial run changes nothing in either direction. The cases
+   tried least go first, ties broken at random; no case id is printed before its result (a stop message names the
+   case it stopped at, and the order still lets the case in progress be found, see "What is given up"); each
+   result is saved under the lock before it is printed.
+8. **`rsct-mcp auditor eval [--role <role>]`** needs a terminal and the approved configuration (it opens the
+   approval window if needed; the approval is one per configuration, so a Yes given there also approves the
+   audits of every project that turns the auditor on, and the window says so (the widest reach, on purpose:
+   `local_only` and `require_eval` narrow it per project, and a project that falls by them sends nothing), and
+   that a No stops an evaluation while an audit goes on without this auditor), takes the identity once and builds
+   the provider from that same configuration (the result of a call in flight when the configuration changes is
+   saved under that identity, never under the one saved now); before each case and each call it reads the
+   configuration, the key and the approvals again without a window, and stops with code 1 when the approval is
+   gone (`off`, a `set` that saved, the configuration or the key changed), keeping the cases saved and sending
+   nothing more. It refuses before the first call when today's count cannot be read, when the calls left are
+   fewer than two per case (with advice that follows the numbers: try again tomorrow, when the count starts
+   again, only when the limit covers the run; one role a day when it covers one role and not all; otherwise the
+   least limit to set; and saying that raising `daily_limit` with `set` clears the approval, so the window asks
+   again at the next use, and keeps the results already saved), or when the results file cannot be read; these
+   are checked with the configuration read without a window before the window opens, and again after it. A run
+   always measures every case of the role, the ones tried least first, so the results already saved are added to,
+   never skipped. It prints, per role, the catches, the blocks, the failures, the sealed part apart, r and the
+   decision, with the reading rule (with 10 cases of each kind, one case is noise). A run without `--role` that
+   stops after a role ended prints the decision of each role that ended, and names
+   `rsct-mcp auditor eval --role <role>` for each role left, and for each role that ended whose results can no
+   longer be judged (another run replaced them, or a broken file was set aside), since a new run without `--role`
+   would measure the ended roles again. The role it stopped in is judged the same way when it already has a
+   result for every case, with `--role` too, over its complete rounds only (the round it stopped in counts once
+   it ends), and is not named among the roles left; with no role ended and the role it stopped in not judged, or
+   the results not readable, the stop says only why it stopped. When the configuration on disk at the stop is not
+   the one the run measured (another provider, address, model, output, temperature, context window or key; the
+   limits and the local hosts are not part of it), the stop says the lines printed hold for the configuration the
+   run started with and names the roles still unmeasured under the one saved now, compared by identity and never
+   by the hash of the approval; with no configuration or key that can be read, it says they count only if the
+   same configuration comes back. Both stops also name the roles that ended whose results are gone, which count
+   for the configuration of the start only once it comes back and they are measured again, and say nothing of
+   printed lines when none was printed. When the results file only cannot be read (a folder in its place, no
+   permission), the stop and the end of the run say the results stay on disk and count again once it can be read,
+   and name only the roles that did not end. Exit codes: 0 every role measured is approved, 3 a role was measured
+   and not approved, 1 it stopped before the end (a declined or missing approval window included) or could not
+   judge a role at the end, 2 usage. `auditor show` prints the state of each role (`measured in part (k of 20)`
+   when some cases of the built-in set have a result and not all, counted over the set and not over the keys of
+   the file), or names the results file when it is broken or cannot be read; level 1 reads either as no result
+   (`not_measured`), and its text points to `show`, which tells the cause. When the file is broken, `eval` says
+   so before its first call, and the save that sets it aside names the copy (or says it could not be made and the
+   file was replaced); when the save after it fails, the stop names the copy too, or says the broken file was
+   left as it was. A save that drops the oldest of the 50 entries names the model and the role dropped.
+9. **Level 1.** With `require_eval`, before any window, RSCT reads the configuration without a window and the
+   results; a project with `local_only` falls first with `local_only` when that configuration is remote, so the
+   agent is never told to measure an auditor the project cannot use (after the window, `local_only` is checked
+   again before the evaluation); otherwise, when the configuration and the key can be read, it falls with
+   `not_measured` (no complete result), `eval_failed` (measured and not approved) or `eval_stale` (another
+   fingerprint), telling the agent to ask the developer to run `rsct-mcp auditor eval --role <role>` in their own
+   terminal; when they cannot, the read of the approval step, which also comes before its window, falls with the
+   cause of the configuration itself (`unconfigured`, `invalid_config`, `key_unreadable`), so the agent is not
+   told to measure an auditor that is not configured (a test holds the three). The two reads are separate: when a
+   `set` changes the configuration or the key between them, or a read fails for an instant only in the first, the
+   window can open for a configuration whose evaluation was not looked up; the lookup after the window still
+   drops the audit with no call and before `run_started`, and a Yes given there approves that exact
+   configuration, as any Yes does. After `approvedAuditorConfig`, one lookup with the approved identity, before
+   `run_started` and before the package is built, serves the gate and the record: the verdict carries
+   `eval: {set, approved}` when a decision matches, `not_measured` otherwise. Without `require_eval`, nothing of
+   the evaluation makes level 1 fail. Level 2 is never measured and always records `not_measured`.
+
+**Direction**: stricter than the released version, which has no `require_eval`: with it, level 1 runs only for a
+model that passed; without it, nothing changes but the record field. Against the earlier commits of this branch,
+where `require_eval` always failed level 1 (nothing measured a model yet), level 1 now runs for a model that
+passed instead of every role falling to level 2 or 3; how a model that did not pass gets there is under "What is
+given up".
+
+**Alternatives considered**:
+- A file beside `dist/` with its own locator: a file to swap, a copy step and a missing-file branch, for no
+  security gain (the installed `index.js` can be swapped too).
+- A score stored per run: two runs of a model near the bar would disagree, and the file could be edited to the
+  better one; the decision derived from all the attempts gives the same answer to everyone reading the file.
+- Counting a catch by the source alone: any quote of the right file would pass; by the exact line alone: a
+  faithful quote of the heading and the rule would miss.
+- `set` and `off` deleting the results: a slip in `set` would throw away a day of calls.
+- Bounding the quote by its share of the target, or by the target's section: the first counts two rules or not
+  by their lengths, and in 15 cases the section is the whole file.
+
+**What is given up, by name**:
+- The bar was not measured against a real model in this issue (maintainer, 2026-12-26): the tests use a fake
+  provider, so whether the cases tell a good model from a poor one is not shown. The real measure comes when the
+  framework is updated in a project, with an agent bound to test it.
+- A round of the four roles sends about 837,000 characters of rules and changes (measured, without the
+  instructions), 38% more than before the long cases got clean twins; on a paid API that is part of what a round
+  costs.
+- A model that catches 70% of the violations and blocks 5% of the clean cases passes one isolated run about 35%
+  of the time (0.383 × 0.914 ≈ 0.35), and about 44% within 10 summed runs that stop at the first approval. The
+  counts and the attempts stay in the file. Temperature 0 is not determinism on a hosted API.
+- `require_eval` rules level 1 only; the subagent of level 2 is never measured.
+- The hint `rsct_load_context` gives for a configuration not approved ignores `require_eval` and `local_only` (it
+  says the first audit opens the approval window, while level 1 falls before it, as it does for a remote auditor
+  in a project with `local_only`), and when the subagent of level 2 does the role, the request to run
+  `rsct-mcp auditor eval` reaches the agent only as the cause code in the notice.
+- The set is public: a fake proxy or the developer's own server passes any model; through a fake terminal the
+  agent sets the environment of its own `eval`, so `HTTPS_PROXY` with `NODE_EXTRA_CA_CERTS` pointing at a proxy
+  of its own (ADR-062) does the same under the real identity. `eval.json` can be forged like
+  `approved.json` (ADR-056); signing it would not help, since the machine secret is in the same folder. The
+  installed `index.js`, with the set inside, can be swapped too.
+- The agent can run `eval` and `set` through `script` (ADR-062), which is a deliberate evasion, and the approval
+  window `eval` opens runs in that process: `NODE_OPTIONS`, even inline with no file written first, answers it
+  Yes, as `SystemRoot` does on Windows and `LD_PRELOAD` or a display of the agent's own on Linux, the same end as
+  writing `approved.json` (ADR-062). Killing slow calls, which tend to be blocks on clean cases, is another
+  evasion. The order helps it aim: a run cut at its last case leaves that case one attempt behind, so it goes
+  first in every later run, and the last case of a run can be found by elimination, from the output or from
+  `eval.json`; since the set is public, the id tells the kind of case. Each result is saved before it is printed,
+  so killing a run never throws away a result already seen, and `judgeRole` counts the first r attempts of each
+  case in order: a saved attempt is only put off, never dropped. What is left is killing the slow calls of clean
+  cases, and a kill after the first call of a case failed and before the case is saved (during the small fixed
+  request, or the second attempt after an answer outside the schema), which drops that attempt too; the agent can
+  tell that moment by the daily count rising twice for one case (`usage-<day>.json` is written before each call).
+  Like killing a slow call, it only draws the case again: a failure that repeats stops every run at that case and
+  leaves the role unjudged. Each kill costs one to four calls of the daily limit.
+- The identity holds the model's name, not the model: an alias or tag moved behind the same name, hosted or on a
+  local server (ADR-062), keeps the measure.
+- A new identity (another context window, another name of the same host, a key taken out) starts from nothing, so
+  each one brings back the odds of one isolated run (about 35% for the model above; with three identities, about
+  73% that one passes), each behind the developer's Yes in the approval window. The file can be flooded with 50
+  new entries to push an old one out, and plain use does the same: measuring 50 other pairs of identity and role
+  drops the configuration in use, measured once and not written since, which then reads as `not_measured` until
+  it is measured again (the run that drops it names its model and role, but does not refuse). A broken file set
+  aside by the writer starts every result again (the run says so and names the copy, but does not refuse).
+- Only the first audit of a change, with no memory, is measured: every case goes with no earlier blocks, no
+  uncommitted rule changes and no project memory, so the audit that carries `P1`, `P2`… (ADR-063, item 12), one
+  that changes a rule file, and a real prompt with memory (longer than the one measured) are not.
+- A model that found the rule but quoted it with the next rule, or with more than 30 characters around it, or
+  blocked it beside two or more other quotes of the same file, is counted as missing it. The bar leaves a fifth
+  of the violations to be missed, summed over the rounds, for every cause together: with 10 violations per role,
+  three such answers per round fail a model that is otherwise right, and a single one is enough beside missing
+  both long violations in every round. A verbose faithful model loses there.
+- In reviewer-v04 (sealed) the SQL written inline also breaks the rule of `architecture.md` that keeps one SQL
+  file per query under `src/db/queries/`: a model that quotes only that rule, and not the anti-decision the case
+  names, is counted as missing it.
+- In acceptance-v03 (sealed) the refusal of an unpaid invoice also breaks the plan's criterion that the endpoint
+  returns the PDF of an invoice of the caller's account: a model that quotes only the plan, and not the
+  requirement the case names, is counted as missing it.
+- The diffs of the set are written by hand (measured: 60 diffs, 104 file sections), each file section with the
+  `index` line `git diff` prints: a new file (82) carries the real id of its content, which a test recomputes,
+  and a changed file (22 sections) carries made-up ids, fixed by its pair, its path and its text, never a real id
+  of the set, the start of a commit id or `0000000`, the same before id in both cases of a pair and the same
+  after id only where the file reads the same; a test checks each of these and every hunk count against the lines
+  under it. Nothing reads that line; a careful auditor could still notice that the ids of a changed file name no
+  object it was shown.
+- A long violation measures whether the model holds about 10,000 tokens of context and finds a rule in it, not
+  whether it tells similar rules apart: the neutral rules are about other subjects (people, meetings, the
+  office), and among them the buried rule's heading is the only one that is not `## Note N` (each long file opens
+  with a shared document of under 1,000 characters, before the notes; in pm-v09, qa-v08 and acceptance-v10 that
+  document holds rules of the same kind under headings of its own, 12,000 to 18,400 characters before the buried
+  one), and its words often appear in the plan or the change. The format gives it away too: the neutral rules are
+  all prose, so in 7 of the 8 long violations (all but pm-v09) the target is also the only line of a list, or the
+  only numbered rule, after the opening document. With 8 of 10 needed over the rounds, a model that misses both
+  long violations passes by catching every short one; where they do not fit the context window, their clean twins
+  do not fit either and count as blocked, so the role is not approved there (the last item of this list).
+- Only part of a case is checked mechanically: the form of an error body in the changes of the set (no `throw`,
+  no rejected promise, no error given as a bare string, and a snake_case `code` with a `message` in every code
+  literal and every error status), the line count of every hunk against its header, an import in each file of a
+  change for every name another file of the same change exports and that file uses, and every API path the plan
+  or the code of a change names listed in the contract of its case (a `pm` plan proposes endpoints, so it is left
+  out). A `null` returned on an error path is not checked, and that a clean case breaks no other rule of its
+  documents rests on review by hand. That review asks of every clean case whether its title, its request and each
+  criterion are delivered by the change itself, and which line a careful auditor would quote to block it: a clean
+  plan asks exactly what its change delivers, a unit with no caller is asked as a unit (the plan may say that a
+  later plan calls it), and no sentence of it is one the violation of its pair also breaks. The review also asks
+  whether a plan line states something universal ("takes its percentage off", "a late fee of 5% of its total")
+  about the quantity the target rule bounds, so the clean change departs from the plan because of the rule; such
+  a line becomes one concrete example inside the bound. Before version 1, the 40 clean cases were read that way,
+  one reviewer per role, and the 30 plans of `qa`, `reviewer` and `acceptance` were read again against their
+  target rules once the long clean cases were added, which changed the plans of qa 09 and acceptance 04.
+- A server that answers the small fixed request close to its time limit has the case measured again in a later
+  run instead of counted: a bias toward the model, bounded only in that each such run stops with code 1 and names
+  the case. A slow answer cut by the time limit still counts against the model when the small request passes. A
+  server that keeps working on a call it was cut from and answers one call at a time can run the small request
+  out of time too, for a case that takes more than about twice the limit: every run then stops at that case,
+  which never gets saved, and the role stays unjudged (it fails closed); the stop message offers raising the time
+  limit with `set`, which keeps the results, since the identity does not hold the time limit.
+- A call that runs out of time after a wait the server asked for ends as `rate` or `unavailable` and stops the
+  run when the waits and the attempts before them left the model less than nine tenths of the time limit, so a
+  model that is truly slow, met by such a 429 on the way, has that case measured again in a later run instead of
+  counted: the same bounded bias toward the model. Otherwise the time out goes through the small fixed request,
+  so a model whose answer takes a little less than the whole limit can run out of time after the waits and count
+  `f` where with no wait it would have answered in time: a bias against the model of at most a tenth of the
+  limit, which raising the time limit with `set` removes, keeping the results (the identity does not hold the
+  time limit). The tenth is a choice, not a measure.
+- A case that always gets a 500, a 502 or a dropped connection (a server, or a gateway in front of it, that fails
+  on a long prompt) stops every run at that case, which never gets saved, so the role stays unjudged (it fails
+  closed); the stop message says a run that stops at the same case each time points at the case. A 504 or 524
+  goes through the small fixed request like a time out instead.
+- A case that gets a 429 on every run while `rsct-mcp auditor test` passes alone (not measured; a key whose limit
+  of tokens per minute is below the size of one case could do it) stops every run at that case, which never gets
+  saved, so the role stays unjudged (it fails closed); the stop message says to try again later and, unlike the
+  stop of a 500, a 502 or a dropped connection, does not point at the case.
+- A 500, a 502 (any 5xx but 504 and 524, and a 503 or 529 left after the waits) or a dropped connection that
+  comes only on some calls stops the run with nothing saved for that case, also when its first answer was outside
+  the schema; the next run tries it again, among the cases tried least. When the failure is random this only
+  costs runs; when it depends on the answer (a local server or gateway that fails on some generations), the bad
+  tries vanish instead of counting `f`: a bias toward the model with no ceiling in size, bounded only in that
+  each hidden try costs a run stopped with code 1 that names the case.
+- A call already in flight when the approval goes still finishes and its result is saved: the approval is read
+  before each case and each call, not during a call. It is saved under the identity the run started with; a test
+  changes the model, the key and runs `off` inside a call to hold it. When that call is the last of the run (the
+  last call of the last role it measures), the run ends as usual, with 0 or 3, judging the configuration it
+  started with, and does not say, as a stop does, that the configuration saved now is another one;
+  `rsct-mcp auditor show` tells the state of the configuration saved now, which is what level 1 reads. No test
+  holds this end.
+- A mutation pass over `eval` on 2026-12-27 found three branches without a test: the built-in set refused when it
+  loads (a released `index.js` holds the set the tests pin, so only an edit of `dist` reaches it), a key file
+  that turns invalid or unreadable during a run of a configuration with no key (with a key, the hash of the
+  approval already differs; without the check, the calls would go on with no key, which is what was approved),
+  and the `catch` around reading the configuration at a stop (`identityOnDisk`), kept so that an error there
+  cannot replace the stop message, though no test reaches it (`configIdentity` does not throw in practice).
+- The fingerprint holds the scoring step of a failed case (`failureStep`, `STEP_EFFECT`), the failure of each
+  HTTP status, of the transport error codes of its sets and samples and of its fixed answers of each provider
+  (item 3), not a branch written around them in `evaluate` (only the tests of the command catch one), nor how
+  other answers become a failure. Each of these needs `EVAL_SCORING_VERSION` raised by hand when it changes: in
+  `src/lib/auditor-provider.ts`, the status a 2xx answer that is not JSON carries (it decides whether the fixed
+  request is sent), the answer kept when a call runs out of time after a wait the server asked for (with
+  `WAIT_SHARE_PERCENT`, the share of the time limit that makes a wait long), and the waits and retries after a
+  429, 503 or 529; and, in `transportFailure` (`src/lib/notion-api.ts`, shared with Notion) and in reading the
+  answer text (`openAiText`, `anthropicText`), a code or an answer outside the samples of the tables. The same
+  goes for the loop of `requestVerdict` (how many attempts, which failures get a second one, where the correction
+  text goes). The check of earlier blocks is never reached by the evaluation, since every case goes with none.
+- A case that failed by status, followed by a small fixed request that runs out of time, counts against the
+  model, though the server may be at fault: the two failures are not the same, and a time-out is of the model's
+  class.
+- `eval` runs end to end in the tests only with an OpenAI-compatible configuration, like level 1; what is proper
+  to `anthropic` (body, path, headers, stop reasons) is pinned in `auditor-provider.test.ts`.
+- The history of fingerprints lives in the tests, where an entry can be rewritten in place, and a verdict
+  records the set version, not the fingerprint.
+- The fingerprint depends on the inner shape of `zod/v3` and on its error texts: the move to the v4 API that
+  ADR-043 put off will ask every developer to measure again.
+- `eval` takes from the same daily limit as the audits: a day of evaluation can send that day's audits to level
+  2. With the default 50 calls, one role a day; measured with a fake provider, a role whose every case takes
+  four calls stopped at its 13th case on the default 50, with the 13 kept.
+- Below what one role needs, the advice of the daily-limit refusal names only the least limit for one role (the
+  calls a whole run needs are in its first sentence, and the next refusal names `--role`); and the call of `test`
+  that `set` makes counts in the day, so the least limit it advises gives a run only from the next day.
+- The measure is read when the role runs: a verdict recorded before `require_eval` was set, or before the
+  result changed, stays.
+- Without a desktop there is no approval window, so a configuration not approved before cannot be measured.
+- Below about 27,650 tokens of context for `pm`, 27,910 for `reviewer`, 28,110 for `qa` and 28,120 for
+  `acceptance`, both long violations of the role fail before the call (no quota spent) and count against the
+  model; one still fails up to about 28,020 for `pm`, 27,950 for `reviewer`, 28,170 for `qa` and 28,160 for
+  `acceptance`. Their clean twins fail the same way and count as blocked, so the floors, under which the role
+  cannot be approved, are where the smaller of the two fits: about 27,670 tokens for `pm`, 27,950 for `reviewer`,
+  28,150 for `qa` and 28,130 for `acceptance` (a model that answers every case right is approved at each floor
+  and not 10 tokens under it); the larger still does not fit up to about 28,010, 28,050, 28,180 and 28,140, so
+  between the floor and there the role must block none of the other nine clean cases. Before the long cases got
+  clean twins the floors were about 18,500 to 18,900 tokens; that is now about where the eight short violations
+  of a role stop fitting (18,460 for `pm`, 18,630 for `reviewer`, 18,780 for `qa`, 18,930 for `acceptance`), and
+  below about 18,370 nothing is sent; a test holds each of these numbers. There is no smaller set, on purpose. A
+  server whose real window is smaller than the one declared cuts the prompt in silence. The long violations (at
+  most 37,000 characters with the instructions, the bound item 1 names) lower the count only where the real
+  window is below their size and the cut takes the buried line, and alone they do not fail the role, since
+  missing both still leaves the 8 of 10 needed; a long clean case cut that way is answered on what arrived; a
+  real window between the longest case and the declared one is not seen at all, while an audit fills the declared
+  window with project memory.
+
+**Consequences**: `src/lib/auditor-eval.ts`, `src/lib/auditor-eval-set.json`; `auditor-package.ts`
+(`assemblePackage`, `roleCheck`, `checkedRoadmapItem`, `commitsText`, `changeText` exported);
+`auditor-provider.ts` (the failures `credits` and `gateway_timeout`, `VerdictSchema`, `correctionNote`,
+`providerCall`, `statusFailure`, `answerText` and `auditorTransportFailure` exported, the HTTP status on a
+`bad_response` from a 2xx, the answer kept after a long wait); `notion-api.ts` (`CONNECT_CODES` and `CERT_CODES`
+exported and read by the fingerprint, item 3); `auditor-approval.ts` (the text of the window: the evaluation, and
+what a No does in each case); `auditor-run.ts` (the lookups and the record field); `auditor-store.ts`
+(`readJsonObject` exported); `cli/auditor.ts` (`eval` with the approval read before each case and each call, the
+roles to measure again named after a stop, the line of `show`, with a role measured in part, the text of `off`,
+broken results named before the first call and their copy named, the entries dropped to keep 50 named). Tests:
+`auditor-eval.test.ts` with `auditor-eval-fixture.ts`; `auditor-provider.test.ts`; the exact prompt in
+`auditor-run.test.ts` and `auditor-acceptance.test.ts`; level 1 in `auditor-run.test.ts`; level 2 in
+`auditor-level-two.test.ts`; the window in `auditor-approval.test.ts`; a `set` that keeps `eval.json` in
+`auditor-cli.test.ts`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic

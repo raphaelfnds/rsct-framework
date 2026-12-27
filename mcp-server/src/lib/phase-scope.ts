@@ -97,6 +97,7 @@ function releaseLock(lockPath: string): void {
 export interface PhaseVerificationBlock {
   spec_ref?: string
   spec_tier?: string
+  plan_slug?: string
   persona?: string
   declared_paths?: string[]
   discovered_importers?: unknown[]

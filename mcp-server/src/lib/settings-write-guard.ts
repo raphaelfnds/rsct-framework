@@ -1,5 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { declaresAuditor } from './auditor-frontmatter.js'
+import { auditorLoosening } from './auditor-project.js'
 import { KEY_READ_RULE } from './key-folder-guard.js'
 import { notionAnchors } from './notion-store.js'
 import { bareName, pathComponents } from './protected-paths.js'
@@ -12,6 +14,9 @@ export const RSCT_HOOK_MARKERS: readonly string[] = [
   '.rsct/scripts/edit-scope-guard.js',
   '.rsct/scripts/terminal-guard.js',
   '.rsct/scripts/governance-guard.js',
+  '.rsct/scripts/auditor-agent-guard.js',
+  '.rsct/scripts/auditor-caller-guard.js',
+  '.rsct/scripts/auditor-subagent-start.js',
 ]
 
 export type SettingsWriteVerdict = { block: false } | { block: true; reason: string }
@@ -205,6 +210,41 @@ export function judgeClaudeAssetWrite(
   return PASS
 }
 
+function isAuditorDefinitionPath(path: string): true | null {
+  const parts = bareParts(path)
+  if (parts[parts.length - 1] !== 'rsct-auditor.md') return null
+  for (let i = 0; i < parts.length - 2; i++) if (parts[i] === '.claude' && parts[i + 1] === 'agents') return true
+  return null
+}
+
+function namesAuditor(text: string, kind: string | null): boolean {
+  return frontmatter(text).toLowerCase().includes('rsct-auditor') || (kind === 'agent' && declaresAuditor(text))
+}
+
+export function judgeAuditorAssetWrite(
+  toolName: string,
+  input: Record<string, unknown>,
+  filePath: string,
+  auditorOn: () => boolean,
+  read: Reader = readOrNull,
+  configDirs: readonly string[] = [],
+): SettingsWriteVerdict {
+  if (!EDITOR_TOOLS.has(toolName)) return PASS
+  const kind = firstSpelling(filePath, assetKind, configDirs)
+  if (kind === null) return PASS
+  const official = firstSpelling(filePath, isAuditorDefinitionPath, configDirs) === true
+  const current = lf(read(filePath) ?? '')
+  const applied = resultingText(toolName, input, current)
+  if (!official && !namesAuditor(current, kind) && !(applied !== null && namesAuditor(applied.text, kind))) return PASS
+  if (!auditorOn()) return PASS
+  return {
+    block: true,
+    reason: official
+      ? "this write would change the definition of the rsct-auditor subagent while the auditor is on; that is the developer's own edit"
+      : "this write would change a Claude Code agent, skill or command whose front matter names rsct-auditor while the auditor is on; that is the developer's own edit",
+  }
+}
+
 export function isClaudeSettingsFile(filePath: string, configDirs: readonly string[] = []): boolean {
   return anySpellingNames(filePath, namesSettingsFile, configDirs)
 }
@@ -371,6 +411,10 @@ export function judgeRsctConfigWrite(
   }
   if (remembers(beforeJson) && !remembers(afterJson)) {
     return { block: true, reason: "this write would switch the project memory off (\"memory\" in .rsct.json); that is the developer's own edit" }
+  }
+  const loosening = auditorLoosening(beforeJson, afterJson)
+  if (loosening !== null) {
+    return { block: true, reason: `this write would ${loosening} ("auditor" in .rsct.json); that is the developer's own edit` }
   }
   if (afterJson !== null && beforeJson !== null) {
     const before = notionAnchors(beforeJson.universe)

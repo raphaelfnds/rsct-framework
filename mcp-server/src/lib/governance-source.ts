@@ -244,13 +244,13 @@ function readWorkingTree(universeRoot: string): Setting | null {
   }
 }
 
-interface BatchItem {
+export interface BatchItem {
   oid: string
   type: string
   body: Buffer
 }
 
-function parseBatch(out: Buffer, count: number): Array<BatchItem | null> | null {
+export function parseBatch(out: Buffer, count: number): Array<BatchItem | null> | null {
   const items: Array<BatchItem | null> = []
   let pos = 0
   for (let i = 0; i < count; i++) {

@@ -235,6 +235,29 @@ export function readPlanRoadmapLine(planText: string): RoadmapLineRead {
   return { ok: false, problem: 'malformed' }
 }
 
+export const PLAN_SECTIONS = ['Original request', 'Acceptance criteria', 'Roadmap item'] as const
+export type PlanSectionName = (typeof PLAN_SECTIONS)[number]
+
+export function readPlanSection(planText: string, name: PlanSectionName): string | null {
+  const wanted = new RegExp(`^#{2,3}\\s+${name}\\b`, 'i')
+  const kept: string[] = []
+  let inFence = false
+  let open = false
+  for (const line of planText.split(/\r\n?|\n/)) {
+    const toggles = FENCE.test(line)
+    if (!inFence && !toggles && /^#{1,6}\s/.test(line)) {
+      if (open) break
+      if (wanted.test(line)) {
+        open = true
+        continue
+      }
+    }
+    if (toggles) inFence = !inFence
+    if (open) kept.push(line)
+  }
+  return open ? kept.join('\n').trim() : null
+}
+
 export function renameAdvice(foundAs: string | null, file: string): string {
   return `${foundAs ?? file} differs from ${file} only in letter case — rename it: git mv '${foundAs ?? file}' '${file}'`
 }

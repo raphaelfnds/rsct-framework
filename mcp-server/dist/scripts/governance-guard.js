@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { execFileSync, spawnSync } from 'child_process';
 import 'string_decoder';
 import { homedir } from 'os';
+import 'http';
 import https from 'https';
 import tls from 'tls';
 import { cwd } from 'process';
@@ -1363,7 +1364,7 @@ function envValue(env, name) {
   const upper = env[name];
   return upper !== void 0 && upper.trim() !== "" ? upper.trim() : void 0;
 }
-function bypassesProxy(noProxy, host = NOTION_HOST) {
+function bypassesProxy(noProxy, host = NOTION_HOST, targetPort = 443) {
   if (noProxy === void 0) return false;
   for (const raw of noProxy.split(/[,\s]+/)) {
     let entry = raw.trim().toLowerCase();
@@ -1371,7 +1372,7 @@ function bypassesProxy(noProxy, host = NOTION_HOST) {
     if (entry === "*") return true;
     const port = /:(\d+)$/.exec(entry);
     if (port !== null) {
-      if (port[1] !== "443") continue;
+      if (port[1] !== String(targetPort)) continue;
       entry = entry.slice(0, -port[0].length);
     }
     entry = entry.replace(/^\*?\./, "");
@@ -1379,10 +1380,10 @@ function bypassesProxy(noProxy, host = NOTION_HOST) {
   }
   return false;
 }
-function proxyPlan(env, nodeVersion) {
+function proxyPlan(env, nodeVersion, host = NOTION_HOST, port = 443) {
   const value = envValue(env, "HTTPS_PROXY") ?? envValue(env, "ALL_PROXY");
   if (value === void 0) return { kind: "direct" };
-  if (bypassesProxy(envValue(env, "NO_PROXY"))) return { kind: "direct" };
+  if (bypassesProxy(envValue(env, "NO_PROXY"), host, port)) return { kind: "direct" };
   let url = null;
   try {
     url = new URL(value);
@@ -1413,6 +1414,10 @@ function tagged(code) {
   return Object.assign(new Error(code), { code });
 }
 function httpsTransport(plan) {
+  return nodeTransport({ host: NOTION_HOST, port: 443 }, plan);
+}
+function nodeTransport(target, plan) {
+  const client = https;
   let agent;
   return (req) => new Promise((resolve9, reject) => {
     agent ??= new https.Agent({
@@ -1434,8 +1439,8 @@ function httpsTransport(plan) {
       settle(() => reject(err));
     };
     const onAbort = () => fail(tagged("ABORT_ERR"));
-    const r = https.request(
-      { host: NOTION_HOST, port: 443, method: req.method, path: req.path, headers: req.headers, agent },
+    const r = client.request(
+      { host: target.host, port: target.port, method: req.method, path: req.path, headers: req.headers, agent },
       (res) => {
         const chunks = [];
         let size = 0;

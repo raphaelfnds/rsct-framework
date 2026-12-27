@@ -28,6 +28,34 @@ function gitChildEnv(env = process.env) {
 function runGitText(args, options) {
   return execFileSync("git", gitChildArgs(args), { ...options, encoding: "utf8", env: gitChildEnv(options.env) });
 }
+function gitReadC(cwd2, args, input) {
+  try {
+    const stdout = runGitText(args, {
+      cwd: cwd2,
+      input: input ?? "",
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: GIT_READ_TIMEOUT_MS,
+      env: { ...process.env, LC_ALL: "C" },
+      windowsHide: true
+    });
+    return { ok: true, stdout, stderr: "", status: 0 };
+  } catch (error) {
+    const thrown = error;
+    return { ok: false, stdout: "", stderr: String(thrown.stderr ?? ""), status: thrown.status ?? null };
+  }
+}
+function gitRepoStatus(projectRoot) {
+  const res = gitReadC(projectRoot, ["rev-parse", "--is-inside-work-tree"]);
+  if (res.ok) return res.stdout.trim() === "true" ? "repo" : "unknown";
+  return res.status === 128 && /not a git repository/i.test(res.stderr) ? "not_a_repo" : "unknown";
+}
+function getFileAtHead(projectRoot, relPath) {
+  if (!isGitRepo(projectRoot)) return null;
+  return safeGitRaw(projectRoot, ["show", `HEAD:${relPath}`]);
+}
+function isGitRepo(projectRoot) {
+  return gitRepoStatus(projectRoot) === "repo";
+}
 function readWorktreeInfo(projectRoot) {
   if (safeGit(projectRoot, ["rev-parse", "--is-inside-work-tree"]) !== "true") {
     return { in_git_repo: false, is_worktree: false, toplevel: null, name: null };
@@ -647,6 +675,7 @@ function findUp(dir, file, reader) {
   }
 }
 function parsePackage(path, read) {
+  if (read.kind === "unreadable") return { ok: false, reason: read.reason };
   const text = read.text.charCodeAt(0) === 65279 ? read.text.slice(1) : read.text;
   try {
     const json = JSON.parse(text);
@@ -857,7 +886,7 @@ function askOutput(reason) {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } });
 }
 function remembers(text) {
-  const parsed = parsePackage(".rsct.json", { text });
+  const parsed = parsePackage(".rsct.json", { kind: "text", text });
   return parsed.ok && parsed.json.memory?.enabled === true ? parsed.json : null;
 }
 function projectWithMemory(start) {
@@ -5248,6 +5277,135 @@ function readTail(path, maxBytes) {
     closeSync(fd);
   }
 }
+
+// src/lib/auditor-frontmatter.ts
+var SUBAGENT_NAME = "rsct-auditor";
+function frontmatterText(text) {
+  const lines = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  let first = 0;
+  while (first < lines.length && lines[first].trim() === "") first += 1;
+  if (lines[first]?.trim() !== "---") return "";
+  const body = [];
+  for (let i = first + 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === "---") break;
+    body.push(lines[i]);
+  }
+  return body.join("\n");
+}
+function declaresAuditor(text) {
+  const front = frontmatterText(text);
+  if (front.toLowerCase().includes(SUBAGENT_NAME)) return true;
+  const lines = front.split("\n");
+  if (lines.some((line) => line.includes('"') && line.includes("\\"))) return true;
+  return lines.some((line, i) => {
+    const m = /^\s*(['"]?)(name|agent)\1\s*:(.*)$/i.exec(line);
+    if (m === null) return false;
+    let value = m[3];
+    for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]); j += 1) value += `
+${lines[j]}`;
+    return value.includes("\\") || value.trim().startsWith("*");
+  });
+}
+function canonicalNotionId(value) {
+  const v = value.trim();
+  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
+  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
+  return null;
+}
+function notionAnchors(universe) {
+  if (universe === null || typeof universe !== "object" || Array.isArray(universe)) return { roots: [], broken: false };
+  const u = universe;
+  if (!Object.prototype.hasOwnProperty.call(u, "notion_roots")) return { roots: [], broken: false };
+  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true };
+  const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
+  return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
+}
+
+// src/lib/universe.ts
+process.platform === "win32" || process.platform === "darwin";
+
+// src/lib/contract-facts.ts
+process.platform === "win32" || process.platform === "darwin";
+
+// src/lib/auditor-project.ts
+var AUDITOR_TIERS = ["trivial", "small", "standard", "complex"];
+var DEFAULT_AUDITOR_TIERS = ["small", "standard", "complex"];
+var FIELDS = ["enabled", "tiers", "local_only", "require_eval"];
+var OFF = { enabled: false, tiers: [], local_only: false, require_eval: false, warnings: [] };
+function isTier(value) {
+  return typeof value === "string" && AUDITOR_TIERS.includes(value);
+}
+function readAuditorBlock(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { enabled: false, tiers: [...DEFAULT_AUDITOR_TIERS], local_only: false, require_eval: false, warnings: ['"auditor" is not a JSON object, so the auditor is off'] };
+  }
+  const block = raw;
+  const warnings = [];
+  for (const key of Object.keys(block)) if (!FIELDS.includes(key)) warnings.push(`"auditor.${key}" is not a known field and is ignored`);
+  if (block.enabled !== void 0 && typeof block.enabled !== "boolean") warnings.push('"auditor.enabled" is not true or false, so the auditor is off');
+  const flag = (name) => {
+    const value = block[name];
+    if (value === void 0 || typeof value === "boolean") return value === true;
+    warnings.push(`"auditor.${name}" is not true or false and counts as false`);
+    return false;
+  };
+  let tiers = [...DEFAULT_AUDITOR_TIERS];
+  if (block.tiers !== void 0) {
+    const listed = block.tiers;
+    if (Array.isArray(listed) && listed.length > 0 && listed.every(isTier)) tiers = AUDITOR_TIERS.filter((t) => listed.includes(t));
+    else warnings.push('"auditor.tiers" is not a list of trivial, small, standard and complex, so the default (small, standard, complex) applies');
+  }
+  return { enabled: block.enabled === true, tiers, local_only: flag("local_only"), require_eval: flag("require_eval"), warnings };
+}
+function blockOf(json) {
+  return json !== null && Object.prototype.hasOwnProperty.call(json, "auditor") ? readAuditorBlock(json.auditor) : null;
+}
+function jsonOf(text) {
+  if (text === null) return null;
+  const parsed = parsePackage(".rsct.json", { kind: "text", text });
+  return parsed.ok ? parsed.json : null;
+}
+function textOrNull(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function effectiveAuditor(projectRoot, readHead = getFileAtHead) {
+  const top = worktreeTop(projectRoot);
+  const found = [];
+  for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
+    const file = join(dir, ".rsct.json");
+    const rel = relative(top, file).replace(/\\/g, "/");
+    const copy = blockOf(jsonOf(textOrNull(file)));
+    if (copy !== null) found.push({ block: copy, label: rel });
+    const head = blockOf(jsonOf(readHead(top, rel)));
+    if (head !== null) found.push({ block: head, label: `${rel} at HEAD` });
+    if (relative(top, dir) === "" || dirname(dir) === dir) break;
+  }
+  if (found.length === 0) return OFF;
+  const on = found.filter((f) => f.block.enabled);
+  const warnings = found.flatMap((f) => f.block.warnings.map((w) => `${w} (${f.label})`));
+  if (on.length === 0) return { ...OFF, warnings };
+  return {
+    enabled: true,
+    tiers: AUDITOR_TIERS.filter((t) => on.some((f) => f.block.tiers.includes(t))),
+    local_only: on.some((f) => f.block.local_only),
+    require_eval: on.some((f) => f.block.require_eval),
+    warnings
+  };
+}
+function auditorLoosening(before, after) {
+  const was = blockOf(before);
+  const now = blockOf(after);
+  if (was?.enabled === true && now?.enabled !== true) return "switch the auditor off";
+  if (was?.enabled === true && now?.enabled === true && was.tiers.some((t) => !now.tiers.includes(t))) return "take a tier out of the auditor";
+  const inUse = was?.enabled === true || now?.enabled === true;
+  const flags = (b) => `${b?.local_only === true}/${b?.require_eval === true}`;
+  if (inUse && flags(was) !== flags(now)) return "change local_only or require_eval of the auditor";
+  return null;
+}
 var KEY_READ_RULE = "Read(~/.rsct/keys/**)";
 var GREP_LONG = /* @__PURE__ */ new Set(["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "--group-separator"]);
 var SEARCH_LONG = /* @__PURE__ */ new Set([
@@ -5291,20 +5449,6 @@ var SEARCH_LONG = /* @__PURE__ */ new Set([
 new Set([...SEARCH_LONG, "--color", "--maxdepth", "--generate"].filter((f) => f !== "--ignore"));
 var COUNTED_LONG = /* @__PURE__ */ new Set(["--after", "--before", "--context", "--proximate"]);
 new Set([...SEARCH_LONG].filter((f) => !COUNTED_LONG.has(f)));
-function canonicalNotionId(value) {
-  const v = value.trim();
-  if (/^[0-9a-fA-F]{32}$/.test(v)) return v.toLowerCase();
-  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) return v.replace(/-/g, "").toLowerCase();
-  return null;
-}
-function notionAnchors(universe) {
-  if (universe === null || typeof universe !== "object" || Array.isArray(universe)) return { roots: [], broken: false };
-  const u = universe;
-  if (!Object.prototype.hasOwnProperty.call(u, "notion_roots")) return { roots: [], broken: false };
-  if (!Array.isArray(u.notion_roots)) return { roots: [], broken: true };
-  const roots = u.notion_roots.map((v) => typeof v === "string" ? canonicalNotionId(v) : null);
-  return { roots: [...new Set(roots.filter((r) => r !== null))], broken: roots.some((r) => r === null) };
-}
 var DB_CLIENTS = /* @__PURE__ */ new Map([
   ["psql", { mode: "sql", sqlFlags: /^(-[^dhpUFPoTRLvw]*c|--command)$/, attachedSql: /^(?:-c|--command=)([\s\S]+)$/, unreadable: /^(-[A-Za-z]*f|--file|--file=.*)$/ }],
   ["mysql", { mode: "sql", sqlFlags: /^(-[^uphPSD]*e|--execute|--init-command)$/, attachedSql: /^(?:-e|--execute=|--init-command=)([\s\S]+)$/ }],
@@ -5460,7 +5604,10 @@ var RSCT_HOOK_MARKERS = [
   ".rsct/scripts/sanitize-permissions.js",
   ".rsct/scripts/edit-scope-guard.js",
   ".rsct/scripts/terminal-guard.js",
-  ".rsct/scripts/governance-guard.js"
+  ".rsct/scripts/governance-guard.js",
+  ".rsct/scripts/auditor-agent-guard.js",
+  ".rsct/scripts/auditor-caller-guard.js",
+  ".rsct/scripts/auditor-subagent-start.js"
 ];
 var PASS2 = { block: false };
 var EDITOR_TOOLS = /* @__PURE__ */ new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -5619,6 +5766,29 @@ function judgeClaudeAssetWrite(toolName, input, filePath, read = readOrNull, con
   }
   return PASS2;
 }
+function isAuditorDefinitionPath(path) {
+  const parts = bareParts(path);
+  if (parts[parts.length - 1] !== "rsct-auditor.md") return null;
+  for (let i = 0; i < parts.length - 2; i++) if (parts[i] === ".claude" && parts[i + 1] === "agents") return true;
+  return null;
+}
+function namesAuditor(text, kind) {
+  return frontmatter(text).toLowerCase().includes("rsct-auditor") || kind === "agent" && declaresAuditor(text);
+}
+function judgeAuditorAssetWrite(toolName, input, filePath, auditorOn, read = readOrNull, configDirs = []) {
+  if (!EDITOR_TOOLS.has(toolName)) return PASS2;
+  const kind = firstSpelling(filePath, assetKind, configDirs);
+  if (kind === null) return PASS2;
+  const official = firstSpelling(filePath, isAuditorDefinitionPath, configDirs) === true;
+  const current = lf(read(filePath) ?? "");
+  const applied = resultingText(toolName, input, current);
+  if (!official && !namesAuditor(current, kind) && !(applied !== null && namesAuditor(applied.text, kind))) return PASS2;
+  if (!auditorOn()) return PASS2;
+  return {
+    block: true,
+    reason: official ? "this write would change the definition of the rsct-auditor subagent while the auditor is on; that is the developer's own edit" : "this write would change a Claude Code agent, skill or command whose front matter names rsct-auditor while the auditor is on; that is the developer's own edit"
+  };
+}
 function isClaudeSettingsFile(filePath, configDirs = []) {
   return anySpellingNames(filePath, namesSettingsFile, configDirs);
 }
@@ -5759,6 +5929,10 @@ function judgeRsctConfigWrite(toolName, input, filePath, read = readOrNull) {
   if (remembers2(beforeJson) && !remembers2(afterJson)) {
     return { block: true, reason: `this write would switch the project memory off ("memory" in .rsct.json); that is the developer's own edit` };
   }
+  const loosening = auditorLoosening(beforeJson, afterJson);
+  if (loosening !== null) {
+    return { block: true, reason: `this write would ${loosening} ("auditor" in .rsct.json); that is the developer's own edit` };
+  }
   if (afterJson !== null && beforeJson !== null) {
     const before = notionAnchors(beforeJson.universe);
     const kept = new Set(notionAnchors(afterJson.universe).roots);
@@ -5892,6 +6066,8 @@ function decide(rawStdin, env, cwd2, evaluate = evaluateEditGuard) {
       if (configWrite.block) return { exitCode: 2, message: `[rsct] Edit blocked (rsct_config): ${configWrite.reason}` };
       const asset = judgeClaudeAssetWrite(toolName, toolInput, absolute, void 0, configDirs);
       if (asset.block) return { exitCode: 2, message: `[rsct] Edit blocked (claude_settings): ${asset.reason}` };
+      const auditorAsset = judgeAuditorAssetWrite(toolName, toolInput, absolute, () => effectiveAuditor(resolveProjectRootFromArgs({ argv: [], env, cwd: cwdForResolve })).enabled, void 0, configDirs);
+      if (auditorAsset.block) return { exitCode: 2, message: `[rsct] Edit blocked (claude_settings): ${auditorAsset.reason}` };
     }
     const projectRoot = resolveProjectRootFromArgs({ argv: [], env, cwd: cwdForResolve });
     const resolution = resolveProjectRoot(projectRoot);

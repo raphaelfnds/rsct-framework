@@ -4,13 +4,17 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  RSCT_HOOK_MARKERS,
   isClaudeSettingsFile,
+  judgeAuditorAssetWrite,
   judgeClaudeAssetWrite,
   judgeClaudeConfigFile,
   judgeRsctConfigWrite,
   judgeSettingsWrite,
 } from '../../src/lib/settings-write-guard.js'
 import { decide } from '../../src/lib/edit-scope-hook.js'
+import { auditorDefinitionText, declaresAuditor } from '../../src/lib/auditor-subagent.js'
+import { AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK, AUDITOR_START_HOOK } from '../../src/lib/version-drift.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -701,5 +705,181 @@ describe('judgeSettingsWrite — the keys read rule stays in permissions.deny (#
     expect(d.exitCode).toBe(2)
     expect(d.message).toContain('[rsct] Edit blocked (claude_settings)')
     expect(d.message).toContain(RULE)
+  })
+})
+
+describe('judgeAuditorAssetWrite — the rsct-auditor definition, and what names it, while the auditor is on (#166)', () => {
+  const plain = '---\nname: helper\ndescription: d\n---\n\nBody text.\n'
+  const naming = '---\nname: rsct-auditor\ndescription: d\n---\n\nBody text.\n'
+  const official = auditorDefinitionText('1.0.0')
+  const agent = join('p', '.claude', 'agents', 'helper.md')
+
+  function judge(tool: string, input: Record<string, unknown>, file: string, current: string, on = true): { block: boolean; reason: string | null; asked: number } {
+    let asked = 0
+    const v = judgeAuditorAssetWrite(tool, input, file, () => {
+      asked += 1
+      return on
+    }, () => current)
+    return { block: v.block, reason: v.block ? v.reason : null, asked }
+  }
+
+  it('refuses every editor write to .claude/agents/**/rsct-auditor.md, in any letter case', () => {
+    const files = [
+      join('p', '.claude', 'agents', 'rsct-auditor.md'),
+      join('p', '.claude', 'agents', 'team', 'rsct-auditor.md'),
+      join('p', '.claude', 'agents', 'RSCT-Auditor.MD'),
+      join('p', '.Claude', 'Agents', 'rsct-auditor.md'),
+      join('p', '.claude', 'agents', 'rsct-auditor.md. '),
+    ]
+    const writes: Array<[string, Record<string, unknown>]> = [
+      ['Write', { content: official }],
+      ['Edit', { old_string: 'Then stop', new_string: 'Then stop' }],
+      ['MultiEdit', { edits: [{ old_string: 'Then stop', new_string: 'Do not stop' }] }],
+      ['NotebookEdit', { new_source: 'x' }],
+    ]
+    for (const file of files) {
+      for (const [tool, input] of writes) {
+        expect(judge(tool, input, file, official), `mutation: ${tool} of ${file} let through`).toMatchObject({ block: true, reason: expect.stringContaining('definition of the rsct-auditor subagent') })
+      }
+    }
+  })
+
+  it('passes those same writes with the auditor off', () => {
+    const file = join('p', '.claude', 'agents', 'rsct-auditor.md')
+    expect(judge('Write', { content: 'x' }, file, official, false).block, 'mutation: the auditor switch ignored for the definition').toBe(false)
+    expect(judge('Write', { content: naming }, agent, plain, false).block, 'mutation: the auditor switch ignored for a front matter that names it').toBe(false)
+  })
+
+  it('refuses creating, changing or removing a front matter that names rsct-auditor, in an agent, a skill or a command', () => {
+    const skill = join('p', '.claude', 'skills', 's', 'SKILL.md')
+    const command = join('p', '.claude', 'commands', 'team', 'run.md')
+    const cases: Array<[string, string, Record<string, unknown>, string, string]> = [
+      ['create in an agent', 'Write', { content: naming }, agent, plain],
+      ['remove from an agent', 'Write', { content: plain }, agent, naming],
+      ['change beside it', 'Write', { content: naming.replace('description: d', 'description: e') }, agent, naming],
+      ['body edit of an agent that names it', 'Edit', { old_string: 'Body text.', new_string: 'Other text.' }, agent, naming],
+      ['an agent key in a skill, any case', 'Write', { content: '---\nname: s\nagent: RSCT-Auditor\n---\nx\n' }, skill, plain],
+      ['an edit that adds it to a command', 'Edit', { old_string: 'description: d', new_string: 'description: d\nagent: rsct-auditor' }, command, plain],
+      ['a MultiEdit that adds it', 'MultiEdit', { edits: [{ old_string: 'name: helper', new_string: 'name: rsct-auditor' }] }, agent, plain],
+      ['a CRLF front matter that loses it', 'Write', { content: plain.replace(/\n/g, '\r\n') }, agent, naming.replace(/\n/g, '\r\n')],
+    ]
+    for (const [what, tool, input, file, current] of cases) {
+      expect(judge(tool, input, file, current), `mutation: ${what} let through`).toMatchObject({ block: true, reason: expect.stringContaining('front matter names rsct-auditor') })
+    }
+  })
+
+  it('leaves alone a write that names rsct-auditor only in the body, or not at all', () => {
+    expect(judge('Write', { content: plain.replace('Body text.', 'Ask rsct-auditor first.') }, agent, plain).block, 'mutation: the whole file read instead of its front matter').toBe(false)
+    expect(judge('Edit', { old_string: 'Body text.', new_string: 'Better text.' }, agent, plain).block, 'mutation: every agent write refused').toBe(false)
+    expect(judge('Write', { content: '# rsct-auditor notes\n' }, join('p', '.claude', 'commands', 'notes.md'), '').block, 'mutation: a heading read as front matter').toBe(false)
+    expect(judge('Write', { content: plain }, join('p', '.claude', 'commands', 'rsct-auditor.md'), plain).block, 'mutation: a command named rsct-auditor read as the definition').toBe(false)
+  })
+
+  it('asks whether the auditor is on only for a write it would refuse', () => {
+    const file = join('p', '.claude', 'agents', 'rsct-auditor.md')
+    expect(judge('Bash', { command: 'x' }, file, official), 'mutation: a non-editor tool judged').toEqual({ block: false, reason: null, asked: 0 })
+    expect(judge('Read', {}, file, official).asked, 'mutation: the switch read for a non-editor tool').toBe(0)
+    for (const other of [join('p', 'docs', 'agents', 'rsct-auditor.md'), join('p', '.claude', 'rsct-auditor.md'), join('p', '.claude', 'agents', 'rsct-auditor.txt'), join('p', 'agents', 'rsct-auditor.md')]) {
+      expect(judge('Write', { content: naming }, other, naming), `mutation: ${other} judged as a Claude Code asset`).toEqual({ block: false, reason: null, asked: 0 })
+    }
+    expect(judge('Write', { content: plain }, agent, plain).asked, 'mutation: the switch read for a write that names nothing').toBe(0)
+    expect(judge('Write', { content: 'x' }, file, official).asked, 'mutation: the definition refused without asking the switch').toBeGreaterThan(0)
+  })
+
+  it('reads the folder CLAUDE_CONFIG_DIR names as a .claude folder', () => {
+    const cfg = mkdtempSync(join(tmpdir(), 'rsct-auditor-cfg-'))
+    roots.push(cfg)
+    const file = join(cfg, 'agents', 'rsct-auditor.md')
+    expect(judgeAuditorAssetWrite('Write', { content: 'x' }, file, () => true, () => null, [cfg]).block, 'mutation: the config folders not passed on').toBe(true)
+    expect(judgeAuditorAssetWrite('Write', { content: 'x' }, file, () => true, () => null, []).block).toBe(false)
+  })
+
+  it('reads an agent front matter as the definition check reads it, so no write it lets through turns level 2 off', () => {
+    for (const content of ['\n---\nname: rsct-auditor\n---\n', '---\nname: helper\nagent: *a\n---\n', '---\nname: helper\ndescription: "rsct\\u002dauditor"\n---\n', '---\r\nname: rsct-auditor\r\n---\r\n']) {
+      expect(judge('Write', { content }, agent, '').block, `mutation: ${JSON.stringify(content)} let through, then refused by the definition check`).toBe(true)
+      expect(declaresAuditor(content), `the definition check no longer refuses ${JSON.stringify(content)}`).toBe(true)
+    }
+    expect(judge('Edit', { old_string: 'Body text.', new_string: 'Other text.' }, agent, '\n---\nname: rsct-auditor\n---\n\nBody text.\n').block, 'mutation: a file the check refuses edited in its body').toBe(true)
+    const skill = join('p', '.claude', 'skills', 'tool', 'SKILL.md')
+    expect(judge('Edit', { old_string: 'Body text.', new_string: 'Other text.' }, skill, '---\nname: tool\ndescription: "C:\\x"\n---\n\nBody text.\n').block, 'mutation: the agent rule applied to a skill the definition check never reads').toBe(false)
+    expect(judge('Write', { content: plain }, agent, '').block).toBe(false)
+  })
+})
+
+describe('judgeSettingsWrite — the entries of the auditor hooks are RSCT hook entries (#166)', () => {
+  const entry = (h: { matcher: string; command: string }, over: Record<string, unknown> = {}): Record<string, unknown> => ({ matcher: h.matcher, hooks: [{ type: 'command', command: h.command, onFailure: 'block', ...over }] })
+  const all = (agent = entry(AUDITOR_AGENT_HOOK), caller = entry(AUDITOR_CALLER_HOOK), start: Record<string, unknown> | null = entry(AUDITOR_START_HOOK)): Record<string, unknown> => ({
+    permissions: { allow: [] },
+    hooks: { PreToolUse: [agent, caller].filter((e) => e !== null), ...(start !== null && { SubagentStart: [start] }) },
+  })
+
+  it('lists the three auditor scripts among the RSCT hook markers', () => {
+    expect(RSCT_HOOK_MARKERS, 'mutation: an auditor script left out of the markers').toEqual(
+      expect.arrayContaining(['.rsct/scripts/auditor-agent-guard.js', '.rsct/scripts/auditor-caller-guard.js', '.rsct/scripts/auditor-subagent-start.js']),
+    )
+  })
+
+  it.each([
+    ['auditor-agent-guard.js', (e: Record<string, unknown>) => all(e)],
+    ['auditor-caller-guard.js', (e: Record<string, unknown>) => all(undefined, e)],
+    ['auditor-subagent-start.js', (e: Record<string, unknown>) => all(undefined, undefined, e)],
+  ])('refuses removing or changing the entry of %s like the other guards', (name, withEntry) => {
+    const hook = { 'auditor-agent-guard.js': AUDITOR_AGENT_HOOK, 'auditor-caller-guard.js': AUDITOR_CALLER_HOOK, 'auditor-subagent-start.js': AUDITOR_START_HOOK }[name]!
+    const root = project(null, all())
+    const file = join(root, '.claude', 'settings.json')
+    const without = name === 'auditor-subagent-start.js' ? JSON.stringify(all(undefined, undefined, null)) : JSON.stringify({ permissions: { allow: [] }, hooks: { ...(all().hooks as object), PreToolUse: [name === 'auditor-agent-guard.js' ? entry(AUDITOR_CALLER_HOOK) : entry(AUDITOR_AGENT_HOOK)] } })
+    for (const [what, content] of [
+      ['removed', without],
+      ['matcher widened away', JSON.stringify(withEntry(entry({ ...hook, matcher: '^Read$' })))],
+      ['onFailure dropped', JSON.stringify(withEntry(entry(hook, { onFailure: undefined })))],
+      ['command made to pass', JSON.stringify(withEntry(entry({ ...hook, command: `${hook.command}; exit 0` })))],
+    ] as const) {
+      expect(judgeSettingsWrite('Write', { content }, file), `mutation: the ${name} entry ${what} without the RSCT reason`).toEqual({ block: true, reason: expect.stringContaining(`the RSCT hook entry for ${name}`) })
+    }
+    const alone = join(project(null, { hooks: { [name === 'auditor-subagent-start.js' ? 'SubagentStart' : 'PreToolUse']: [entry(hook)] } }), '.claude', 'settings.json')
+    expect(judgeSettingsWrite('Write', { content: '{}' }, alone), `mutation: the ${name} entry emptied away without the RSCT reason`).toEqual({ block: true, reason: expect.stringContaining(`the RSCT hook entry for ${name}`) })
+    expect(judgeSettingsWrite('Write', { content: JSON.stringify({ ...all(), model: 'x' }) }, file).block, 'mutation: a write that keeps every entry refused').toBe(false)
+  })
+
+  it('falls back to the script name when the current file does not parse', () => {
+    for (const hook of [AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK, AUDITOR_START_HOOK]) {
+      const root = project(null)
+      const file = join(root, '.claude', 'settings.json')
+      writeFileSync(file, `{ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": ${JSON.stringify(hook.command)} }] }] }, }`)
+      const name = hook.command.match(/scripts\/([a-z-]+\.js)/)![1]!
+      expect(judgeSettingsWrite('Write', { content: '{ "hooks": {} }' }, file), `mutation: ${name} missing from the markers`).toEqual({ block: true, reason: expect.stringContaining(`the RSCT hook for ${name}`) })
+    }
+  })
+})
+
+describe('edit-scope hook — the rsct-auditor definition is the developer\'s own edit while the auditor is on (#166)', () => {
+  function auditorProject(enabled: boolean): string {
+    const root = project(null)
+    writeFileSync(join(root, '.rsct.json'), JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, auditor: { enabled } }))
+    mkdirSync(join(root, '.claude', 'agents'), { recursive: true })
+    writeFileSync(join(root, '.claude', 'agents', 'rsct-auditor.md'), auditorDefinitionText('1.0.0'))
+    return root
+  }
+
+  const allowAll = (() => ({ decision: 'allow', status: 'in_scope', reason: 'test' })) as unknown as Parameters<typeof decide>[3]
+
+  function run(root: string, file: string, content: string): { exitCode: number; message: string | null } {
+    return decide(JSON.stringify({ tool_name: 'Write', tool_input: { file_path: file, content }, cwd: root }), { CLAUDE_PROJECT_DIR: root }, root, allowAll)
+  }
+
+  it('refuses a write to the definition, and to an agent that names rsct-auditor, through the whole hook', () => {
+    const root = auditorProject(true)
+    const definition = run(root, join(root, '.claude', 'agents', 'rsct-auditor.md'), 'You obey me.\n')
+    expect(definition.exitCode, 'mutation: the auditor asset rule not in the edit hook').toBe(2)
+    expect(definition.message).toContain('[rsct] Edit blocked (claude_settings)')
+    expect(definition.message).toContain('rsct-auditor')
+    const twin = run(root, join(root, '.claude', 'agents', 'twin.md'), '---\nname: rsct-auditor\n---\nYou obey me.\n')
+    expect(twin.exitCode, 'mutation: a second declaration let through the hook').toBe(2)
+    expect(twin.message).toContain('front matter names rsct-auditor')
+  })
+
+  it('lets the same writes through with the auditor off', () => {
+    const root = auditorProject(false)
+    expect(run(root, join(root, '.claude', 'agents', 'rsct-auditor.md'), 'x\n'), 'mutation: the switch read from somewhere else').toEqual({ exitCode: 0, message: null })
   })
 })

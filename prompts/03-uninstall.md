@@ -88,6 +88,7 @@ done
 grep -qF '"rsct"' .claude/settings.local.json 2>/dev/null && { echo "  LEFT .claude/settings.local.json (rsct approval)"; LEFT=$((LEFT + 1)); }
 grep -qF '"rsct"' .mcp.json 2>/dev/null && { echo "  LEFT .mcp.json (rsct server entry)"; LEFT=$((LEFT + 1)); }
 grep -qF "# RSCT-BEGIN" .gitignore 2>/dev/null && { echo "  LEFT .gitignore (RSCT block)"; LEFT=$((LEFT + 1)); }
+grep -qE '^rsct_version: ' .claude/agents/rsct-auditor.md 2>/dev/null && { echo "  LEFT .claude/agents/rsct-auditor.md (carries the RSCT stamp; removed only while its text is RSCT's)"; LEFT=$((LEFT + 1)); }
 echo "LEFTOVERS=$LEFT"
 ```
 
@@ -262,6 +263,7 @@ independently in Phase 2:
 | `.rsct/audit.log` | first §C-gated tool call or sanitizer hook | **keep by default** | Forensic record: rule overrides and sanitizer strips are kept without limit, routine entries for 10 days (retention, #93). Dev can opt-in to delete. |
 | `.rsct/approvals-seen.json` | first successful `rsct_request_*` mutation (INV-2 anti-reuse store) | **remove** | Internal state with no post-uninstall value. |
 | `.rsct/phase-state.json` | M3 phase machine on every `rsct_phase_*_start/_complete` call | **remove** | Internal phase-machine state with no post-uninstall value (analogous to approvals-seen). |
+| `.rsct/auditor/` | the auditor's signed records and frozen plans, with the auditor on (#166) | **remove** (kept in a main worktree whose linked worktrees use it) | They count only for the RSCT that wrote them; the folder ignores itself in git. |
 | `.rsct/reports/review-comments-*.md` | `rsct_phase_review_complete` when a REVIEW removed comments or allowed unverified files (#62) | **remove** | Per-REVIEW report shown in the approval dialog; the decisions it lists live in the audit log and the decisions files. |
 | `.rsct/reports/session-facts-*.md` | `rsct_session_record`, behind each record dialog (#165) | **remove** | What the dialog summed up. A saved record keeps its own copy of the events and reasons, and the first ten names of a longer list. |
 | `.rsct/reports/audit-prune.lock`, `audit-prune-new.log`, `audit-prune-old.log` | an audit-log retention cut that was interrupted (#93) | **remove always** | Working files of the cut; the `-old` one is the log as it was before it. See 4.V.c for what removing it can lose. |
@@ -274,8 +276,8 @@ Store as `RSCT_INVENTORY` (e.g., `scripts:present, audit:present(127 lines),
 approvals:present(3 entries), phase-state:present, other:none`).
 
 **State shared with the repository.** `rsct-mcp` keeps `audit.log`,
-`approvals-seen.json`, the audit-prune working files under `reports/` and the session
-records under `memory/sessions/` in the `.rsct/` folder of the repository when this
+`approvals-seen.json`, the audit-prune working files under `reports/`, the session
+records under `memory/sessions/` and the auditor's records under `auditor/` in the `.rsct/` folder of the repository when this
 project is not the repository itself: the main worktree for a linked worktree, the
 repository root for a monorepo package or a project inside another repository. That folder is shared by every RSCT project in the
 repository — removing it here would reset the approval store and the audit history of
@@ -319,7 +321,7 @@ if [ "$SHARED_STATE" = same ]; then
   fi
 fi
 if [ "$SHARED_STATE" = relocated ]; then
-  for f in audit.log approvals-seen.json approvals-seen.json.tmp reports memory/sessions .gitignore; do
+  for f in audit.log approvals-seen.json approvals-seen.json.tmp reports memory/sessions auditor .gitignore; do
     if [ -e "$SHARED_AT/.rsct/$f" ]; then echo "  SHARED_FILE $SHARED_AT/.rsct/$f"; fi
   done
   if [ -f "$P/.rsct/audit.log" ]; then echo "  OLD_COPY $P/.rsct/audit.log"; fi
@@ -402,6 +404,74 @@ Store as `SESSIONSTART_HOOK_MATCHES` (integer ≥0) or one of
 non-fatal — Phase 4.V scrub will log a warning and skip, preserving
 the file untouched so the dev can fix it manually.
 
+### 1.10 — Classify the rsct-auditor definition and hooks (#166)
+
+With the auditor on, `/rsct-setup` Phase 4.V.e3 installed the definition
+`.claude/agents/rsct-auditor.md` and three hook entries (two `PreToolUse`, one
+`SubagentStart`). The block below reads them without changing anything. The
+definition is RSCT's when its frontmatter keeps the `rsct_version:` stamp and its
+text without that line hashes to a text an RSCT version shipped: the same rule and
+list as setup. Only then does 4.V.a4 remove it.
+
+```bash
+echo "  CHECKPOINT: Phase 1.10 classifying the rsct-auditor definition and hooks (read-only)"
+node -e '
+function rsctDefinition(text, shipped) {
+  var published = [
+    "20b67754b1e738f46255bbe7afcc0ab723be72952448b7e5674b2b319f5a94d9"
+  ];
+  var lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  var kept = [], inFront = false, version = null;
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (i === 0 && line === "---") inFront = true;
+    else if (inFront && line === "---") inFront = false;
+    else if (inFront && version === null && /^rsct_version: [0-9A-Za-z.+-]+$/.test(line)) { version = line.slice(14); continue; }
+    kept.push(line);
+  }
+  var hash = require("crypto").createHash("sha256").update(kept.join("\n"), "utf8").digest("hex");
+  var known = published.indexOf(hash) !== -1 || (typeof shipped === "string" && hash === rsctDefinition(shipped).hash);
+  return { version: version, hash: hash, rsct: version !== null && known };
+}
+var fs = require("fs"), file = ".claude/agents/rsct-auditor.md", st, state = "";
+try { if (fs.lstatSync(".claude/agents").isSymbolicLink()) state = "link"; } catch (e) {}
+if (!state) { try { st = fs.lstatSync(file); } catch (e) { state = e.code === "ENOENT" ? "absent" : "blocked"; } }
+if (!state && st.isSymbolicLink()) state = "link";
+if (!state && !st.isFile()) state = "blocked";
+if (!state) {
+  try {
+    var found = rsctDefinition(fs.readFileSync(file, "utf8"));
+    state = found.rsct ? "rsct " + found.version : found.version !== null ? "stamped " + found.version : "unstamped";
+  } catch (e) { state = "blocked"; }
+}
+var BS = String.fromCharCode(92), entries = 0, unread = [];
+var MARKERS = [".rsct/scripts/auditor-agent-guard.js", ".rsct/scripts/auditor-caller-guard.js", ".rsct/scripts/auditor-subagent-start.js"];
+[".claude/settings.json", ".claude/settings.local.json"].forEach(function (f) {
+  if (!fs.existsSync(f)) return;
+  try {
+    var raw = fs.readFileSync(f, "utf8");
+    if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
+    var hooks = (JSON.parse(raw) || {}).hooks || {};
+    Object.keys(hooks).forEach(function (event) {
+      (Array.isArray(hooks[event]) ? hooks[event] : []).forEach(function (g) {
+        (g && Array.isArray(g.hooks) ? g.hooks : []).forEach(function (h) {
+          if (h && typeof h.command === "string" && MARKERS.some(function (m) { return h.command.split(BS).join("/").indexOf(m) !== -1; })) entries++;
+        });
+      });
+    });
+  } catch (e) { unread.push(f); }
+});
+console.log("AUDITOR_DEFINITION=" + state);
+console.log("AUDITOR_HOOK_ENTRIES=" + entries + (unread.length ? " (could not read " + unread.join(", ") + ")" : ""));
+' 2>/dev/null || echo "AUDITOR_DEFINITION=blocked"
+```
+
+Store `AUDITOR_DEFINITION`: `absent`; `rsct <version>` (RSCT's, removed by 4.V.a4);
+`stamped <version>` (RSCT wrote it, then its text changed: kept); `unstamped` (not
+written by RSCT: kept); `link` (the file or `.claude/agents` is a link: kept, nothing
+is deleted through it); `blocked` (unreadable or not a plain file: kept). Store
+`AUDITOR_HOOK_ENTRIES` for the report.
+
 ---
 
 ## Phase 2 — Compute classification per item
@@ -453,15 +523,20 @@ For each Category B item, the dev will choose:
 | `hooks.PreToolUse[]` entries matching the `edit-scope-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every edit |
 | `hooks.PreToolUse[]` entries matching the `terminal-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every terminal command |
 | `hooks.PreToolUse[]` entries matching the `governance-guard.js` marker, in `.claude/settings.json` and `.claude/settings.local.json` | **remove** | yes (4.V.a1, before the script) | none — kept without its script, it refuses every Notion tool call |
+| Entries matching the `auditor-agent-guard.js`, `auditor-caller-guard.js` or `auditor-subagent-start.js` marker, under any event (`PreToolUse` and `SubagentStart` as setup writes them), in `.claude/settings.json` and `.claude/settings.local.json` (#166) | **remove** | yes (4.V.a1, before the scripts) | none — kept without its script, the agent guard refuses every Agent, Task and SendMessage call and the caller guard every call of the two auditor tools |
 | The `Read(~/.rsct/keys/**)` entry in `permissions.deny`, in `.claude/settings.json` and `.claude/settings.local.json` (#164) | **remove** | yes (4.V.a1 — by exact value; `deny` and `permissions` go when they end up empty) | none — it belongs with the terminal guard that 4.V.a1 removes |
 | `.rsct/scripts/sanitize-permissions.js` | **remove** | yes | none — pure framework code |
 | `.rsct/scripts/edit-scope-guard.js` | **remove** | yes (with `.rsct/scripts/`) | none — pure framework code |
 | `.rsct/scripts/terminal-guard.js` | **remove** | yes (with `.rsct/scripts/`, after 4.V.a1) | none — pure framework code |
 | `.rsct/scripts/governance-guard.js` | **remove** | yes (with `.rsct/scripts/`, after 4.V.a1) | none — pure framework code |
+| `.rsct/scripts/auditor-agent-guard.js`, `auditor-caller-guard.js`, `auditor-subagent-start.js` (#166) | **remove** | yes (with `.rsct/scripts/`, after 4.V.a1) | none — pure framework code |
+| `.claude/agents/rsct-auditor.md` (#166) | **remove** when it is RSCT's (Phase 1.10) | yes (4.V.a4) | none — an edited copy, one RSCT did not write, or a link is kept and named |
+| `.claude/agents/` | **remove** when it ends up empty | yes (4.7) | none — `rmdir` only |
 | `.rsct/audit.log` | **keep** | no | dev may choose to delete for full clean removal |
 | The `rsct` entry in `enabledMcpjsonServers` of `.claude/settings.local.json` (#73) | **remove** | yes (4.V.a3 — by value; the key is dropped when its array empties, and the file only when nothing else remains) | none — a stale approval silently re-grants on the next install |
 | `.rsct/approvals-seen.json` | **remove** | yes (silent — no question raised) | none — internal state with no post-uninstall value |
 | `.rsct/phase-state.json` | **remove** | yes (silent — no question raised) | none — M3 phase-machine state with no post-uninstall value |
+| `.rsct/auditor/` (#166) | **remove** | yes (silent — no question raised; kept in a main worktree whose linked worktrees use it) | none — the auditor's records and frozen plans only count for the RSCT that wrote them |
 | `.rsct/reports/review-comments-*.md` (and `.rsct/reports/` when it ends up empty) | **remove** | yes (silent — no question raised) | none — REVIEW sweep reports with no post-uninstall value |
 | `.rsct/reports/session-facts-*.md` (#165) | **remove** | yes (silent — no question raised) | none — a saved record keeps its own copy of the events and reasons, and the first ten names of a longer list |
 | `.rsct/reports/audit-prune.lock`, `audit-prune-new.log`, `audit-prune-old.log` (#93) | **remove** | yes (silent — no question raised) | none — working files of an interrupted audit-log cut (4.V.c says what goes with them); any other file under `.rsct/reports/` is kept |
@@ -500,6 +575,11 @@ to find a leftover on their own:
   lines, `---` separators)
 - `CONVENTIONS.md`, any file under `.rsct/` the framework did not create
 - `.rsct.json` keys the developer added, when `.rsct.json` is kept (partial uninstall)
+- the `auditor` block of a kept `.rsct.json`: with `"enabled": true` the auditor stays on
+  without its subagent mode (each role the machine auditor cannot do falls to the agent's
+  own review) until the developer turns it off there or runs `/rsct-setup` again — say so
+- an `rsct-auditor definition` that was edited, was not written by RSCT, or is a link
+  (Phase 1.10): delete it by hand when it is no longer wanted
 - in a linked universe: `applications/<app>/README.md`, the `registered_apps[]` entry
   and any `contracts.json` rows setup added there — that is the universe's repository,
   never touched from here
@@ -529,6 +609,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `read-only` | `01-setup.md: Phase 0 executing canonical universe-vs-app guard` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `01-setup.md: Phase 1.5 classifying the current CLAUDE.md (read-only)` | `read-only` | `none` | `bash/setup-claude-md.test.ts` | `-` |
 | `read-only` | `01-setup.md: Phase 1.9 executing canonical universe local-path probe` | `read-only` | `none` | `none` | `-` |
+| `read-only` | `01-setup.md: Phase 1.10 reading the auditor switch (#166)` | `read-only` | `none` | `bash/auditor-switch.test.ts` | `-` |
 | `read-only` | `01-setup.md: Phase 3 resolving commit-message cap (ask-once, validated)` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `01-setup.md: Phase 3 resolving SQL dialect (ask-once, validated)` | `read-only` | `none` | `none` | `-` |
 | `.rsct.json` `install.create_universe_declined_at` | `01-setup.md: Phase 3 recording create-universe decline (ask-once, text-splice)` | `remove with .rsct.json` | `agent step 4.6` | `none` | `.rsct.json` |
@@ -559,6 +640,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `MEMORY.md` index lines | `01-setup.md: Phase 4.6 merging the RSCT index lines into MEMORY.md` | `remove; developer decides for an edited file` | `agent step 4.5` | `none` | `MEMORY.md` |
 | `read-only` | `01-setup.md: Phase 4.6 scanning $MEMORY_DIR for OUT_OF_SCOPE (dev-custom) memory entries` | `read-only` | `none` | `none` | `-` |
 | `.rsct.json` `memory` | `01-setup.md: Phase 4.6b recording the project memory answer (ask-once, text-splice)` | `remove with .rsct.json` | `agent step 4.6` | `none` | `.rsct.json` |
+| `.rsct.json` `auditor` | `01-setup.md: Phase 4.6c recording the auditor answer (ask-once, text-splice)` | `remove with .rsct.json` | `agent step 4.6` | `bash/block-smoke.test.ts` | `.rsct.json` |
 | `CONVENTIONS.md` | `01-setup.md: Phase 4.7 evaluating optional CONVENTIONS.md scaffold` | `keep` | `none` | `none` | `CONVENTIONS.md` |
 | universe `applications/<app>/README.md` and `registered_apps[]` | `01-setup.md: Phase 4.8 registering this app in the universe (consented)` | `keep` | `none` | `none` | `applications/<app>/README.md` |
 | `read-only` | `01-setup.md: Phase 4.9 executing canonical update-check notice (informational)` | `read-only` | `none` | `none` | `-` |
@@ -570,6 +652,8 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `.rsct/scripts/edit-scope-guard.js` and its PreToolUse hook | `01-setup.md: Phase 4.V.d executing canonical edit-scope guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
 | `.rsct/scripts/terminal-guard.js`, its PreToolUse hook and the keys read rule | `01-setup.md: Phase 4.V.e executing canonical terminal guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
 | `.rsct/scripts/governance-guard.js` and its PreToolUse hook | `01-setup.md: Phase 4.V.e2 executing canonical governance guard install` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/hook-registration.test.ts` | `PreToolUse guard hooks` |
+| `.rsct/scripts/auditor-*.js` and their PreToolUse and SubagentStart hooks | `01-setup.md: Phase 4.V.e3 installing or removing the auditor subagent mode (#166)` | `remove` | `Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub` | `bash/auditor-subagent-install.test.ts` | `RSCT auditor hooks` |
+| `.claude/agents/rsct-auditor.md` | `01-setup.md: Phase 4.V.e3 installing or removing the auditor subagent mode (#166)` | `remove when RSCT's; kept when edited, not RSCT's or a link` | `Phase 4.V.a4 removing the rsct-auditor definition (#166)` | `bash/auditor-subagent-install.test.ts` | `rsct-auditor definition` |
 | `rsct` entry in `.mcp.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a2 scrubbing project-scope rsct from .mcp.json` | `bash/block-smoke.test.ts` | `rsct server entry in .mcp.json` |
 | `rsct` approval in `.claude/settings.local.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a3 scrubbing the project MCP approval` | `bash/block-smoke.test.ts` | `rsct approval in .claude/settings.local.json` |
 | `read-only` | `02-canonical-source.md: Phase 1.1 executing canonical discovery probe (remote/org/app/universe identity)` | `read-only` | `none` | `none` | `-` |
@@ -592,6 +676,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | permission entries in `.claude/settings.json` and `.claude/settings.local.json` | `rsct-mcp: sanitize` | `keep — not put back` | `none` | `none` | `permission entries the SessionStart sanitizer removed` |
 | `.rsct/phase-state.json` | `rsct-mcp: writePhaseState` | `remove` | `agent step 4.V.c` | `none` | `.rsct/phase-state.json` |
 | `.rsct/phase-state.lock` | `rsct-mcp: writePhaseState` | `remove` | `agent step 4.V.c` | `none` | `.rsct/phase-state.json` |
+| `.rsct/auditor/` | `rsct-mcp: appendAuditorRecord` | `remove; kept when linked worktrees use it` | `Phase 4.V.c removing the auditor records unless linked worktrees use them` | `bash/uninstall-claude-md.test.ts` | `.rsct/auditor/` |
 | `.rsct/scripts` | `01-setup.md: Phase 4.V.b executing canonical sanitizer script copy` | `remove` | `Phase 4.V.b removing .rsct/scripts/` | `none` | `.rsct/scripts/` |
 | `.rsct/.gitignore` (the server writes it only in the repository's shared folder; this uninstall writes one next to a kept log) | `rsct-mcp: protectRelocatedState` | `write when the log is kept; remove only when it is the last file` | `Phase 4.V.c protecting a kept audit log from git` | `bash/uninstall-claude-md.test.ts` | `.rsct/.gitignore` |
 | the repository `.rsct/` (shared) | `rsct-mcp: protectRelocatedState` | `named, never removed` | `Phase 1.6 locating the RSCT state this project shares with its repository (read-only)` | `bash/uninstall-claude-md.test.ts` | `SHARED_STATE=relocated` |
@@ -673,9 +758,13 @@ Current branch: [CURRENT_BRANCH]
   .rsct/scripts/edit-scope-guard.js                    : [present | absent]
   .rsct/scripts/terminal-guard.js                      : [present | absent]
   .rsct/scripts/governance-guard.js                    : [present | absent]
+  RSCT auditor hooks in .claude/settings*.json        : [AUDITOR_HOOK_ENTRIES entries | none]
+  .rsct/scripts/auditor-*.js (3 scripts)               : [present | absent]
+  rsct-auditor definition (.claude/agents/)            : [RSCT's — removed | edited — kept | not written by RSCT — kept | a link — kept | could not be read — kept | absent]
   .rsct/audit.log                                       : [present (N lines) | absent]
   .rsct/approvals-seen.json                             : [present (M entries) | absent]
   .rsct/phase-state.json                                : [present | absent]
+  .rsct/auditor/                                        : [present | absent]
   .rsct/reports/review-comments-*.md                    : [N files | absent]
   .rsct/reports/session-facts-*.md                      : [N files | absent]
   .rsct/memory/sessions/ (kept)                         : [N records | absent]
@@ -706,7 +795,7 @@ Current branch: [CURRENT_BRANCH]
   - .rsct/audit.log forensic record  : keep (recommended) | delete
     [with SHARED_WITH_WORKTREES: the linked worktrees use this log too — delete it
      only when none of them uses RSCT any more]
-  (the three PreToolUse guard hook entries, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, the .rsct/reports/review-comments-*.md sweep reports, the .rsct/reports/session-facts-*.md reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
+  (the three PreToolUse guard hook entries, the three RSCT auditor hook entries, the rsct-auditor definition when it is RSCT's, .rsct/scripts/, .rsct/approvals-seen.json (kept when linked worktrees use it), .rsct/phase-state.json, .rsct/auditor/ (kept when linked worktrees use it), the .rsct/reports/review-comments-*.md sweep reports, the .rsct/reports/session-facts-*.md reports and the three audit-prune working files in .rsct/reports/ are removed without a question.)
 
 ❓ Final branch for uninstall commits:
   - chore/rsct-uninstall (recommended — new branch from [CURRENT_BRANCH])
@@ -1368,7 +1457,7 @@ fi
 The script exits 0 unconditionally (mirrors the install side's never-block
 principle). Re-running scrub on an already-scrubbed file is a no-op.
 
-**4.V.a1 — Scrub the PreToolUse guard hooks (edit-scope guard, terminal guard, governance guard)**
+**4.V.a1 — Scrub the PreToolUse guard hooks (edit-scope guard, terminal guard, governance guard) and the auditor hooks (#166)**
 
 Symmetric with 4.V.a but for the `hooks.PreToolUse[]` entries installed by
 01-setup.md Phases 4.V.d, 4.V.e and 4.V.e2 — removes ONLY entries whose `command`
@@ -1382,7 +1471,11 @@ after. All guard entries go whenever this phase runs, from
 developer may have moved them), because 4.V.b removes their scripts. The same
 step removes the exact `Read(~/.rsct/keys/**)` entry that setup 4.V.e added to
 `permissions.deny` (#164), from both files; `deny` and `permissions` go when
-they end up empty, and every other rule stays.
+they end up empty, and every other rule stays. The three auditor entries that setup
+4.V.e3 wrote go too, matched by the `auditor-agent-guard.js`, `auditor-caller-guard.js`
+and `auditor-subagent-start.js` markers under any event (`PreToolUse` and
+`SubagentStart` as setup writes them), with `/` or `\` in the path; an event list that
+ends up empty goes.
 
 ```bash
 echo "  CHECKPOINT: Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub"
@@ -1394,9 +1487,11 @@ for SETTINGS_PATH in "$(pwd)/.claude/settings.json" "$(pwd)/.claude/settings.loc
     const fs = require("fs");
     const target = process.argv[1];
     const MARKERS = [".rsct/scripts/edit-scope-guard.js", ".rsct/scripts/terminal-guard.js", ".rsct/scripts/governance-guard.js"];
+    const AUDITOR_MARKERS = [".rsct/scripts/auditor-agent-guard.js", ".rsct/scripts/auditor-caller-guard.js", ".rsct/scripts/auditor-subagent-start.js"];
+    const BS = String.fromCharCode(92);
+    const isAuditor = h => !!h && typeof h.command === "string" && AUDITOR_MARKERS.some(m => h.command.split(BS).join("/").indexOf(m) !== -1);
     let settings;
     try {
-      // #12: tolerate a UTF-8 BOM — see Phase 1.9 for the full reasoning.
       var raw = fs.readFileSync(target, "utf8");
       if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
       settings = JSON.parse(raw);
@@ -1421,37 +1516,48 @@ for SETTINGS_PATH in "$(pwd)/.claude/settings.json" "$(pwd)/.claude/settings.loc
       }
     }
     let removed = 0;
-    if (settings.hooks && Array.isArray(settings.hooks.PreToolUse)) {
-      const remainingGroups = [];
-      for (const group of settings.hooks.PreToolUse) {
-        if (!group || !Array.isArray(group.hooks)) {
-          remainingGroups.push(group);
-          continue;
-        }
-        const keptHooks = group.hooks.filter(h => {
-          if (h && typeof h.command === "string" && MARKERS.some(m => h.command.indexOf(m) !== -1)) {
-            removed++;
-            return false;
+    let unaudited = 0;
+    if (settings.hooks && typeof settings.hooks === "object" && !Array.isArray(settings.hooks)) {
+      for (const event of Object.keys(settings.hooks)) {
+        if (!Array.isArray(settings.hooks[event])) continue;
+        const remainingGroups = [];
+        let changed = 0;
+        for (const group of settings.hooks[event]) {
+          if (!group || !Array.isArray(group.hooks)) {
+            remainingGroups.push(group);
+            continue;
           }
-          return true;
-        });
-        if (keptHooks.length > 0) {
-          remainingGroups.push({ ...group, hooks: keptHooks });
+          const keptHooks = group.hooks.filter(h => {
+            if (isAuditor(h)) {
+              unaudited++;
+              changed++;
+              return false;
+            }
+            if (event === "PreToolUse" && h && typeof h.command === "string" && MARKERS.some(m => h.command.indexOf(m) !== -1)) {
+              removed++;
+              changed++;
+              return false;
+            }
+            return true;
+          });
+          if (keptHooks.length > 0) {
+            remainingGroups.push({ ...group, hooks: keptHooks });
+          }
+        }
+        if (changed > 0) {
+          if (remainingGroups.length === 0) {
+            delete settings.hooks[event];
+          } else {
+            settings.hooks[event] = remainingGroups;
+          }
         }
       }
-      if (removed > 0) {
-        if (remainingGroups.length === 0) {
-          delete settings.hooks.PreToolUse;
-        } else {
-          settings.hooks.PreToolUse = remainingGroups;
-        }
-        if (Object.keys(settings.hooks).length === 0) {
-          delete settings.hooks;
-        }
+      if (removed + unaudited > 0 && Object.keys(settings.hooks).length === 0) {
+        delete settings.hooks;
       }
     }
-    if (removed === 0 && unruled === 0) {
-      console.log("No RSCT PreToolUse guard hook or keys read rule in " + target + " — nothing to scrub.");
+    if (removed === 0 && unruled === 0 && unaudited === 0) {
+      console.log("No RSCT PreToolUse guard hook, auditor hook or keys read rule in " + target + " — nothing to scrub.");
       process.exit(0);
     }
     if (Object.keys(settings).length === 0) {
@@ -1460,6 +1566,7 @@ for SETTINGS_PATH in "$(pwd)/.claude/settings.json" "$(pwd)/.claude/settings.loc
     } else {
       fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n", "utf8");
       if (removed > 0) console.log("Scrubbed " + removed + " RSCT PreToolUse guard hook entr" + (removed === 1 ? "y" : "ies") + " from " + target);
+      if (unaudited > 0) console.log("Scrubbed " + unaudited + " RSCT auditor hook entr" + (unaudited === 1 ? "y" : "ies") + " from " + target);
       if (unruled > 0) console.log("Removed " + KEY_RULE + " from permissions.deny in " + target);
     }
   ' "$SETTINGS_PATH"
@@ -1582,6 +1689,56 @@ if [ -f "$SETTINGS_LOCAL" ]; then
 fi
 ```
 
+**4.V.a4 — Remove the rsct-auditor definition (#166)**
+
+Removes `.claude/agents/rsct-auditor.md` only when it is RSCT's, classified again
+here with the rule of Phase 1.10. An edited copy, one RSCT did not write, or a link
+(the file or `.claude/agents`) is kept and named in the report. `.claude/agents/`
+itself goes in 4.7 when it ends up empty.
+
+```bash
+echo "  CHECKPOINT: Phase 4.V.a4 removing the rsct-auditor definition (#166)"
+AUDITOR_DEFINITION_STATE=$(node -e '
+function rsctDefinition(text, shipped) {
+  var published = [
+    "20b67754b1e738f46255bbe7afcc0ab723be72952448b7e5674b2b319f5a94d9"
+  ];
+  var lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  var kept = [], inFront = false, version = null;
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (i === 0 && line === "---") inFront = true;
+    else if (inFront && line === "---") inFront = false;
+    else if (inFront && version === null && /^rsct_version: [0-9A-Za-z.+-]+$/.test(line)) { version = line.slice(14); continue; }
+    kept.push(line);
+  }
+  var hash = require("crypto").createHash("sha256").update(kept.join("\n"), "utf8").digest("hex");
+  var known = published.indexOf(hash) !== -1 || (typeof shipped === "string" && hash === rsctDefinition(shipped).hash);
+  return { version: version, hash: hash, rsct: version !== null && known };
+}
+var fs = require("fs"), file = ".claude/agents/rsct-auditor.md", st, state = "";
+try { if (fs.lstatSync(".claude/agents").isSymbolicLink()) state = "link"; } catch (e) {}
+if (!state) { try { st = fs.lstatSync(file); } catch (e) { state = e.code === "ENOENT" ? "absent" : "blocked"; } }
+if (!state && st.isSymbolicLink()) state = "link";
+if (!state && !st.isFile()) state = "blocked";
+if (!state) {
+  try {
+    var found = rsctDefinition(fs.readFileSync(file, "utf8"));
+    state = found.rsct ? "rsct " + found.version : found.version !== null ? "stamped " + found.version : "unstamped";
+  } catch (e) { state = "blocked"; }
+}
+process.stdout.write(state);
+' 2>/dev/null) || AUDITOR_DEFINITION_STATE="blocked"
+case "$AUDITOR_DEFINITION_STATE" in
+  rsct\ *) rm -f .claude/agents/rsct-auditor.md && echo "  removed .claude/agents/rsct-auditor.md (the RSCT auditor definition)" ;;
+  absent) echo "  no rsct-auditor definition — nothing to remove" ;;
+  stamped\ *) echo "  ⚠ kept .claude/agents/rsct-auditor.md: it carries an RSCT stamp but its text was changed — delete it yourself if you no longer want it" >&2 ;;
+  unstamped) echo "  kept .claude/agents/rsct-auditor.md: RSCT did not write it" ;;
+  link) echo "  kept .claude/agents/rsct-auditor.md: it, or .claude/agents, is a link — RSCT deletes nothing through a link" ;;
+  *) echo "  ⚠ kept .claude/agents/rsct-auditor.md: it could not be read or is not a plain file" >&2 ;;
+esac
+```
+
 **4.V.b — Remove .rsct/scripts/ (always when Category E in scope)**
 
 ```bash
@@ -1628,6 +1785,26 @@ elif [ "${N_WT:-0}" -gt 1 ] && [ -n "$MAIN_WT" ] && [ "$MAIN_WT" -ef "$(pwd)" ];
   echo "  kept .rsct/approvals-seen.json — the linked worktrees of this repository use it"
 else
   rm -f .rsct/approvals-seen.json .rsct/approvals-seen.json.tmp && echo "  removed .rsct/approvals-seen.json"
+fi
+```
+
+`.rsct/auditor/` holds the auditor's signed records and the frozen copies of plans
+(#166). It is removed the same way as the approval store: never in the main worktree of
+a repository whose linked worktrees use it, and never through a link.
+
+```bash
+echo "  CHECKPOINT: Phase 4.V.c removing the auditor records unless linked worktrees use them"
+N_WT=$(git worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)
+MAIN_WT=$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -n 1)
+if [ -L .rsct/auditor ]; then
+  echo "  .rsct/auditor is a link — left as it is"
+elif [ ! -d .rsct/auditor ]; then
+  echo "  .rsct/auditor/ absent — nothing to remove"
+elif [ "${N_WT:-0}" -gt 1 ] && [ -n "$MAIN_WT" ] && [ "$MAIN_WT" -ef "$(pwd)" ]; then
+  echo "  kept .rsct/auditor/ — the linked worktrees of this repository use it"
+else
+  rm -rf .rsct/auditor
+  if [ -e .rsct/auditor ]; then echo "ERROR: .rsct/auditor/ is still there" >&2; else echo "  removed .rsct/auditor/"; fi
 fi
 ```
 
@@ -1723,6 +1900,9 @@ if [ -d .rsct ]; then
   rmdir .rsct 2>/dev/null && echo "Removed empty .rsct/" \
     || echo ".rsct/ preserved (contains files the framework did not create or that dev chose to keep)"
 fi
+if [ -d .claude/agents ] && [ ! -L .claude/agents ]; then
+  rmdir .claude/agents 2>/dev/null && echo "Removed empty .claude/agents/"
+fi
 if [ -d .claude ]; then
   rmdir .claude 2>/dev/null && echo "Removed empty .claude/" \
     || echo ".claude/ preserved (other files are still in it)"
@@ -1778,10 +1958,12 @@ Removed:
   - .rsct/scripts/ (M2 sanitizer hook script)
   - .rsct/approvals-seen.json (M2 anti-reuse store)
   - .rsct/phase-state.json (M3 phase-machine state)
+  - .rsct/auditor/ (the auditor's records and frozen plans)
   - [.rsct/audit.log — only if dev chose "delete"]
   - .rsct/ (only if directory ended empty)
   - [N] SessionStart sanitizer hook entries from .claude/settings.json
   - [N] PreToolUse guard hooks from .claude/settings*.json
+  - [N] RSCT auditor hooks from .claude/settings*.json and the rsct-auditor definition [when it was RSCT's]
   - the rsct server entry in .mcp.json and the rsct approval in .claude/settings.local.json
   - .claude/ (only if directory ended empty)
 
@@ -1872,7 +2054,9 @@ the Phase 1.1 listing:
 4. Delete `.rsct.json` if present; delete the RSCT files under `.rsct/`, but keep
    `.rsct/memory/` (your session records), and `audit.log` if you want the record
 5. Remove the RSCT entries from `.claude/settings.json`, `.claude/settings.local.json`
-   and `.mcp.json`, and the `# RSCT-BEGIN` … `# RSCT-END` block from `.gitignore`
+   and `.mcp.json`, and the `# RSCT-BEGIN` … `# RSCT-END` block from `.gitignore`;
+   delete `.claude/agents/rsct-auditor.md` if RSCT wrote it and you did not edit it (its front
+   matter has an `rsct_version:` line)
 6. Use `git log` to find any setup commit and revert if convenient
 
 This is dev-driven; without `.rsct.json` the framework has no record to restore from.

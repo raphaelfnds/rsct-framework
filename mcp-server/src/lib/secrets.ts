@@ -174,6 +174,206 @@ export function someLineLooksSecret(text: string, extra: ReadonlyArray<ExtraPatt
   return looksSecret(text, extra, text.split(/\r\n|\r|\n/).map((line) => specLabel(line, DIALOG_UNCUT)).join('\n'))
 }
 
+const KEY_LABEL = /^[A-Z ]*$/
+const KEY_BODY = /^(?:[A-Za-z0-9+/]*={0,2}|=[A-Za-z0-9+/]{4}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID): .*)$/
+const LOGIN_IN_ADDRESS = /:\/\/([^/?#\s]+)@/g
+const NAME = /[A-Za-z_][A-Za-z0-9_.-]*/g
+const TYPED = /["'`]?\]?[?!]?[ \t]*:[ \t]*[A-Za-z_&*[][\w.<>[\]|, \t?&*']*=(?![=>])[ \t]*/y
+const DECLARED = /[ \t]+[A-Za-z_*[][\w.*[\]]*[ \t]*=(?![=>])[ \t]*/y
+const QUOTE_PREFIX = /(?:u8|[bBrRuUfFlL]{1,2}|[@$]{1,2}|\\)(?=["'`])/y
+const OPERATOR = /(?:\\?["'`])?\]?[ \t]*(:=|=>|===|!==|==|!=|=|:)[ \t]*/y
+const UNQUOTED = /[^\s"'`,;}\])&]+/y
+const NEXT_WORD = /[ \t]+[^\s"'`,;}\])&]+/y
+const KEY_PAIR = /^(?:private|secret|access|signing|encryption|master|client)_key$/i
+const AUTHORIZATION = /^authorization$/i
+const SCHEME_VALUE = /^(?:bearer|basic|token)$/i
+const TYPE_WORD = /^(?:string|number|boolean|bool|str|int|any|unknown|null|undefined|none|true|false)$/i
+const COMPARISON = new Set(['===', '!==', '==', '!='])
+const QUOTES = new Set(['"', "'", '`'])
+
+function everywhere(pattern: RegExp): RegExp {
+  return new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`)
+}
+
+function isUpper(c: string): boolean {
+  return c >= 'A' && c <= 'Z'
+}
+
+function isLower(c: string): boolean {
+  return c >= 'a' && c <= 'z'
+}
+
+function nameWords(key: string): string[] {
+  const words: string[] = []
+  let word = ''
+  for (let i = 0; i < key.length; i++) {
+    const c = key[i]!
+    if (c === '_' || c === '.' || c === '-') {
+      if (word.length > 0) words.push(word)
+      word = ''
+      continue
+    }
+    const prev = key[i - 1] ?? ''
+    const breaks = isUpper(c) && (isLower(prev) || (prev >= '0' && prev <= '9') || (isUpper(prev) && isLower(key[i + 1] ?? '')))
+    if (breaks && word.length > 0) {
+      words.push(word)
+      word = ''
+    }
+    word += c
+  }
+  if (word.length > 0) words.push(word)
+  return words
+}
+
+function namesSecret(key: string): boolean {
+  if (SECRET_KEY_PATTERN.test(key)) return true
+  const words = nameWords(key)
+  return words.some((w, i) => {
+    if (SECRET_KEY_PATTERN.test(w) || AUTHORIZATION.test(w)) return true
+    if (i === 0) return false
+    const pair = `${words[i - 1]}_${w}`
+    return SECRET_KEY_PATTERN.test(pair) || KEY_PAIR.test(pair)
+  })
+}
+
+function closingQuote(line: string, quote: string, from: number): number {
+  for (let j = from; j < line.length; j++) {
+    if (line[j] === '\\') {
+      j++
+      continue
+    }
+    if (line[j] !== quote) continue
+    if (line[j + 1] === quote) {
+      j++
+      continue
+    }
+    return j
+  }
+  return -1
+}
+
+function stickyAt(pattern: RegExp, line: string, at: number): RegExpExecArray | null {
+  pattern.lastIndex = at
+  return pattern.exec(line)
+}
+
+function assignmentSpans(line: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  let run: [number, number] = [-1, -1]
+  let budget = 2 * line.length + 1024
+  let toEnd = false
+  const valueAt = (start: number, operator: string): void => {
+    const prefix = stickyAt(QUOTE_PREFIX, line, start)
+    const open = prefix !== null ? start + prefix[0].length : start
+    const quote = line[open] ?? ''
+    if (QUOTES.has(quote)) {
+      const closing = closingQuote(line, quote, open + 1)
+      const end = closing >= 0 ? closing : line.length
+      budget -= end - open
+      if (budget < 0 || closing < 0) {
+        spans.push([open + 1, line.length])
+        toEnd = true
+      } else if (end > open + 1) {
+        spans.push([open + 1, end])
+      }
+      return
+    }
+    if (COMPARISON.has(operator)) return
+    if (start < run[0] || start >= run[1]) {
+      const value = stickyAt(UNQUOTED, line, start)
+      if (value === null) return
+      run = [start, start + value[0].length]
+    }
+    const word = run[1] - start <= 9 ? line.slice(start, run[1]) : ''
+    if (TYPE_WORD.test(word)) return
+    let end = run[1]
+    if (SCHEME_VALUE.test(word)) {
+      const next = stickyAt(NEXT_WORD, line, end)
+      if (next !== null) end += next[0].length
+    }
+    spans.push([start, end])
+  }
+  for (const m of line.matchAll(everywhere(NAME))) {
+    if (toEnd) break
+    if (!namesSecret(m[0])) continue
+    const after = m.index + m[0].length
+    const typed = stickyAt(TYPED, line, after) ?? stickyAt(DECLARED, line, after)
+    if (typed !== null) valueAt(after + typed[0].length, '=')
+    const plain = stickyAt(OPERATOR, line, after)
+    if (plain !== null) valueAt(after + plain[0].length, plain[1]!)
+  }
+  return spans
+}
+
+function patternSpans(line: string, pattern: RegExp, offset: number, spans: Array<[number, number]>): void {
+  for (const m of line.matchAll(everywhere(pattern))) if (m[0].length > 0) spans.push([offset + m.index, offset + m.index + m[0].length])
+}
+
+function secretSpans(line: string, extra: ReadonlyArray<ExtraPattern>): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  for (const pattern of LINE_VALUE_PATTERNS) patternSpans(line, pattern, 0, spans)
+  const content = line.endsWith('\r') ? line.slice(0, -1) : line
+  const diffLine = /^[-+ ]/.test(content)
+  for (const { pattern } of extra) {
+    patternSpans(content, pattern, 0, spans)
+    if (diffLine) patternSpans(content.slice(1), pattern, 1, spans)
+  }
+  for (const span of assignmentSpans(line)) spans.push(span)
+  for (const m of line.matchAll(LOGIN_IN_ADDRESS)) spans.push([m.index + 3, m.index + 3 + m[1]!.length])
+  return spans
+}
+
+function maskSpans(line: string, spans: Array<[number, number]>): string {
+  const merged: Array<[number, number]> = []
+  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1)
+    if (last !== undefined && start <= last[1]) last[1] = Math.max(last[1], end)
+    else merged.push([start, end])
+  }
+  const pieces: string[] = []
+  let at = 0
+  for (const [start, end] of merged) {
+    pieces.push(line.slice(at, start), MASK_PLACEHOLDER)
+    at = end
+  }
+  pieces.push(line.slice(at))
+  return pieces.join('')
+}
+
+function keyMarker(line: string, word: 'BEGIN' | 'END'): boolean {
+  const open = `-----${word} `
+  for (let at = line.indexOf(open); at >= 0; at = line.indexOf(open, at + 1)) {
+    const from = at + open.length
+    const close = line.indexOf('-----', from)
+    if (close < 0) return false
+    const label = line.slice(from, close)
+    if (label.includes('PRIVATE KEY') && KEY_LABEL.test(label)) return true
+  }
+  return false
+}
+
+function keyBody(line: string): boolean {
+  return KEY_BODY.test(line.replace(/^[-+ ]/, '').trim())
+}
+
+export function maskSecretText(text: string, extra: ReadonlyArray<ExtraPattern> = []): { text: string; lines: number[] } {
+  const masked: number[] = []
+  let inKey = false
+  const out = text.split('\n').map((line, i) => {
+    if (inKey && !keyMarker(line, 'END') && !keyBody(line)) inKey = false
+    if (inKey || keyMarker(line, 'BEGIN')) {
+      inKey = !keyMarker(line, 'END')
+      masked.push(i + 1)
+      return MASK_PLACEHOLDER
+    }
+    const spans = secretSpans(line, extra)
+    if (spans.length === 0) return line
+    masked.push(i + 1)
+    return maskSpans(line, spans)
+  })
+  return { text: out.join('\n'), lines: masked }
+}
+
 export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = []): DiffScanner {
   const findings: SecretFinding[] = []
   let currentFile: string | null = null

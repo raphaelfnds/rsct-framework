@@ -12,6 +12,110 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The auditor's configuration on the developer's machine** (#166, ADR-062). `rsct-mcp auditor set`, in the
+  developer's own terminal, points RSCT at the model that will audit the agent's work: an OpenAI-compatible
+  API (OpenAI, Groq, Together, xAI, DeepSeek, or Ollama and LM Studio on this machine) or the Anthropic API.
+  It reads the key hidden, sends one fixed request with no project data, and saves to `~/.rsct/keys/auditor/`
+  only when the answer is a valid verdict. `show`, `test` and `off` complete it. A configuration is used only
+  after the developer approves it in an OS dialog that shows every field and a fingerprint of the key. Nothing in
+  a project uses it yet.
+- **The auditor in a project** (#166, ADR-063). `"auditor": { "enabled": true }` in `.rsct.json` turns it on for
+  the project; `tiers` chooses the tiers it covers (default `small`, `standard`, `complex`), `local_only` accepts
+  only an auditor on `localhost` or on a host marked as local in `rsct-mcp auditor set` (a remote one falls with
+  no approval window), and `require_eval` only a model that passed the evaluation set. The agent's Edit/Write
+  cannot switch it off or loosen it, and a plan token never covers a commit that does (`auditor_changed`). With it
+  on, the V records the master plan, the code start refuses another one (`auditor_plan_changed`) and freezes the
+  plan in signed records under `.rsct/auditor/`, and `rsct_load_context` says whether this machine's configuration
+  is approved. `/rsct-setup` adds `.rsct/auditor/` to the `.gitignore` block, and `/rsct-uninstall` removes the
+  folder unless linked worktrees of the repository use it.
+- **The auditor audits the phase** (#166, ADR-063). `rsct_auditor_run` picks the role from the phase (`pm` at the
+  end of V, `qa` at the end of T, `reviewer` at the end of REVIEW), builds the package from the rules read at
+  HEAD, the governance and contracts of the universe's fetched default branch (or Notion), the plan and the
+  change, masks credentials, withholds private files, and records a signed verdict. A finding blocks only when it
+  quotes a rule word for word, and the next audit says whether each earlier block was resolved. When the auditor
+  cannot do the role, the work goes on: RSCT records the fall, tells the developer through `rsct_load_context`,
+  and `rsct_auditor_self_review` hands the agent the role and a selection of the rules to do it itself, recorded
+  as such. A failed call names its cause in the record: a 402 is `credits`, a 504 or 524 `gateway_timeout`, and a
+  call that runs out of time after a 429, 503 or 529 asked it to wait, when the waits and the tries before them
+  took more than a tenth of the time limit, keeps that answer (`rate` or `unavailable`) (ADR-062 item 7, ADR-065
+  item 6). The catalog goes from 43 to 45 tools.
+- **The phases wait for the auditor** (#166, ADR-063). With the auditor on and the tier covered, the V, the T
+  and the REVIEW close only with the role's record for the plan or change as it is now
+  (`auditor_verdict_missing`, `auditor_rejected`), and the REVIEW also needs the `qa` of the change it started
+  from. A role passes with an approving verdict, the developer's release in a dialog (`rsct_auditor_release`),
+  or the agent's own review after the auditor and the subagent failed. The code start needs the `pm` for the
+  plan it freezes, and a plan that changes after it refuses the later phases (`auditor_plan_changed`). A plan
+  token covers a commit only when each file is in a change of the current task the reviewer approved or the
+  developer released, and neither its qa nor its reviewer was the agent's own (`auditor_unreviewed`). Records
+  RSCT did not sign are set aside and stop letting a phase through, and rejections are kept in the key folder
+  too. The falls and what was set aside appear in the next phase dialog. The catalog goes from 45 to 46 tools.
+- **An integration waits for the acceptance of its plan** (#166, ADR-063). With the auditor on, a commit of a
+  task with a frozen plan or spec gets the line `RSCT-Plan: sha256:<plan hash>`, written by RSCT (a message that brings
+  its own is refused: `plan_trailer_in_message`). A merge, a push to a branch and a rebase or squash of a
+  protected branch need the auditor's acceptance of each plan whose commits they bring beyond the remote default
+  branch: `rsct_auditor_run` with `role: 'acceptance'` and `source` audits the frozen plan against what the
+  integration delivers. With no verdict the integration is refused (`auditor_acceptance_missing`); a rejection
+  is refused too (`auditor_acceptance_rejected`) unless `override_auditor_acceptance` takes it to the developer's
+  dialog, which never covers a missing verdict. A push to a working branch skips a plan that is still open, and
+  says so in the dialog. When the auditor cannot run, the agent's own review counts, said as such.
+- **The auditor subagent** (#166, ADR-064). Where the project has the subagent mode and the machine auditor
+  cannot do a role, `rsct_auditor_run` answers `subagent` with a one-time code: the agent starts the
+  `rsct-auditor` subagent with that code as its whole prompt, the subagent reads the package with
+  `rsct_auditor_package` and answers with `rsct_auditor_verdict`, and the verdict is recorded at level 2 and
+  locks like the auditor's. Three hooks check that only that subagent, started with that code, reads and
+  answers, and that no message reaches it while it works. A failure never stops the work: the code expires
+  after 30 minutes, the agent can declare the failure (`subagent_failed`, shown to the developer as declared),
+  and every cause falls to the agent's own review, named. Once a subagent read the package of a change, a stop
+  with no verdict leaves that change to the agent's own review. `rsct-mcp auditor subagent --context <tokens>`
+  declares the subagent's context, used once the developer approves it in a dialog. With the audit log on,
+  every auditor record is copied there. The catalog goes from 46 to 48 tools.
+- **`/rsct-setup` asks about the auditor once and installs its subagent mode** (#166, ADR-064). While
+  `.rsct.json` has no `auditor` key, setup asks whether to turn the auditor on and records the answer, a "no"
+  included. With the auditor on, here, in a folder above or at `HEAD`, setup copies the three hook scripts,
+  writes `.claude/agents/rsct-auditor.md` from the `dist/agents/rsct-auditor.md` the package now ships, and
+  then registers the three hooks; with it off, it removes them, but keeps the scripts while an entry is left
+  in `.claude/settings.local.json`. A definition that was edited, was not written by RSCT or is a link is kept,
+  and setup says how to get the shipped one back. When a `.rsct.json` or git cannot be read, setup changes
+  nothing and names the file or the step. `/rsct-uninstall` removes the hooks and the definition RSCT wrote,
+  and keeps the others.
+- **The evaluation set, and `require_eval` that can be met** (#166, ADR-065).
+  `rsct-mcp auditor eval [--role <role>]`, in the developer's own terminal, sends the approved auditor 20 public
+  cases per role built into RSCT (10 that break a rule, 10 clean, two of each kind with the rule buried in a long
+  document), built the same way as a real audit and never the project's code. A role passes when, summed over
+  every complete round (a round cut short counts only once it ends), the model catches at least 8 of every 10
+  violations and blocks at most 1 of every 10 clean cases; the results stay in `~/.rsct/keys/auditor/eval.json`
+  (50 entries at most; a run names the one it drops), and `show` prints the state of each role. A project with
+  `require_eval` uses the auditor only in a role it passed, and falls with `not_measured`, `eval_failed` or
+  `eval_stale` otherwise; every verdict records `eval`. A case that does not fit the context window counts against
+  the model, so a role needs about 27,700 to 28,150 tokens of context, by role. The bar was tested with a fake
+  provider only, not against a real model. A case usually takes one call from the daily limit and can take up to
+  four; the run starts only with two per case left: with the default 50, one role a day. A timeout, a gateway that
+  gave up waiting (504 or 524), a rejection by the server (400, 413, 422, or a status RSCT gives no meaning of its
+  own) or a reply with no answer RSCT can read in it (not JSON, or JSON with no answer, such as a gateway's
+  `200 {"error": …}`) is checked with the fixed request of `rsct-mcp auditor test`, so a network or server that
+  fails every call stops the run instead of failing the model; an answer outside the schema, too large, cut short
+  or refused counts against the model without it; a 429 that ran out of time after it asked to wait, when the
+  waits and the tries before them took more than a tenth of the time limit, stops the run as the rate limit, and a
+  503 or 529 as a server error (otherwise the time out is checked like any other); and a run stops before the next
+  call when the approval goes (`off`, a `set` that saves). The approval window says that its Yes covers the audits
+  and the evaluation, and what a No does in each.
+
+### Changed
+
+- **A lock RSCT leaves behind expires by the time written inside it** (#166, ADR-064). The locks of the auditor
+  and of the saved Notion list hold the time they were taken, and a lock older than 30 seconds by that time is
+  taken over, also when its file time is ahead or behind, as across the WSL boundary; a lock from an older
+  version keeps the file-time rule. One process at a time takes over a dead lock, under a guard file
+  (`<lock>.break`). A busy auditor record names its lock file.
+- **WSL coverage of #166 is simulated.** The auditor's parts run on real Linux, Windows (Git Bash) and macOS
+  runners; the conditions of WSL (a root through a link, a Windows root written with other slashes and case, a PATH without
+  `node` or with one that fails, `core.autocrlf=true`, a lock whose file time disagrees with its own) are
+  simulated there. Nothing was run on a real WSL machine; what stays unmeasured is listed in ADR-064.
+- **Upgrading:** when a release changes the evaluation set or the auditor's instructions, its notes say so, and
+  `rsct-mcp auditor eval` must run again; until then a project with `require_eval` falls with `eval_stale`.
+
 ## [2.32.0] - 2026-12-20
 
 ### Added

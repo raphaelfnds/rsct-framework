@@ -58,7 +58,7 @@ describe('comment-sweep git reads', () => {
     ])
     expect(readHeadContent(r, 'a.ts')).toBeNull()
     git(root, 'add', 'a.ts')
-    expect(readStagedEntries(r)).toEqual([{ path: 'a.ts', status: 'added', headBlob: null, symlink: false }])
+    expect(readStagedEntries(r)).toEqual([{ path: 'a.ts', status: 'added', headBlob: null, stagedBlob: expect.stringMatching(/^[0-9a-f]{40,64}$/), symlink: false }])
   })
 
   it('returns null outside a git repo', () => {
@@ -134,6 +134,18 @@ describe('comment-sweep git reads', () => {
     expect(predicted).toBe(readStagedBlobId(r, 'a.ts'))
   })
 
+  it('matches git add for a new CRLF file under core.autocrlf=true', () => {
+    const root = repo()
+    git(root, 'config', 'core.autocrlf', 'true')
+    write(root, 'b.ts', 'export const b = 1\r\nexport const c = 2\r\n')
+    const r = openSweepRepo(root)!
+    const predicted = readWorkingBlobIds(r, ['b.ts'])!.get('b.ts')
+    git(root, 'add', 'b.ts')
+    const stored = readStagedBlobId(r, 'b.ts')
+    expect(stored, 'the line endings were not converted, so the test proves nothing').not.toBe(git(root, 'hash-object', '--no-filters', '--', 'b.ts').trim())
+    expect(predicted, 'mutation: core.autocrlf pinned to false in the temporary index').toBe(stored)
+  })
+
   it('skips submodule gitlinks in staged and committed paths', () => {
     const root = repo()
     write(root, 'a.ts', 'x\n')
@@ -157,7 +169,7 @@ describe('comment-sweep git reads', () => {
     symlinkSync('a.ts', join(root, 'link.ts'))
     git(root, 'add', 'link.ts')
     const r = openSweepRepo(root)!
-    expect(readStagedEntries(r)).toEqual([{ path: 'link.ts', status: 'added', headBlob: null, symlink: true }])
+    expect(readStagedEntries(r)).toEqual([{ path: 'link.ts', status: 'added', headBlob: null, stagedBlob: expect.stringMatching(/^[0-9a-f]{40,64}$/), symlink: true }])
   })
 
   it('detects a filter attribute and a staged deletion', () => {

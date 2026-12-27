@@ -73,7 +73,7 @@ const PASTE_MARK = new RegExp(`${ESCAPE}\\[20[01]~`, 'g')
 const ESCAPE_SEQUENCE = new RegExp(`${ESCAPE}\\[[0-9;]*[A-Za-z~]|${ESCAPE}O.|${ESCAPE}`, 'g')
 const OPEN_ESCAPE = new RegExp(`${ESCAPE}(\\[[0-9;]*)?$|${ESCAPE}O$`)
 
-export function readHidden(input: KeyInput, prompt: TextOutput, text: string): Promise<string | null> {
+export function readHidden(input: KeyInput, prompt: TextOutput, text: string, allowed: RegExp = /^[A-Za-z0-9_]$/): Promise<string | null> {
   prompt.write(text)
   return new Promise((done) => {
     let typed = ''
@@ -101,7 +101,7 @@ export function readHidden(input: KeyInput, prompt: TextOutput, text: string): P
           typed = typed.slice(0, -1)
           continue
         }
-        if (/^[A-Za-z0-9_]$/.test(ch)) typed += ch
+        if (allowed.test(ch)) typed += ch
       }
     }
     input.setRawMode?.(true)
@@ -110,7 +110,7 @@ export function readHidden(input: KeyInput, prompt: TextOutput, text: string): P
   })
 }
 
-async function askLine(io: NotionKeyIO, text: string): Promise<string | null> {
+export async function askLine(io: { stdin: NodeJS.ReadableStream; stderr: TextOutput }, text: string): Promise<string | null> {
   const rl = createInterface({ input: io.stdin, output: io.stderr as NodeJS.WritableStream, terminal: false })
   try {
     return await new Promise<string | null>((resolve) => {

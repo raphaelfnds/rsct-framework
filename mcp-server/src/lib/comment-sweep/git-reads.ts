@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { safeGitBuffer } from '../git.js'
@@ -27,6 +27,7 @@ export interface StagedEntry {
   path: string
   status: TouchedStatus
   headBlob: string | null
+  stagedBlob: string | null
   symlink: boolean
 }
 
@@ -66,6 +67,7 @@ interface RawEntry {
   oldMode: string
   newMode: string
   oldBlob: string
+  newBlob: string
 }
 
 function readRaw(repo: SweepRepo, args: string[]): RawEntry[] | null {
@@ -81,6 +83,7 @@ function readRaw(repo: SweepRepo, args: string[]): RawEntry[] | null {
       oldMode: header[0] ?? '',
       newMode: header[1] ?? '',
       oldBlob: header[2] ?? '',
+      newBlob: header[3] ?? '',
     })
   }
   return out
@@ -113,21 +116,37 @@ export function readTouchedPaths(repo: SweepRepo): TouchedPath[] | null {
   return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 }
 
-export function readStagedEntries(repo: SweepRepo, tree: string | null = null): StagedEntry[] | null {
+function readStagedRaw(repo: SweepRepo, tree: string | null): RawEntry[] | null {
   const base = repo.headCommit ?? emptyTree(repo) ?? ''
-  const entries = readRaw(repo, tree !== null ? [base, tree] : ['--cached', ...(repo.headCommit ? [] : [base])])
+  return readRaw(repo, tree !== null ? [base, tree] : ['--cached', ...(repo.headCommit ? [] : [base])])
+}
+
+export interface StagedMode {
+  path: string
+  oldMode: string
+  newMode: string
+}
+
+export function readStagedModes(repo: SweepRepo, tree: string | null = null): StagedMode[] | null {
+  const entries = readStagedRaw(repo, tree)
+  return entries === null ? null : entries.map((e) => ({ path: e.path, oldMode: e.oldMode, newMode: e.newMode }))
+}
+
+export function readStagedEntries(repo: SweepRepo, tree: string | null = null): StagedEntry[] | null {
+  const entries = readStagedRaw(repo, tree)
   if (entries === null) return null
   return entries.filter(hasContent).map((e) => ({
     path: e.path,
     status: e.oldMode === SYMLINK_MODE && e.newMode !== SYMLINK_MODE && e.status !== 'deleted' ? 'modified' : e.status,
     headBlob: /^0+$/.test(e.oldBlob) ? null : e.oldBlob,
+    stagedBlob: /^0+$/.test(e.newBlob) ? null : e.newBlob,
     symlink: isSymlink(e),
   }))
 }
 
-export function readWorkingBlobIds(repo: SweepRepo, paths: readonly string[]): Map<string, string> | null {
-  const ids = new Map<string, string>()
-  if (paths.length === 0) return ids
+type IndexGit = (args: readonly string[]) => Buffer | null
+
+function withWorkingIndex<T>(repo: SweepRepo, paths: readonly string[], work: (git: IndexGit, failed: readonly string[]) => T | null, removed: readonly string[] = []): T | null {
   const indexOut = line(safeGitBuffer(repo.toplevel, ['rev-parse', '--git-path', 'index']))
   if (!indexOut) return null
   const realIndex = isAbsolute(indexOut) ? indexOut : join(repo.toplevel, indexOut)
@@ -148,17 +167,37 @@ export function readWorkingBlobIds(repo: SweepRepo, paths: readonly string[]): M
       '-c', 'core.safecrlf=false',
       '-c', 'core.fsmonitor=false',
     ]
-    const addPaths = (batch: readonly string[]): boolean =>
-      safeGitBuffer(repo.toplevel, [...config, '--literal-pathspecs', 'add', '-f', '--', ...batch], '', env) !== null
+    const git: IndexGit = (args) => safeGitBuffer(repo.toplevel, [...config, '--literal-pathspecs', ...args], '', env)
+    const addPaths = (batch: readonly string[]): boolean => git(['add', '-f', '--', ...batch]) !== null
     const failed: string[] = []
+    for (let i = 0; i < removed.length; i += ADD_BATCH) {
+      const batch = removed.slice(i, i + ADD_BATCH)
+      if (git(['update-index', '--force-remove', '--', ...batch]) === null) failed.push(...batch)
+    }
     for (let i = 0; i < paths.length; i += ADD_BATCH) {
       const batch = paths.slice(i, i + ADD_BATCH)
       if (addPaths(batch)) continue
-      for (const path of batch) if (!addPaths([path])) failed.push(path)
+      for (const path of batch) if (!addPaths([path]) && onDisk(repo, path)) failed.push(path)
     }
-    const listing = nulList(
-      safeGitBuffer(repo.toplevel, [...config, '--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...paths], '', env),
-    )
+    return work(git, failed)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function onDisk(repo: SweepRepo, path: string): boolean {
+  try {
+    lstatSync(join(repo.toplevel, path))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function indexBlobs(git: IndexGit, paths: readonly string[]): Map<string, string> | null {
+  const ids = new Map<string, string>()
+  for (let i = 0; i < paths.length; i += ADD_BATCH) {
+    const listing = nulList(git(['ls-files', '-s', '-z', '--', ...paths.slice(i, i + ADD_BATCH)]))
     if (listing === null) return null
     for (const record of listing) {
       const tab = record.indexOf('\t')
@@ -167,6 +206,15 @@ export function readWorkingBlobIds(repo: SweepRepo, paths: readonly string[]): M
       const path = record.slice(tab + 1)
       if (stage === '0' && blob && mode && mode !== GITLINK_MODE) ids.set(path, blob)
     }
+  }
+  return ids
+}
+
+export function readWorkingBlobIds(repo: SweepRepo, paths: readonly string[]): Map<string, string> | null {
+  if (paths.length === 0) return new Map<string, string>()
+  return withWorkingIndex(repo, paths, (git, failed) => {
+    const ids = indexBlobs(git, paths)
+    if (ids === null) return null
     for (const path of paths) {
       if (ids.has(path)) continue
       if (failed.includes(path)) continue
@@ -174,9 +222,143 @@ export function readWorkingBlobIds(repo: SweepRepo, paths: readonly string[]): M
       if (fallback) ids.set(path, fallback)
     }
     return ids
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  })
+}
+
+export interface WorkingDiff {
+  diff: string
+  binary: string[]
+  failed: string[]
+  blobs: Map<string, string>
+}
+
+const C_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
+
+function unquoteC(text: string): { value: string; rest: string } | null {
+  if (text[0] !== '"') return null
+  const bytes: number[] = []
+  for (let i = 1; i < text.length; i++) {
+    const c = String.fromCodePoint(text.codePointAt(i)!)
+    if (c === '"') return { value: Buffer.from(bytes).toString('utf8'), rest: text.slice(i + 1) }
+    if (c !== '\\') {
+      bytes.push(...Buffer.from(c, 'utf8'))
+      i += c.length - 1
+      continue
+    }
+    const next = text[i + 1] ?? ''
+    const octal = /^[0-7]{3}/.exec(text.slice(i + 1, i + 4))
+    if (octal !== null) {
+      bytes.push(Number.parseInt(octal[0], 8))
+      i += 3
+    } else if (C_ESCAPES[next] !== undefined) {
+      bytes.push(C_ESCAPES[next]!)
+      i += 1
+    } else {
+      return null
+    }
   }
+  return null
+}
+
+function sectionPath(header: string): string | null {
+  const rest = header.slice('diff --git '.length)
+  if (rest.startsWith('"')) {
+    const a = unquoteC(rest)
+    return a !== null && a.value.startsWith('a/') ? a.value.slice(2) : null
+  }
+  if (!rest.startsWith('a/') || (rest.length - 5) % 2 !== 0) return null
+  const path = rest.slice(2, 2 + (rest.length - 5) / 2)
+  return rest === `a/${path} b/${path}` ? path : null
+}
+
+function keepSections(diff: string, keep: ReadonlySet<string>): string {
+  const out: string[] = []
+  let keeping = false
+  for (const piece of diff.split(/(?<=\n)/)) {
+    if (piece.startsWith('diff --git ')) {
+      const path = sectionPath(piece.replace(/\n$/, ''))
+      keeping = path !== null && keep.has(path)
+    }
+    if (keeping) out.push(piece)
+  }
+  return out.join('')
+}
+
+const DIFF_CONFIG = ['-c', 'core.quotePath=false', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.relative=false', '-c', 'color.ui=never']
+
+function batchedDiff(git: (args: string[]) => Buffer | null, diffArgs: (batch: readonly string[], extra: readonly string[]) => string[], paths: readonly string[]): { diff: string; binary: string[] } | null {
+  const listed = [...paths].sort()
+  const binary: string[] = []
+  const parts: string[] = []
+  for (let i = 0; i < listed.length; i += ADD_BATCH) {
+    const batch = listed.slice(i, i + ADD_BATCH)
+    const stats = nulList(git(diffArgs(batch, ['--numstat', '-z'])))
+    if (stats === null) return null
+    const inBatch = new Set(batch)
+    const statPaths = stats.map((r) => r.split('\t').slice(2).join('\t'))
+    const isBinary = new Set(stats.filter((r) => r.startsWith('-\t-\t')).map((r) => r.slice(4)))
+    binary.push(...batch.filter((p) => isBinary.has(p)))
+    const textual = batch.filter((p) => !isBinary.has(p))
+    if (textual.length === 0) continue
+    const out = text(git(diffArgs(textual, ['--text', '-U3'])))
+    if (out === null) return null
+    parts.push(statPaths.every((p) => inBatch.has(p)) ? out : keepSections(out, new Set(textual)))
+  }
+  return { diff: parts.join(''), binary }
+}
+
+export function readWorkingDiff(repo: SweepRepo, paths: readonly string[], removed: readonly string[] = []): WorkingDiff | null {
+  if (paths.length === 0 && removed.length === 0) return { diff: '', binary: [], failed: [], blobs: new Map<string, string>() }
+  const base = repo.headCommit ?? emptyTree(repo)
+  if (!base) return null
+  return withWorkingIndex(repo, paths, (git, failed) => {
+    const diffArgs = (batch: readonly string[], extra: readonly string[]): string[] => [
+      ...DIFF_CONFIG, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', ...extra, base, '--', ...batch,
+    ]
+    const readable = paths.filter((p) => !failed.includes(p))
+    const done = batchedDiff(git, diffArgs, [...readable, ...removed.filter((p) => !failed.includes(p))])
+    if (done === null) return null
+    const blobs = indexBlobs(git, readable)
+    if (blobs === null) return null
+    return { diff: done.diff, binary: done.binary, failed: [...failed], blobs }
+  }, removed)
+}
+
+export interface RangeEntry {
+  path: string
+  status: TouchedStatus
+  blob: string
+  gitlink: boolean
+}
+
+const RAW_STATUS: Readonly<Record<string, TouchedStatus>> = { A: 'added', M: 'modified', T: 'modified', D: 'deleted' }
+
+export function readRangeEntries(repo: SweepRepo, base: string | null, tip: string): RangeEntry[] | null {
+  const from = base ?? emptyTree(repo)
+  if (!from) return null
+  const fields = nulList(safeGitBuffer(repo.toplevel, ['--no-replace-objects', 'diff-tree', '-r', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', from, tip]))
+  if (fields === null) return null
+  const entries: RangeEntry[] = []
+  for (let i = 0; i < fields.length; i += 2) {
+    const meta = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([AMTD])$/.exec(fields[i]!)
+    const path = fields[i + 1]
+    if (meta === null || path === undefined) return null
+    const status = RAW_STATUS[meta[5]!]!
+    const deleted = status === 'deleted'
+    entries.push({ path, status, blob: deleted ? meta[3]! : meta[4]!, gitlink: (deleted ? meta[1] : meta[2]) === GITLINK_MODE })
+  }
+  return entries
+}
+
+export function readRangeDiff(repo: SweepRepo, base: string | null, tip: string, paths: readonly string[]): { diff: string; binary: string[] } | null {
+  if (paths.length === 0) return { diff: '', binary: [] }
+  const from = base ?? emptyTree(repo)
+  if (!from) return null
+  const git = (args: string[]): Buffer | null => safeGitBuffer(repo.toplevel, ['--no-replace-objects', '--literal-pathspecs', ...args])
+  const diffArgs = (batch: readonly string[], extra: readonly string[]): string[] => [
+    ...DIFF_CONFIG, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', ...extra, from, tip, '--', ...batch,
+  ]
+  return batchedDiff(git, diffArgs, paths)
 }
 
 function verifyObject(repo: SweepRepo, spec: string): string | null {

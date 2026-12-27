@@ -21,6 +21,9 @@ import { appendAuditEntry, auditFields } from '../lib/audit-log.js'
 import { getHeadShaFull } from '../lib/git.js'
 import { computeWorkingSweep } from '../lib/comment-sweep/review.js'
 import { readRunAlone, stopPointHint } from '../lib/run-alone.js'
+import { recordReviewStart } from '../lib/auditor-locks.js'
+import { effectiveAuditor } from '../lib/auditor-project.js'
+import type { AuditorRunDeps } from '../lib/auditor-run.js'
 import {
   readPhaseState,
   type PhaseFindingsBlock,
@@ -129,7 +132,9 @@ export const phaseReviewStartTool: Tool = {
   },
 }
 
-export interface PhaseReviewStartInternal extends StartPhaseInternal {}
+export interface PhaseReviewStartInternal extends StartPhaseInternal {
+  auditorDeps?: AuditorRunDeps
+}
 
 export async function phaseReviewStartHandler(
   rawInput: unknown,
@@ -208,6 +213,10 @@ export async function phaseReviewStartHandler(
   }
 
   const persisted = result.status === 'started' && result.phase_state_written
+  if (persisted) {
+    const started = recordReviewStart(resolution.root, internal.auditorDeps)
+    if (started !== null) result.hints.push(started)
+  }
   const evidence_mix = summarizeEvidence(persisted ? declared : null)
   if (persisted && declared.length > 0) {
     result.hints.push(`Evidence: ${describeEvidenceMix(evidence_mix)}.`)
@@ -234,7 +243,7 @@ export async function phaseReviewStartHandler(
     result.hints.push(`Comment sweep: ${comment_sweep!.files.length} touched code file(s), ${remaining} still with comments, ${removed} comment(s) removed so far (each needs a disposition at _complete).`)
   }
   if (persisted && readRunAlone(readPhaseState(resolution.root).state)?.active === true) {
-    result.hints.push(stopPointHint())
+    result.hints.push(stopPointHint(effectiveAuditor(resolution.root).enabled))
   }
   return {
     ...result,
