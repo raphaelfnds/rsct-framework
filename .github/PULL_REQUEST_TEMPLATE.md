@@ -15,5 +15,5 @@
 - [ ] If the change alters what an agent should DO, it reaches installed projects: `rules/` is never overwritten on an existing install, so the instruction must also travel via `memory-templates/` or the tool's `description` text
 - [ ] Updated [CHANGELOG.md](../CHANGELOG.md) under `[Unreleased]`
 - [ ] No real client/company names or secrets introduced
-- [ ] Branch is derived (`feat/`, `fix/`, `chore/`, `docs/`) — not a direct commit to `main`
-- [ ] **Framework surfaces** — if this touches `rules/`, `prompts/`, `mcp-server/src/`, `doc-templates/` or `memory-templates/`, the cycle in [AGENTS.md](../AGENTS.md) was run: tier stated, spec approved before code, and V + REVIEW for `standard`/`complex`
+- [ ] Branch is derived (`feat/`, `fix/`, `chore/`, `docs/`, or `release/` for a release) — not a direct commit to `main`
+- [ ] **Framework surfaces** — if this touches `rules/`, `prompts/`, `mcp-server/src/`, `doc-templates/` or `memory-templates/`, the cycle in [AGENTS.md](../AGENTS.md) was run: tier stated, spec approved before code, V for `standard`/`complex`, and REVIEW at every tier

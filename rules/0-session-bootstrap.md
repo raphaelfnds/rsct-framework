@@ -134,8 +134,9 @@ For `standard` and `complex` → start with **research**:
 - Then `mcp__rsct__rsct_phase_spec_start` → §B plan → plan on disk →
   `_complete`, as above.
 
-For `complex` additionally: V phase is mandatory between spec and
-code (it also runs for `standard` — see the tier table):
+For `standard` and `complex`: the V phase is mandatory between spec and
+code (`rsct_phase_code_start` refuses without a completed V unless
+`override_verification_skip` comes with a `dev_approval`):
 - `mcp__rsct__rsct_phase_verification_start({ spec_ref,
   declared_paths, spec_claims })` after spec_complete. Pass
   `spec_claims` — the checklist can only test the claims it is
@@ -256,6 +257,29 @@ After the tests pass, review code and tests together:
   behaviour fix made during the REVIEW sends the task back through §5.
   NOTE: this REVIEW *phase* is distinct from `rsct_persona_review` (a
   stateless advisory lens).
+
+### 5c. Auditor and project memory — only when `.rsct.json` turns them on
+
+- **Auditor** (`"auditor": { "enabled": true }`, for the tiers in
+  `auditor.tiers`). Before each `_complete` of V, T and REVIEW, call
+  `mcp__rsct__rsct_auditor_run`: those phases close only with the record of
+  their role (`pm`, only for standard and complex; `qa`; `reviewer`) for the
+  plan or change as it is now
+  (`auditor_verdict_missing`, `auditor_rejected`). The code start freezes the
+  plan (after a V, only with its `pm` verdict); a plan changed after it
+  refuses the later phases (`auditor_plan_changed`). When the auditor cannot
+  do the role, do what its answer says: start the `rsct-auditor` subagent with
+  the one-time code, or, as the last resort, do the role yourself with
+  `rsct_auditor_self_review`. `rsct_auditor_package` and
+  `rsct_auditor_verdict` are that subagent's alone. Only the developer
+  releases a rejection (`rsct_auditor_release`, an OS dialog). A merge, a push
+  to a branch and a rebase or squash of a protected branch also need the
+  `acceptance` role (§C).
+- **Project memory** (`"memory": { "enabled": true }`). Call
+  `mcp__rsct__rsct_memory_search` before proposing an approach. At the end of
+  the work, call `mcp__rsct__rsct_session_record` without `dev_approval` to
+  preview the record, then with it: nothing is saved without the developer's
+  Yes in the OS dialog.
 
 ### 6. Branch protection check (§D)
 

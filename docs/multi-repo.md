@@ -70,7 +70,8 @@ universe keeps what needs version control: contracts, the app registry, diagrams
 **What goes where.** Under the Notion root page: rules, org-level decisions, and the evidence about
 servers and processes. The decisions of one project stay in that project. Keep no credentials in
 those pages, and no personal data beyond what your LGPD matrix allows: **what an agent reads there
-goes to the model of its session.**
+goes to the model of its session, and, with the auditor on, the whole governance text also goes to the
+auditor's model.**
 
 **Who does what.** People edit in Notion. The agent reads and does not write: with `rsct-mcp`
 installed, a hook refuses its Notion writes on those pages

@@ -101,9 +101,9 @@ done
 If found locally, read these files directly (no remote authorization needed):
 - `CLAUDE.md` → operational protocol §0
 - `docs/INDEX.md`
-- `docs/governance/canonical-sources-map.md`, `docs/governance/systems-inventory.md`
-  and `docs/governance/document-control.md` — only when Phase 3.0 says the governance
-  lives in the universe; with the governance in Notion they are no longer read
+- `docs/governance/canonical-sources-map.md` and `docs/governance/document-control.md`
+  — only when Phase 3.0 says the governance lives in the universe; with the governance
+  in Notion they are no longer read
 
 ### 1.3 — Current CLAUDE.md canonical source section
 ```bash
@@ -154,6 +154,14 @@ echo "  CHECKPOINT: Phase 1.5 executing canonical .rsct.json read-only inspectio
 cat .rsct.json 2>/dev/null || echo "NOT_FOUND"
 ```
 
+If it prints `NOT_FOUND`, `/rsct-setup` was not run in this project. **STOP here**,
+before the report and before any file changes: tell the developer to run
+`/rsct-setup` first, then `/rsct-universe` again. When `/rsct-setup` itself runs this
+prompt, `NOT_FOUND` means its Phase 4.4 did not write `.rsct.json`: report that to the
+developer instead, and stop. A `.rsct.json` with neither `rsct_version` nor
+`install.setup_commit_sha_before` was left by an earlier `/rsct-universe`: treat it as `NOT_FOUND`, and tell the
+developer to delete it, then run `/rsct-setup` and `/rsct-universe`.
+
 ---
 
 ## Phase 2 — Discovery report + single question block
@@ -173,7 +181,7 @@ RSCT CANONICAL SOURCE — Discovery Report
   Universe locally : [found at PATH | not found]
   CLAUDE.md section: [exists — will update | placeholder slot — will fill
                       | legacy placeholder — will migrate | not found — will create]
-  .rsct.json       : [exists | not found]
+  .rsct.json       : exists
 
 ❓ Could not discover — please answer:
   [numbered list — only what was NOT found above, e.g.:]
@@ -682,9 +690,12 @@ echo "  canonical-source sanity check OK (H1=${H1_LINE} heading=${HD_LINE})"
    is present and should be considered during uninstall.
 
    If `.rsct.json` does not exist: `01-setup.md` was not run first.
-   Recommend running it before 02 — uninstall depends on the `install` block
-   with `setup_commit_sha_before` being present. Create a minimal `.rsct.json`
-   with just the `universe` block; setup will fill in the rest on next run.
+   **Do not create one here**: RSCT rejects a `.rsct.json` without `rsct_version`
+   and `app` (`name`, `org`), as if it were not installed, and uninstall depends on
+   the `install` block with `setup_commit_sha_before` being present. **STOP** and
+   tell the developer to run `/rsct-setup` first, then `/rsct-universe` again, which
+   finishes the link. When `/rsct-setup` itself runs this prompt, report instead that
+   its Phase 4.4 did not write `.rsct.json`, and stop.
 
    **(c)** Then run this block from the project root. It checks the keys above and,
    with the governance in Notion, records the root page in `universe.notion_roots` and

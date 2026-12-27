@@ -65,7 +65,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `rsct-auditor` subagent with that code as its whole prompt, the subagent reads the package with
   `rsct_auditor_package` and answers with `rsct_auditor_verdict`, and the verdict is recorded at level 2 and
   locks like the auditor's. Three hooks check that only that subagent, started with that code, reads and
-  answers, and that no message reaches it while it works. A failure never stops the work: the code expires
+  answers, and that no message reaches it while it works. With the auditor on, the agent's Edit/Write cannot
+  change `.claude/agents/rsct-auditor.md`, nor an agent, skill or command whose front matter names
+  `rsct-auditor` (`claude_settings`). A failure never stops the work: the code expires
   after 30 minutes, the agent can declare the failure (`subagent_failed`, shown to the developer as declared),
   and every cause falls to the agent's own review, named. Once a subagent read the package of a change, a stop
   with no verdict leaves that change to the agent's own review. `rsct-mcp auditor subagent --context <tokens>`
@@ -115,6 +117,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   simulated there. Nothing was run on a real WSL machine; what stays unmeasured is listed in ADR-064.
 - **Upgrading:** when a release changes the evaluation set or the auditor's instructions, its notes say so, and
   `rsct-mcp auditor eval` must run again; until then a project with `require_eval` falls with `eval_stale`.
+
+### Fixed
+
+- **`/rsct-universe` no longer writes a `.rsct.json` that RSCT rejects.** Linking a project where `/rsct-setup`
+  never ran used to create a `.rsct.json` with only the `universe` block, which RSCT reads as not installed (no
+  `rsct_version`, no `app`). The link step now stops before the report and before any change, and asks for
+  `/rsct-setup` first; in a folder without `.rsct.json`, a new universe is still created and the link waits. A
+  `.rsct.json` with neither `rsct_version` nor `install.setup_commit_sha_before`, left by an earlier run, now stops `/rsct-setup` and
+  `/rsct-universe` with the way out: delete it, run `/rsct-setup`, then `/rsct-universe` again.
+- **`/rsct-setup` states the commit message limit as it is enforced:** `commit_message_max_lines` (default 15)
+  counts the non-empty lines of the whole message `rsct_request_commit` receives, subject and trailers included, not only the body.
+- **The documentation matches 2.33.0:** what leaves the machine (the update check, the Notion API, the auditor's
+  address, and the git and `gh` calls RSCT makes), where the keys live, the auditor and the project memory in the
+  setup and in a task, the hooks of the auditor, and the gates of the code start.
+- **The rules and memory templates RSCT installs describe 2.33.0:** what RSCT sends over the network and that
+  the agent must never read its keys (§E), the auditor and the project memory in a task (§0), the auditor's acceptance,
+  the `RSCT-Plan` line and what a plan token never covers (§C), the three artifacts of §H, and the V as mandatory in
+  the `standard` and `complex` tiers. A project set up earlier receives them when `/rsct-setup` runs again, except
+  a copy edited after install or one RSCT cannot prove it wrote: setup lists those, replaces such a rule section
+  only when the developer names it, and such a memory file only after the developer deletes it and runs
+  `/rsct-setup` again.
 
 ## [2.32.0] - 2026-12-20
 

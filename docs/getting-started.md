@@ -56,7 +56,9 @@ From inside any project on the machine:
 
 At a goal level, `/rsct-setup`:
 
-1. **Discovers** your stack (a handful of questions).
+1. **Discovers** your stack (a handful of questions). With `rsct-mcp`, it also asks
+   once whether to turn on the project memory and the auditor (see below); the
+   answers go in `.rsct.json`, a "no" included.
 2. **Shows you a plan** you must approve before anything is written.
 3. **Writes** the governance files (see below).
 4. **Offers** — only if relevant — to connect or create an org universe and to
@@ -72,12 +74,23 @@ updates what changed.
 | `CLAUDE.md` | The governance rules the AI reads at session start, plus five conduct rules (§I–§M: critical review, short answers, questions in the chat, verify before claiming, an RSCT reference in commits, ADRs and issues). All five are on; setup asks once which to switch off, and later you can ask in the chat to switch any of them off or on. |
 | `documentation/` | Roadmap, requirements, architecture, decisions, knowledge, and impact templates you fill over time. Start with the roadmap: plans name its items. |
 | `.rsct.json` | Project config — protected branches, topology, the `install` block (the uninstall marker). |
-| Memory entries | Under `.claude/projects/.../memory/` — durable facts for the agent. |
-| `.claude/settings.json` | The SessionStart sanitizer hook and the three PreToolUse guards — edit scope, terminal and Notion governance (only if you opted into `rsct-mcp`). |
+| `.claude/settings.json` | The SessionStart sanitizer hook and the three PreToolUse guards — edit scope, terminal and Notion governance (only if you opted into `rsct-mcp`). With the auditor on, three more: two PreToolUse and one SubagentStart. The `Read(~/.rsct/keys/**)` entry in `permissions.deny`. |
 | `.gitignore` | A marker-wrapped block for the branch-local plan-tracking files. |
-| `.rsct/scripts/` | The four enforcement scripts the hooks above point at. |
+| `.rsct/scripts/` | The four enforcement scripts the hooks above point at, and the auditor's three when it is on. |
+| `.claude/agents/rsct-auditor.md` | Only with the auditor on: the Claude Code subagent that does the auditor's role when the model your machine names cannot. |
 | `.mcp.json` | Only when you chose the project registration scope at install time. Setup also approves it for you, in `.claude/settings.local.json` — a `.mcp.json` does not spawn until approved. |
 | `CONVENTIONS.md` | Optional, and only if you say yes — the standing code conventions. |
+
+Outside the repo, setup also writes memory entries — durable facts for the agent —
+under `~/.claude/projects/<project>/memory/`, where Claude Code keeps each project's
+memory.
+
+**Project memory and auditor.** What each one changes in a task is under
+[What RSCT does to a task](#what-rsct-does-to-a-task). For the auditor to use a model
+of your choice, run `rsct-mcp auditor set` once on each machine, in your own terminal;
+until then the role falls to the `rsct-auditor` subagent, then to the agent's own
+review. See
+[the auditor on this machine](../mcp-server/README.md#the-auditor-on-this-machine--rsct-mcp-auditor-166).
 
 Setup also creates a `chore/sync-rsct-rules` branch to hold the changes, so nothing
 lands on your protected branch.
@@ -87,22 +100,45 @@ can remove it cleanly, ask before touching a generated file you edited by hand, 
 list what it keeps. A `CLAUDE.md` you already have is never replaced: setup adds its
 sections between markers and leaves your text where it is.
 
-### One thing that leaves your machine
+### What leaves your machine
 
-Setup prints a short notice about it, and it is the only request RSCT sends by itself
-(git also reaches the remotes you configured, the [universe](multi-repo.md#keeping-the-universe-up-to-date)'s
-included, and `gh` reaches GitHub when you ask for an issue):
-once a day, at session start, it asks GitHub for the **latest release tag** so it can
-tell you a new version — a security patch, say — exists. Unauthenticated, cached,
-suggestion-only: nothing is downloaded or installed for you.
+Setup prints a short notice about the update check, the only request RSCT sends in
+every project: once a day, at session start, it asks GitHub for the **latest release
+tag** so it can tell you a new version — a security patch, say — exists.
+Unauthenticated, cached, suggestion-only: nothing is downloaded or installed for you.
 
-**No project data, no code, no file names, no telemetry.** GitHub sees your IP, the
+**The update check carries no project data, no code, no file names, no telemetry.** GitHub sees your IP, the
 time, and a `User-Agent` naming RSCT and the version you run.
 
 To turn it off, set `RSCT_UPDATE_CHECK=off` in your environment, or ask Claude to
 call `rsct_status` with `update_check:"off"`. To refuse just one release, Claude
 records that with `decline_update:"<tag>"` and a newer one asks again. Full detail in
 [README § Update check](../README.md#update-check-what-leaves-your-machine-and-how-to-turn-it-off).
+
+The others leave only when a project or a command calls for them:
+
+- **Git and `gh`.** In a project linked to a
+  [universe](multi-repo.md#keeping-the-universe-up-to-date) that has a remote, RSCT
+  runs `git fetch` there at session start and, in a multi-repo project, before each
+  commit, push and merge — read-only, and only after you approve that address in a
+  dialog. A push is sent after your Yes (before its dialog, a `git push --dry-run` when a
+  protected branch has no remote-tracking ref); `gh` reaches GitHub when you ask for an issue (to read its labels and types,
+  then to create it) and when `/rsct-universe` links a project with remote-only access
+  (to read the universe's `.universe.json`).
+- **Notion**, when the org keeps its governance there: RSCT reads it from
+  `api.notion.com` with the key you saved with `rsct-mcp notion-key`.
+- **The auditor's model**, with the auditor on: the project documents (roadmap,
+  requirements, decisions, architecture, business rules, anti-decisions, `CONVENTIONS.md`), the
+  universe's governance and `contracts.json` (the Notion text when governance lives there), the plan and the change
+  (with the project memory on, also the recorded facts that match it), lines that look
+  like credentials masked and `.env*` or key files by name only
+  ([full list](../SECURITY.md#network-behaviour)), go to the address set with
+  `rsct-mcp auditor set` — over `https`, or `http` only for `localhost` or a host you
+  mark as local, which can be another machine on your network that then receives them
+  unencrypted. With the `rsct-auditor` subagent, RSCT opens no connection for it: the
+  package goes to the model your Claude Code session already uses (with the governance in Notion, it is still built from a read of
+  `api.notion.com`; if the auditor of the machine was tried first and failed after the
+  call, the package may already have reached its address too).
 
 ## First-project walkthrough (5 minutes)
 
@@ -169,6 +205,22 @@ Before that, the **Specification** phase closes only when `plan_<slug>.md` is on
 at every tier above `trivial`, and says in one line which item of
 `documentation/roadmap.md` it advances or completes, or that it is outside the roadmap
 and why. You see that line in the approval dialog.
+
+**With the auditor on**, for a task whose tier it covers (`small`, `standard` and
+`complex` by default), V, T and REVIEW close only with the verdict of the matching
+role (`pm`, only in `standard` and `complex`; `qa`; `reviewer`) on the plan or change as
+it is now, and in `standard` and `complex` the Code phase needs the `pm` verdict for the
+plan it freezes. A commit of a task with a plan file
+carries an `RSCT-Plan:` line that RSCT writes, and a merge, a push to a protected branch (to another branch, only for a plan with no open items), and a rebase or squash of a protected branch
+need the `acceptance` of each plan whose commits they
+bring. Only you release a rejection, in a dialog. When the auditor cannot run, the
+`rsct-auditor` subagent and then the agent's own review take the role, said as such:
+a failure of the auditor never stops the work.
+
+**With the project memory on**, the agent searches `documentation/knowledge/` and the
+earlier session records before it proposes, can offer a short record of the session,
+saved on your machine only after your Yes, and asks you before it writes a decision, a
+knowledge file or a Claude Code memory entry.
 
 ## Next steps
 

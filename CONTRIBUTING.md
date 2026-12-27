@@ -159,31 +159,61 @@ files, so without it a **newly added** artifact (a new `tsup` entry, say) would
 pass the check while never being committed — CI green, users installing without
 the file.
 
-The four bundles are tracked with mode `100755`. They carry a shebang and are
-what `package.json` `bin` points at, so executable is the correct mode — and it
+Every JavaScript bundle — one per `entry` in `mcp-server/tsup.config.ts` — is
+tracked with mode `100755`. Each carries a shebang (`dist/index.js` is what
+`package.json` `bin` points at), so executable is the correct mode — and it
 has to be recorded in the index, because `git diff` compares mode as well as
 content: `tsup` on Linux sets the execute bit, Windows git does not track it, and
 without an agreed mode the CI check fails on a byte-identical build. If you ever
-add a `dist/` entry, mark it too: `git update-index --chmod=+x <path>`.
+add a `dist/` bundle, mark it too: `git update-index --chmod=+x <path>`. The one
+exception is `dist/agents/rsct-auditor.md`, the auditor subagent's definition
+written by the config's `onSuccess` step: it is text, not a program, and stays
+`100644`.
 
 ---
 
 ## Branches, commits, and PRs
 
 - **Never commit to `main` directly.** Derive a branch: `feat/…`, `fix/…`,
-  `chore/…`, or `docs/…`.
+  `chore/…`, or `docs/…` (`release/X.Y.Z` for a release, see below).
 - Merge with **`--no-ff`** so each change keeps a merge commit.
 - User-facing changes get an entry in [CHANGELOG.md](CHANGELOG.md) under
-  `[Unreleased]`. Substantial changes are tracked with a **CAP-NN** number
-  (see the changelog history for the convention).
+  `[Unreleased]`. Substantial changes are tracked by their GitHub issue: the
+  commit subject ends with `(#NNN)` (e.g. `feat(mcp): … (#166)`), and a design
+  decision is recorded as an `ADR-NNN` in [docs/decisions.md](docs/decisions.md).
+  The `CAP-NN` numbers in older changelog entries are the previous convention.
 - When bumping the product version, the single edit point is **`/VERSION`** at
   the repo root (issue #7). Edit `/VERSION`, then run `npm run sync-version` from
   `mcp-server/` — it regenerates `src/lib/version.ts` and updates
   `package.json` + `package-lock.json` in lockstep. **Do NOT hand-edit
   `version.ts`** (it is derived — the `version-source.test.ts` parity test catches
-  drift). The marker **schema id** (`v=1.0.0`) is a SEPARATE axis: it keys marker
+  drift). Then rebuild `dist/`: `dist/index.js` and `dist/agents/rsct-auditor.md`
+  embed the version, so `verify:dist` fails on a bump that was not rebuilt. The
+  marker **schema id** (`v=1.0.0`) is a SEPARATE axis: it keys marker
   idempotency, stays frozen across releases, and is NOT bumped with the version.
 - Open a PR against `main`. Fill in the PR checklist.
+
+## Releases
+
+A release is its own PR, opened once the feature PRs it ships are merged:
+
+1. Derive `release/X.Y.Z` from an up-to-date `main`.
+2. Make three commits, in this order:
+   - `docs: date the X.Y.Z CHANGELOG section` — a `## [X.Y.Z] - YYYY-MM-DD`
+     heading right under `## [Unreleased]`, which stays, empty;
+   - `chore(release): X.Y.Z` — `/VERSION` plus what `npm run sync-version`
+     changes (`mcp-server/package.json`, `mcp-server/package-lock.json`,
+     `mcp-server/src/lib/version.ts`), nothing else;
+   - `chore(dist): build X.Y.Z on Linux` — the rebuilt `dist/`; the subject says
+     which bundles came out byte-identical to the last merge on `main`.
+3. Title the PR `RSCT Framework X.Y.Z — <one-line summary> (#<issue>)`; its body
+   says what changes, the direction (stricter or looser), the tests run on each
+   OS and how to upgrade. Merge it with a merge commit once the CI matrix is green.
+4. Tag the merge commit with the annotated tag `vX.Y.Z` (message
+   `RSCT Framework X.Y.Z`) and push the tag.
+5. Publish a GitHub release from that tag, named
+   `RSCT Framework vX.Y.Z — <summary>`, whose notes are the dated CHANGELOG
+   section.
 
 ## Tests
 

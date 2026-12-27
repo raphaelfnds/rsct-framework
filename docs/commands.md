@@ -32,7 +32,10 @@ required to start. If the project is linked to a universe, the universe is read
 (never written) unless you explicitly consent to register this app.
 
 **What it does (goal level).**
-1. Discovers your stack and project facts (a handful of questions).
+1. Discovers your stack and project facts (a handful of questions). With the MCP
+   companion, it asks once whether to turn on the project memory and the auditor, and
+   records each answer in `.rsct.json` (`memory`, `auditor`), a "no" included, so the
+   question does not come back.
 2. Presents a plan you must approve before any file is written.
 3. Writes the governance artifacts (below).
 4. If a universe is linked and this app is not yet registered, offers
@@ -45,9 +48,10 @@ required to start. If the project is linked to a universe, the universe is read
    universe's `contracts.json`; you review and commit the universe yourself. See
    [Multi-repo & contracts](multi-repo.md).
 
-**Outputs (in this app repo).** `CLAUDE.md`, `documentation/`, `.rsct.json`,
-memory entries under `.claude/projects/.../memory/`, and — if you opted into the
-MCP companion — the enforcement hooks in `.claude/settings.json`. When a
+**Outputs (in this app repo).** `CLAUDE.md`, `documentation/`, `.rsct.json`, and —
+if you opted into the MCP companion — the enforcement hooks in `.claude/settings.json`;
+with the auditor on, also `.claude/agents/rsct-auditor.md` and its three hooks.
+Outside the repo, memory entries go under `~/.claude/projects/<project>/memory/`. When a
 universe is involved, registration writes into the **universe** repo's working
 tree (an `applications/<app>/` README + the `registered_apps[]` index); it never
 runs git there.
@@ -120,8 +124,8 @@ adjust the **org-level universe** repository (the skeleton that holds
 organization-wide governance — naming standards, the canonical-sources map, the
 `applications/` registry, and the `contracts.json` graph) **and/or** link **this**
 project to it (declaring the universe as the *canonical architectural source* the
-agent treats as authoritative over local guesses). It also asks **where the org keeps
-its governance**: in the universe, in git (the default), or in Notion. It **replaces** the former
+agent treats as authoritative over local guesses). When it creates a universe, or runs inside one, it also asks **where the org keeps
+its governance**: in the universe's git repository (the default) or in Notion. It **replaces** the former
 `/rsct-init-universe` and `/rsct-canonical-source`, which are removed on upgrade
 (their engine prompts live on internally — this command reuses them).
 
@@ -129,7 +133,8 @@ its governance**: in the universe, in git (the default), or in Notion. It **repl
 inside a universe repo to refresh the skeleton, or to change where the governance
 lives. `/rsct-setup` offers to invoke it when it detects you need a universe.
 
-**Preconditions.** RSCT installed + IDE restarted.
+**Preconditions.** RSCT installed + IDE restarted; to link an app repo, `/rsct-setup`
+already run there (without it, a new universe is created but not linked).
 
 **What it does.** Runs ONE discovery probe (org slug from the git remote or
 `app.org`, universe name, a superset path search, inside-universe + already-linked
@@ -163,8 +168,10 @@ governance in Notion, section 0 points at the root page and `.rsct.json` gains
 When creating: a new universe repository (folders + template files, a skeleton you
 own and commit).
 
-**Consent gates.** Creating a universe repo is confirmed first. It never runs git
-in the universe. Linking edits only this repo's `CLAUDE.md` + `.rsct.json`.
+**Consent gates.** Creating a universe repo is confirmed first. If you choose it, it runs `git init` and
+`git add` there; the first commit, `git remote add origin` and any push wait for a second
+explicit OK (the commit goes through `rsct_request_commit`, or you run it in your own
+terminal). Any other git call there only reads. Linking edits only this repo's `CLAUDE.md` + `.rsct.json`.
 
 **Re-run behavior.** Idempotent — every state is safe to re-run. After the org changes where
 its governance lives, run it again in every project: see
@@ -263,10 +270,14 @@ anchors:
   stamps the exact file versions it covered. **Enforced at every commit**:
   `rsct_request_commit` refuses staged code that no completed REVIEW stamped. This is
   a lexical fact about the file, checked mechanically, at every tier.
-- **Dead code** — still attested at the **integration boundary**, by the
-  `hygiene_swept` item of `pre_merge_ack` (merge, rebase/squash, push to a protected
-  branch). That check verifies **coverage** — that the carried paths were *claimed* as
-  swept — not that a sweep happened. A mechanical dead-code check waits for #76/#77.
+- **Dead code** — checked mechanically for JavaScript/TypeScript since 2.12.0:
+  `rsct_phase_review_complete` refuses a touched file that declares a symbol nothing in
+  the project references (`dead_code_remaining`), and `rsct_request_commit` scans the
+  staged bytes the same way (`dead_code_staged`), unless the REVIEW recorded you keeping
+  that symbol. Beyond what the scan covers, it is still attested at the **integration
+  boundary**, by the `hygiene_swept` item of `pre_merge_ack` (merge, rebase/squash, push
+  to a protected branch). That check verifies **coverage** — that the carried paths were
+  *claimed* as swept — not that a sweep happened.
 
 **When to use it.** In any repo, when you want a structured pass for duplication,
 scalability, or stale/loose dependencies — before committing to a refactor. Works

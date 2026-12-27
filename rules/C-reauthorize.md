@@ -175,6 +175,26 @@ open PR) does **not** require the ack — forcing an attestation there would
 only train dishonest "all true" stamps. When this branch has a plan, its dialog
 still shows whether the roadmap matches the plan's line; it never refuses for it.
 
+**Auditor acceptance and the `RSCT-Plan` line (only with
+`"auditor": { "enabled": true }` in any `.rsct.json` from the project folder to the
+repository top, in the working copy or at HEAD):** a merge, a push to a
+branch, and a rebase or squash of a protected branch need the auditor's
+acceptance of each plan whose commits they bring beyond the remote default
+branch. With no verdict the call is refused before any dialog
+(`auditor_acceptance_missing`): run `rsct_auditor_run` with
+`role: 'acceptance'` and the `source` the refusal names, one plan per call. A
+rejection is refused too (`auditor_acceptance_rejected`): fix each block in new
+commits and run the acceptance again. Pass
+`dev_approval.override_auditor_acceptance` only after you showed the developer
+the blocks and they asked to integrate despite them; the dialog lists the
+rejection, and their Yes there is the override. It never covers a missing
+verdict. A push to a non-protected branch skips a
+plan whose progress still has open items, and says so in the dialog. RSCT
+writes the `RSCT-Plan: sha256:<plan hash>` line at the end of each commit
+message of a task whose frozen plan has a plan or spec file, in a tier
+`auditor.tiers` covers; a message that brings that
+line itself is refused (`plan_trailer_in_message`), so never write it.
+
 **Plan execution modes — one-at-a-time · batch (T3):**
 
 By default, execution is **one-at-a-time**: every commit needs its own fresh
@@ -203,10 +223,24 @@ apply to commits. The batch token is **commit-only by design**. **push, merge an
 rebase ALWAYS require their own dialog** — they are outward-facing / hard to
 reverse. From the terminal, a `git pull` that is not `--ff-only` is refused (the
 developer runs it), like `git commit`, `merge` and `rebase`.
-The token **never** bypasses §D branch protection or §E secret scanning: a
+The token **never** bypasses §D branch protection, §E secret scanning or the
+multi-repo contract gate (`contract_surface`): a
 token-authorized commit on a protected branch, or one whose diff trips the
 secret scan, still rejects — fall back to a per-action `dev_approval` carrying
-the explicit override for that one commit.
+the explicit override for that one commit. With the project memory on, it never
+covers a commit that carries memory files (`documentation/knowledge/`,
+`documentation/decisions.md`, `docs/decisions.md`: `memory_changed`). It never covers a commit that switches
+the auditor off, takes a tier out of it or changes its `local_only` or
+`require_eval` (`auditor_changed`). With the auditor on, it covers a commit only when every
+file the commit carries, at those exact bytes, is in a change of the current
+task that the auditor's reviewer approved or the developer released, with
+neither its `qa` nor its `reviewer` done as the agent's own review
+(`auditor_unreviewed`). Nor does it cover a commit when a git program entry
+(a file in the hooks folder git runs, or a configured key that runs a program)
+is new or changed (`programs_changed`), or when what the contract gate reads (the universe and the
+`.rsct.json` files) changed since the last approved commit, or is read for the
+first time (`universe_changed`). A commit the token does not cover
+needs a per-action `dev_approval` and its dialog.
 
 Even under a batch token, **every commit is still individually recorded in
 `.rsct/audit.log`**, and `rsct_phase_status` shows the live token (budget used,
