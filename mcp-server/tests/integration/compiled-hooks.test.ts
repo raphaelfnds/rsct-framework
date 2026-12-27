@@ -530,7 +530,7 @@ describe('compiled auditor hooks, launched as the installed hooks', () => {
       env.HOME = home
       env.USERPROFILE = home
       const r = spawnSync(bash, ['-c', command], { input, cwd: root, env, encoding: 'utf8', timeout: 20_000 })
-      expect(r.error, `bash did not start: ${bash}`).toBeUndefined()
+      expect(r.pid, `bash did not start: ${bash} (${r.error?.message ?? 'no error'})`).toBeGreaterThan(0)
       return r
     }
     const fire = (command: string, input: string, path: string): number | null => run(command, input, path).status
