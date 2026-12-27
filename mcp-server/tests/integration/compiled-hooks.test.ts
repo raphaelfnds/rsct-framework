@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
@@ -515,20 +515,27 @@ describe('compiled auditor hooks, launched as the installed hooks', () => {
     const root = newProject(null)
     const home = sandboxHome()
     const given = bashBin()
-    const bash = isAbsolute(given) ? given : spawnSync(given, ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim()
+    const bash = process.platform === 'win32'
+      ? spawnSync(given, ['-c', 'cygpath -w "$(command -v bash)"'], { encoding: 'utf8' }).stdout.trim()
+      : isAbsolute(given) ? given : spawnSync(given, ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim()
     expect(isAbsolute(bash), `bash not found as an absolute path: ${bash}`).toBe(true)
     const empty = mkdtempSync(join(tmpdir(), 'rsct-hooks-no-node-'))
     const failing = mkdtempSync(join(tmpdir(), 'rsct-hooks-bad-node-'))
     created.push(empty, failing)
     writeFileSync(join(failing, 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
-    const fire = (command: string, input: string, path: string): number | null => {
+    const run = (command: string, input: string, path: string): SpawnSyncReturns<string> => {
       const env = hookEnv(root.replace(/\\/g, '/'))
       for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
       env.PATH = path
       env.HOME = home
       env.USERPROFILE = home
-      return spawnSync(bash, ['-c', command], { input, cwd: root, env, encoding: 'utf8', timeout: 20_000 }).status
+      const r = spawnSync(bash, ['-c', command], { input, cwd: root, env, encoding: 'utf8', timeout: 20_000 })
+      expect(r.error, `bash did not start: ${bash}`).toBeUndefined()
+      return r
     }
+    const fire = (command: string, input: string, path: string): number | null => run(command, input, path).status
+    expect(run('command -v node', '', empty).stdout.trim(), 'a node left on the PATH of the case without node').toBe('')
+    expect(run('command -v node', '', failing).stdout.trim(), 'the node that fails is not the one found').toMatch(/\/node$/)
     for (const [path, what] of [[empty, 'without node'], [failing, 'with a node that fails']] as const) {
       expect(fire(AUDITOR_AGENT_HOOK.command, agentCall('general-purpose'), path), `mutation: the registered line lets an Agent call through ${what}`).toBe(2)
       expect(fire(AUDITOR_CALLER_HOOK.command, toolCall(), path), `mutation: the registered line lets a call to the auditor's tools through ${what}`).toBe(2)
