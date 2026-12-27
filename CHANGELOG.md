@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.33.0] - 2026-12-27
+
 ### Added
 
 - **The auditor's configuration on the developer's machine** (#166, ADR-062). `rsct-mcp auditor set`, in the
@@ -138,6 +140,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a copy edited after install or one RSCT cannot prove it wrote: setup lists those, replaces such a rule section
   only when the developer names it, and such a memory file only after the developer deletes it and runs
   `/rsct-setup` again.
+
+### Security
+
+- **`hono` 4.13.18 → 4.13.28** (#193) — the open Dependabot alert, GHSA-fchq-xxfc-3c5m (hono's AWS Lambda adapters
+  put the `Host` header into the request URL), fixed in 4.13.26, and the other advisories hono lists in its release
+  notes for 4.13.23 (GHSA-656w-x92q-369m, GHSA-586x-c76g-h528, GHSA-mhwf-w6q6-q58w), 4.13.27 (GHSA-4g8q-x826-x59j,
+  GHSA-wc4m-2pcm-27j4, GHSA-35wx-x9pq-979x, GHSA-w7f3-43qv-6mx9, GHSA-j3r2-rrfw-mq2r) and 4.13.28
+  (GHSA-mw99-gmf7-9h45, GHSA-fp85-3h2p-83r3, GHSA-c3fr-c59r-vjqg). It comes in through the MCP SDK's HTTP server,
+  which `rsct-mcp` does not use (it runs over stdio). It is a dev dependency, not bundled, so it never shipped.
 
 ## [2.32.0] - 2026-12-20
 
