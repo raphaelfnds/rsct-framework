@@ -6,6 +6,7 @@ import {
 } from '../../src/tools/get-environments.js'
 import { maskIfSecret } from '../../src/lib/secrets.js'
 import { parseProperties, parseDotEnv } from '../../src/lib/env-files.js'
+import { FAKE_KEYS } from './fake-keys.js'
 
 const SAMPLE_RSCT = resolve(__dirname, '..', 'fixtures', 'sample-rsct')
 const NO_RSCT = resolve(__dirname, '..', 'fixtures', 'no-rsct')
@@ -41,9 +42,25 @@ describe('lib/secrets — maskIfSecret', () => {
     expect(maskIfSecret('innocent.field', 'secret_' + 'a'.repeat(43) + '-').masked).toBe(false)
   })
 
+  it('masks every common key shape under an innocent name, and only a whole one', () => {
+    for (const [name, key] of Object.entries(FAKE_KEYS)) {
+      expect(maskIfSecret('innocent.field', key), name).toEqual({ masked: true, value: '***MASKED***', reason: 'value-shape' })
+      expect(maskIfSecret('innocent.field', `${key} trailing`).masked, name).toBe(false)
+    }
+  })
+
+  it('masks a value under a compound name that holds a secret word', () => {
+    for (const key of ['GITHUB_TOKEN', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'DB_PASSWORD', 'githubToken', 'aws_secret_access_key', 'stripe.api-key', 'AUTHORIZATION_HEADER']) {
+      expect(maskIfSecret(key, 'opaque-value'), key).toEqual({ masked: true, value: '***MASKED***', reason: 'key-name' })
+    }
+  })
+
   it('does not mask innocent values', () => {
     expect(maskIfSecret('server.port', '8080').masked).toBe(false)
     expect(maskIfSecret('feature.flag.foo', 'true').masked).toBe(false)
+    expect(maskIfSecret('MAX_TOKENS', '1000').masked).toBe(false)
+    expect(maskIfSecret('TOKENIZER', 'bert').masked).toBe(false)
+    expect(maskIfSecret('SECRETARY_NAME', 'Ana').masked).toBe(false)
   })
 
   it('skips masking for empty values', () => {
@@ -104,7 +121,7 @@ describe('rsct_get_environments — scope=profiles', () => {
     expect(jwt?.masked).toBe(true)
   })
 
-  it('masks values matching INV-6 value-shape patterns', async () => {
+  it('masks a credential under a compound secret name in a profile file and says why', async () => {
     const out = (await getEnvironmentsHandler({
       project_root: SAMPLE_RSCT,
       scope: 'profiles',
@@ -113,7 +130,8 @@ describe('rsct_get_environments — scope=profiles', () => {
     const allEntries = (out.profiles?.files ?? []).flatMap((f) => f.entries)
     const awsKey = allEntries.find((e) => e.key === 'aws.access.key.id')
     expect(awsKey?.masked).toBe(true)
-    expect(awsKey?.mask_reason).toBe('value-shape')
+    expect(awsKey?.value).toBe('***MASKED***')
+    expect(awsKey?.mask_reason).toBe('key-name')
   })
 
   it('computes profile deltas with added + modified', async () => {

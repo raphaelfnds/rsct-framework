@@ -18,6 +18,20 @@ export const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /^ntn_[A-Za-z0-9]{40,}$/,
   /^secret_[A-Za-z0-9]{40,}$/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /^sk-ant-[A-Za-z0-9_-]{20,}$/,
+  /^sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}$/,
+  /^gh[pousr]_[A-Za-z0-9]{36}$/,
+  /^github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
+  /^ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}$/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}$/,
+  /^[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}$/,
+  /^xox[bpe][.-][A-Za-z0-9.-]{10,}$/,
+  /^xapp-[A-Za-z0-9-]{10,}$/,
+  /^AIza[0-9A-Za-z_-]{35}$/,
+  /^glpat-[A-Za-z0-9_-]{20,}$/,
+  /^npm_[A-Za-z0-9]{36}$/,
+  /^ASIA[0-9A-Z]{16}$/,
+  /^hf_[A-Za-z0-9]{30,}$/,
 ] as const
 
 export type MaskReason = 'key-name' | 'value-shape'
@@ -31,7 +45,7 @@ export interface MaskResult {
 export function maskIfSecret(key: string, value: string): MaskResult {
   if (value.length === 0) return { masked: false, value }
 
-  if (SECRET_KEY_PATTERN.test(key)) {
+  if (namesSecret(key)) {
     return { masked: true, value: MASK_PLACEHOLDER, reason: 'key-name' }
   }
 
@@ -50,6 +64,20 @@ const LINE_VALUE_PATTERNS: readonly RegExp[] = [
   /\bntn_[A-Za-z0-9]{40,}\b/,
   /\bsecret_[A-Za-z0-9]{40,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/,
+  /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{36}\b/,
+  /\bgithub_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}\b/,
+  /(?<![A-Za-z0-9_-])ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+  /\b[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}\b/,
+  /\bxox[bpe][.-][A-Za-z0-9.-]{10,}/,
+  /\bxapp-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/,
+  /\bnpm_[A-Za-z0-9]{36}\b/,
+  /\bASIA[0-9A-Z]{16}\b/,
+  /\bhf_[A-Za-z0-9]{30,}\b/,
 ] as const
 
 export type SecretFindingReason = MaskReason | 'extra-pattern'
@@ -142,13 +170,6 @@ export interface DiffScanner {
   readonly findings: SecretFinding[]
 }
 
-function maskExcerpt(line: string, matched: string): string {
-  const masked = matched.length > 0 ? line.split(matched).join(MASK_PLACEHOLDER) : line
-  return masked.length > EXCERPT_MAX_LENGTH
-    ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...`
-    : masked
-}
-
 export function scanDiffForSecrets(
   diff: string,
   extraPatterns: ReadonlyArray<ExtraPattern> = [],
@@ -225,11 +246,11 @@ function nameWords(key: string): string[] {
   return words
 }
 
-function namesSecret(key: string): boolean {
+function namesSecret(key: string, authorization = true): boolean {
   if (SECRET_KEY_PATTERN.test(key)) return true
   const words = nameWords(key)
   return words.some((w, i) => {
-    if (SECRET_KEY_PATTERN.test(w) || AUTHORIZATION.test(w)) return true
+    if (SECRET_KEY_PATTERN.test(w) || (authorization && AUTHORIZATION.test(w))) return true
     if (i === 0) return false
     const pair = `${words[i - 1]}_${w}`
     return SECRET_KEY_PATTERN.test(pair) || KEY_PAIR.test(pair)
@@ -257,7 +278,7 @@ function stickyAt(pattern: RegExp, line: string, at: number): RegExpExecArray | 
   return pattern.exec(line)
 }
 
-function assignmentSpans(line: string): Array<[number, number]> {
+function assignmentSpans(line: string, isName: (name: string) => boolean = namesSecret): Array<[number, number]> {
   const spans: Array<[number, number]> = []
   let run: [number, number] = [-1, -1]
   let budget = 2 * line.length + 1024
@@ -295,7 +316,7 @@ function assignmentSpans(line: string): Array<[number, number]> {
   }
   for (const m of line.matchAll(everywhere(NAME))) {
     if (toEnd) break
-    if (!namesSecret(m[0])) continue
+    if (!isName(m[0])) continue
     const after = m.index + m[0].length
     const typed = stickyAt(TYPED, line, after) ?? stickyAt(DECLARED, line, after)
     if (typed !== null) valueAt(after + typed[0].length, '=')
@@ -374,6 +395,61 @@ export function maskSecretText(text: string, extra: ReadonlyArray<ExtraPattern> 
   return { text: out.join('\n'), lines: masked }
 }
 
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|cs|php|rs|swift|scala|c|cc|cpp|h|hpp|dart|lua|exs?|vue|svelte)$/i
+const SCHEME_WITH_WORD = /^(?:bearer|basic|token)[ \t]+\S/i
+const REFERENCE = /^(?:\$\{|\$\(|\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$)/
+const SECRET_WORD_HINT = /secret|key|token|password|bearer|credential|authorization/i
+const AUTHORIZATION_HINT = /authorization/i
+let lineValuesEverywhere: RegExp[] | null = null
+
+function stringPositions(line: string): Uint8Array {
+  const inside = new Uint8Array(line.length + 1)
+  let quote = ''
+  for (let i = 0; i < line.length; i++) {
+    inside[i] = quote === '' ? 0 : 1
+    const c = line[i]!
+    if (c === '\\') {
+      if (i + 1 < line.length) inside[i + 1] = quote === '' ? 0 : 1
+      i++
+      continue
+    }
+    if (quote === '' && QUOTES.has(c)) quote = c
+    else if (c === quote) quote = ''
+  }
+  inside[line.length] = quote === '' ? 0 : 1
+  return inside
+}
+
+function namesOnlyAuthorization(name: string): boolean {
+  return !namesSecret(name, false) && namesSecret(name)
+}
+
+function literalSecretAssigned(file: string, line: string): boolean {
+  if (!SECRET_WORD_HINT.test(line)) return false
+  const code = CODE_FILE.test(file)
+  let inside: Uint8Array | null = null
+  const literal = ([start, end]: [number, number]): boolean => {
+    const value = line.slice(start, end)
+    if (REFERENCE.test(value) || TYPE_WORD.test(value)) return false
+    if (!code) return true
+    if (QUOTES.has(line[start - 1] ?? '')) return !value.includes('${')
+    inside ??= stringPositions(line)
+    return inside[start] === 1
+  }
+  if (assignmentSpans(line, (name) => namesSecret(name, false)).some(literal)) return true
+  if (!AUTHORIZATION_HINT.test(line)) return false
+  return assignmentSpans(line, namesOnlyAuthorization).some((span) => SCHEME_WITH_WORD.test(line.slice(span[0], span[1])) && literal(span))
+}
+
+function lineExcerpt(line: string, shown: readonly string[], extra: ReadonlyArray<ExtraPattern>): string {
+  const spans = secretSpans(line, extra)
+  for (const text of shown) {
+    for (let at = line.indexOf(text); at >= 0; at = line.indexOf(text, at + 1)) spans.push([at, at + text.length])
+  }
+  const masked = spans.length > 0 ? maskSpans(line, spans) : line
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked
+}
+
 export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = []): DiffScanner {
   const findings: SecretFinding[] = []
   let currentFile: string | null = null
@@ -391,43 +467,42 @@ export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = [
   }
 
   const scanAddedLine = (file: string, lineNumber: number, content: string): void => {
-    let valueShapeHit = false
-    for (const pattern of LINE_VALUE_PATTERNS) {
-      const m = pattern.exec(content)
-      if (m) {
-        found({ file, line_number: lineNumber, reason: 'value-shape', excerpt: maskExcerpt(content, m[0]) }, content)
-        valueShapeHit = true
-        break
+    const shown: string[] = []
+    let shape = false
+    LINE_VALUE_PATTERNS.forEach((pattern, i) => {
+      if (!pattern.test(content)) return
+      lineValuesEverywhere ??= LINE_VALUE_PATTERNS.map(everywhere)
+      for (const m of content.matchAll(lineValuesEverywhere[i]!)) {
+        if (m[0].length === 0) continue
+        shown.push(m[0])
+        shape = true
+      }
+    })
+    let named = false
+    KEY_VALUE_REGEX.lastIndex = 0
+    let kv: RegExpExecArray | null
+    while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+      if (kv[1] && kv[3] && SECRET_KEY_PATTERN.test(kv[1])) {
+        shown.push(kv[3])
+        named = true
       }
     }
-
-    if (!valueShapeHit) {
-      KEY_VALUE_REGEX.lastIndex = 0
-      let kv: RegExpExecArray | null
-      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
-        const key = kv[1]
-        const value = kv[3]
-        if (key && value && SECRET_KEY_PATTERN.test(key)) {
-          found({ file, line_number: lineNumber, reason: 'key-name', excerpt: maskExcerpt(content, value) }, content)
-          break
-        }
-      }
-    }
-
+    if (!shape && !named) named = literalSecretAssigned(file, content)
+    let extraHit: { id: string; text: string } | null = null
     for (const { id, pattern } of extraPatterns) {
       pattern.lastIndex = 0
       const m = pattern.exec(content)
       if (m && m[0].length > 0) {
-        found({
-          file,
-          line_number: lineNumber,
-          reason: 'extra-pattern',
-          pattern_id: id,
-          excerpt: maskExcerpt(content, m[0]),
-        }, content)
+        extraHit = { id, text: m[0] }
+        shown.push(m[0])
         break
       }
     }
+    if (!shape && !named && extraHit === null) return
+    const excerpt = lineExcerpt(content, shown, extraPatterns)
+    if (shape) found({ file, line_number: lineNumber, reason: 'value-shape', excerpt }, content)
+    else if (named) found({ file, line_number: lineNumber, reason: 'key-name', excerpt }, content)
+    if (extraHit !== null) found({ file, line_number: lineNumber, reason: 'extra-pattern', pattern_id: extraHit.id, excerpt }, content)
   }
 
   const hunkLine = (input: string): boolean => {

@@ -6669,6 +6669,94 @@ broken results named before the first call and their copy named, the entries dro
 `auditor-level-two.test.ts`; the window in `auditor-approval.test.ts`; a `set` that keeps `eval.json` in
 `auditor-cli.test.ts`.
 
+### ADR-066 — The secrets scan reads a name word by word and knows the common key shapes
+
+**Status**: active.
+**Tags**: secrets, gates, hooks
+
+**Context**: An independent review during the documentation work for 2.33.0 found that the secrets scan behind
+the commit, push, merge and rebase gates, `rsct_check_secrets`, the memory and dialog checks, and the mask of
+`rsct_get_environments` tested `SECRET_KEY_PATTERN` against the whole name. `_` is a word character, so
+`GITHUB_TOKEN`, `OPENAI_API_KEY`, `DB_PASSWORD` or `githubToken` were not secret names, and a line such as
+`GITHUB_TOKEN=<token>` passed every git gate. The shape lists knew five forms, so a current OpenAI project key,
+an Anthropic key, a GitHub token or a JWT with no secret name around it passed too. The auditor package already
+read the name word by word (`namesSecret`) and masked those values. The text of `SECRET_KEY_PATTERN` is the same
+since 1.0.0.
+
+**Decision**:
+
+1. **The excerpt.** Every finding of a line carries one excerpt: what `secretSpans` masks (every shape, the
+   project patterns, the auditor package's reading of assignments with a scheme word and the word after it, a
+   login inside an address) plus every occurrence of each value the scan matched, merged. Before, a finding
+   masked only its own match: `"token": "Bearer <token>"` showed the token, `const token: string = "<value>"`
+   masked `string` and showed the value, a second shape on the line stayed visible, and a name finding and a
+   project-pattern finding of one line each showed what the other hid (all measured).
+2. **The name.** `maskIfSecret` reads the name with `namesSecret`. The scan keeps the rule before unchanged and
+   adds the auditor package's reading of the line (`assignmentSpans`, which reads typed declarations,
+   `["NAME"] =`, `:=`, comparisons and type words), with the name read by `namesSecret` without
+   `authorization`, and counts a value only where it is written as one: in a code file (a closed list of
+   extensions: JavaScript and TypeScript, Python, Ruby, Go, Java, Kotlin, C#, PHP, Rust, Swift, Scala, C and C++,
+   Dart, Lua, Elixir, Vue, Svelte), a quoted value without `${`, or a value inside a string; in any other file,
+   any value. In every file a reference (`${…}`, `$(…)`, `$NAME`, `%NAME%`) and a type name, quoted or not, do not
+   count. A name whose only secret word is `authorization` counts only with a scheme word (`Bearer`, `Basic`,
+   `Token`) followed by a value. `holdsSecret` reads its text as a file that is not code. Which spans count is
+   computed with one pass over the line, so a long minified line costs linear time. The reading runs only on a
+   line that holds `secret`, `key`, `token`, `password`, `bearer`, `credential` or `authorization` in any case,
+   since every secret name holds one of them (3% of the added lines of the commits measured below).
+3. **The shapes.** Both lists, the one the scan and the auditor package use and the whole-value one of the
+   environment mask, add: `sk-ant-`; `sk-proj-`, `sk-svcacct-`, `sk-admin-`; `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`
+   with 36 letters and digits, `github_pat_` with 22, `_` and 59, and `ghs_<digits>_<JWT>`; a JWT (three base64url
+   parts, the first two starting with `eyJ`); `sk_live_`, `rk_live_`, `sk_org_live_`; `xoxb-`, `xoxp-`, `xoxe`,
+   `xapp-`; `AIza` with 35; `glpat-`; `npm_` with 36; `ASIA` with 16; `hf_`. Each prefix is in its provider's
+   documentation as read on 2026-12-28, except `sk-ant-`, which Anthropic does not document and which the
+   scanners and GitHub's secret scanning use; where the documentation gives no length (Anthropic, OpenAI,
+   Stripe, Slack, GitLab, Hugging Face) the pattern asks for a minimum. The patterns that hold a JWT start only
+   where no token character comes before: with `\b`, `'-eyJ'.repeat(n)` went from 76 ms to 1,233 ms for four
+   times the input (measured).
+4. **Unchanged:** `secrets_extra_patterns`, the reason of a finding (a shape first, a name otherwise, a project
+   pattern on its own), its identity, the 160-character excerpt, and the auditor package's mask, which gains the
+   new shapes through the shared list.
+
+**Measured** (2026-12-28, Linux, the 538 commits of this repository that are not merges, without `dist` and the
+lockfile, 326,899 diff lines): the rule before finds 261 lines in 46 commits in 177 ms; this decision 304 in 51
+in 352 ms, every line of the rule before included, 4 new outside the tests (two examples in this file, the public `PublicKeyToken=` of a .NET assembly name
+and a quoted `token_reason` value); no line of `memory-templates/` or `rules/` is held by the memory check.
+
+**Direction**: stricter. Every line found before is found, and no value masked before is shown. A finding drops
+the plan-token path of a commit to a dialog for that action, and a push, merge or rebase scans its commits again:
+commits made before the update and not yet pushed can bring new findings there.
+
+**Alternatives considered** (each measured on the same commits):
+- `namesSecret` alone in the scan: 449 lines in 65 commits, 97 new outside the tests, mostly code that names a
+  secret (`CHARS_PER_TOKEN = 4`); it would also hold the sentence of `memory-templates/feedback_branch-protection.md`
+  that reads "authorization: commit, push".
+- `namesSecret` with type words and comparisons skipped: 425 in 61, and it misses `const dbPassword: string = "…"`,
+  where the first value read is the type.
+- The last word or pair of the name only: 375 in 62, and it loses `SECRET_KEY_BASE`, `DB_PASSWORD_PROD`,
+  `API_KEY_STAGING`.
+- Shapes with `_` inside the GitHub token body: they match long snake_case names (`github_pat_expiration_…`).
+- Leaving JWTs out: `SUPABASE_SERVICE_ROLE_KEY` is not a secret name and has the shape of the public anon key.
+
+**What is given up, by name**:
+- A name with a digit after the secret word (`API_KEY2`, `password2`), a plural or an abbreviation
+  (`credentials`, `secrets`, `tokens`, `PGPASSWORD`, `MYSQL_PWD`, `DB_PASS`, `GPG_PASSPHRASE`) is not a secret name.
+- A value after a space instead of `=` or `:` (`--password x`, `mysql -px`, a `.netrc` line) is not read.
+- A login inside an address (`DATABASE_URL=postgres://user:pass@host`) is masked in an excerpt and seen by the
+  dialogs, not by the gates or `rsct_get_environments`.
+- In code, an unquoted value under a name that only this decision reads as secret is not counted.
+- Key shapes outside the list, and Google's newer keys that start with `AQ.`, are found only by their name or a
+  project pattern.
+- Public-by-design JWTs (an anon key, a documentation example) are findings: they cost a dialog when their line
+  enters a commit.
+
+**Consequences**: `src/lib/secrets.ts` (`lineExcerpt`, `literalSecretAssigned`, `stringPositions`,
+`namesOnlyAuthorization`, `namesSecret` with an `authorization` switch, `assignmentSpans` with a name predicate,
+the shapes); the gates and dialogs follow through `scanDiffForSecrets`, `holdsSecret` and `looksSecret`; the
+memory checks of `edit-scope-guard.js` and `terminal-guard.js` reach a project when `/rsct-setup` refreshes
+`.rsct/scripts/`. Tests: `secrets-scan.test.ts` (the excerpt, the names, the rule before as a superset on random
+lines, linear time, the shapes and near misses), `fake-keys.ts`, `get-environments.test.ts`,
+`check-secrets.test.ts`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic

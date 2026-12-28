@@ -1294,7 +1294,21 @@ var LINE_VALUE_PATTERNS = [
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bntn_[A-Za-z0-9]{40,}\b/,
   /\bsecret_[A-Za-z0-9]{40,}\b/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/,
+  /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{36}\b/,
+  /\bgithub_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}\b/,
+  /(?<![A-Za-z0-9_-])ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+  /\b[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}\b/,
+  /\bxox[bpe][.-][A-Za-z0-9.-]{10,}/,
+  /\bxapp-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/,
+  /\bnpm_[A-Za-z0-9]{36}\b/,
+  /\bASIA[0-9A-Z]{16}\b/,
+  /\bhf_[A-Za-z0-9]{30,}\b/
 ];
 function compileExtraPatterns(patternStrings) {
   const compiled = [];
@@ -1351,10 +1365,6 @@ function normalizeDiffLine(raw) {
   const withoutNul = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
   return withoutNul.endsWith("\r") ? withoutNul.slice(0, -1) : withoutNul;
 }
-function maskExcerpt(line, matched) {
-  const masked = matched.length > 0 ? line.split(matched).join(MASK_PLACEHOLDER) : line;
-  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
-}
 function scanDiffForSecrets(diff, extraPatterns = []) {
   const scanner = createDiffScanner(extraPatterns);
   for (const raw of diff.split("\n")) scanner.line(raw);
@@ -1373,6 +1383,208 @@ ${shown}`;
 function someLineLooksSecret(text, extra) {
   return looksSecret(text, extra, text.split(/\r\n|\r|\n/).map((line) => specLabel(line, DIALOG_UNCUT)).join("\n"));
 }
+var LOGIN_IN_ADDRESS = /:\/\/([^/?#\s]+)@/g;
+var NAME = /[A-Za-z_][A-Za-z0-9_.-]*/g;
+var TYPED = /["'`]?\]?[?!]?[ \t]*:[ \t]*[A-Za-z_&*[][\w.<>[\]|, \t?&*']*=(?![=>])[ \t]*/y;
+var DECLARED = /[ \t]+[A-Za-z_*[][\w.*[\]]*[ \t]*=(?![=>])[ \t]*/y;
+var QUOTE_PREFIX = /(?:u8|[bBrRuUfFlL]{1,2}|[@$]{1,2}|\\)(?=["'`])/y;
+var OPERATOR = /(?:\\?["'`])?\]?[ \t]*(:=|=>|===|!==|==|!=|=|:)[ \t]*/y;
+var UNQUOTED = /[^\s"'`,;}\])&]+/y;
+var NEXT_WORD = /[ \t]+[^\s"'`,;}\])&]+/y;
+var KEY_PAIR = /^(?:private|secret|access|signing|encryption|master|client)_key$/i;
+var AUTHORIZATION = /^authorization$/i;
+var SCHEME_VALUE = /^(?:bearer|basic|token)$/i;
+var TYPE_WORD = /^(?:string|number|boolean|bool|str|int|any|unknown|null|undefined|none|true|false)$/i;
+var COMPARISON = /* @__PURE__ */ new Set(["===", "!==", "==", "!="]);
+var QUOTES = /* @__PURE__ */ new Set(['"', "'", "`"]);
+function everywhere(pattern) {
+  return new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+}
+function isUpper(c) {
+  return c >= "A" && c <= "Z";
+}
+function isLower(c) {
+  return c >= "a" && c <= "z";
+}
+function nameWords(key) {
+  const words = [];
+  let word = "";
+  for (let i = 0; i < key.length; i++) {
+    const c = key[i];
+    if (c === "_" || c === "." || c === "-") {
+      if (word.length > 0) words.push(word);
+      word = "";
+      continue;
+    }
+    const prev = key[i - 1] ?? "";
+    const breaks = isUpper(c) && (isLower(prev) || prev >= "0" && prev <= "9" || isUpper(prev) && isLower(key[i + 1] ?? ""));
+    if (breaks && word.length > 0) {
+      words.push(word);
+      word = "";
+    }
+    word += c;
+  }
+  if (word.length > 0) words.push(word);
+  return words;
+}
+function namesSecret(key, authorization = true) {
+  if (SECRET_KEY_PATTERN.test(key)) return true;
+  const words = nameWords(key);
+  return words.some((w, i) => {
+    if (SECRET_KEY_PATTERN.test(w) || authorization && AUTHORIZATION.test(w)) return true;
+    if (i === 0) return false;
+    const pair = `${words[i - 1]}_${w}`;
+    return SECRET_KEY_PATTERN.test(pair) || KEY_PAIR.test(pair);
+  });
+}
+function closingQuote(line, quote2, from) {
+  for (let j = from; j < line.length; j++) {
+    if (line[j] === "\\") {
+      j++;
+      continue;
+    }
+    if (line[j] !== quote2) continue;
+    if (line[j + 1] === quote2) {
+      j++;
+      continue;
+    }
+    return j;
+  }
+  return -1;
+}
+function stickyAt(pattern, line, at) {
+  pattern.lastIndex = at;
+  return pattern.exec(line);
+}
+function assignmentSpans(line, isName = namesSecret) {
+  const spans = [];
+  let run = [-1, -1];
+  let budget = 2 * line.length + 1024;
+  let toEnd = false;
+  const valueAt = (start, operator) => {
+    const prefix = stickyAt(QUOTE_PREFIX, line, start);
+    const open = prefix !== null ? start + prefix[0].length : start;
+    const quote2 = line[open] ?? "";
+    if (QUOTES.has(quote2)) {
+      const closing = closingQuote(line, quote2, open + 1);
+      const end2 = closing >= 0 ? closing : line.length;
+      budget -= end2 - open;
+      if (budget < 0 || closing < 0) {
+        spans.push([open + 1, line.length]);
+        toEnd = true;
+      } else if (end2 > open + 1) {
+        spans.push([open + 1, end2]);
+      }
+      return;
+    }
+    if (COMPARISON.has(operator)) return;
+    if (start < run[0] || start >= run[1]) {
+      const value = stickyAt(UNQUOTED, line, start);
+      if (value === null) return;
+      run = [start, start + value[0].length];
+    }
+    const word = run[1] - start <= 9 ? line.slice(start, run[1]) : "";
+    if (TYPE_WORD.test(word)) return;
+    let end = run[1];
+    if (SCHEME_VALUE.test(word)) {
+      const next = stickyAt(NEXT_WORD, line, end);
+      if (next !== null) end += next[0].length;
+    }
+    spans.push([start, end]);
+  };
+  for (const m of line.matchAll(everywhere(NAME))) {
+    if (toEnd) break;
+    if (!isName(m[0])) continue;
+    const after = m.index + m[0].length;
+    const typed = stickyAt(TYPED, line, after) ?? stickyAt(DECLARED, line, after);
+    if (typed !== null) valueAt(after + typed[0].length, "=");
+    const plain = stickyAt(OPERATOR, line, after);
+    if (plain !== null) valueAt(after + plain[0].length, plain[1]);
+  }
+  return spans;
+}
+function patternSpans(line, pattern, offset, spans) {
+  for (const m of line.matchAll(everywhere(pattern))) if (m[0].length > 0) spans.push([offset + m.index, offset + m.index + m[0].length]);
+}
+function secretSpans(line, extra) {
+  const spans = [];
+  for (const pattern of LINE_VALUE_PATTERNS) patternSpans(line, pattern, 0, spans);
+  const content = line.endsWith("\r") ? line.slice(0, -1) : line;
+  const diffLine = /^[-+ ]/.test(content);
+  for (const { pattern } of extra) {
+    patternSpans(content, pattern, 0, spans);
+    if (diffLine) patternSpans(content.slice(1), pattern, 1, spans);
+  }
+  for (const span of assignmentSpans(line)) spans.push(span);
+  for (const m of line.matchAll(LOGIN_IN_ADDRESS)) spans.push([m.index + 3, m.index + 3 + m[1].length]);
+  return spans;
+}
+function maskSpans(line, spans) {
+  const merged = [];
+  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last !== void 0 && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  const pieces = [];
+  let at = 0;
+  for (const [start, end] of merged) {
+    pieces.push(line.slice(at, start), MASK_PLACEHOLDER);
+    at = end;
+  }
+  pieces.push(line.slice(at));
+  return pieces.join("");
+}
+var CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|cs|php|rs|swift|scala|c|cc|cpp|h|hpp|dart|lua|exs?|vue|svelte)$/i;
+var SCHEME_WITH_WORD = /^(?:bearer|basic|token)[ \t]+\S/i;
+var REFERENCE = /^(?:\$\{|\$\(|\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$)/;
+var SECRET_WORD_HINT = /secret|key|token|password|bearer|credential|authorization/i;
+var AUTHORIZATION_HINT = /authorization/i;
+var lineValuesEverywhere = null;
+function stringPositions(line) {
+  const inside = new Uint8Array(line.length + 1);
+  let quote2 = "";
+  for (let i = 0; i < line.length; i++) {
+    inside[i] = quote2 === "" ? 0 : 1;
+    const c = line[i];
+    if (c === "\\") {
+      if (i + 1 < line.length) inside[i + 1] = quote2 === "" ? 0 : 1;
+      i++;
+      continue;
+    }
+    if (quote2 === "" && QUOTES.has(c)) quote2 = c;
+    else if (c === quote2) quote2 = "";
+  }
+  inside[line.length] = quote2 === "" ? 0 : 1;
+  return inside;
+}
+function namesOnlyAuthorization(name) {
+  return !namesSecret(name, false) && namesSecret(name);
+}
+function literalSecretAssigned(file, line) {
+  if (!SECRET_WORD_HINT.test(line)) return false;
+  const code = CODE_FILE.test(file);
+  let inside = null;
+  const literal = ([start, end]) => {
+    const value = line.slice(start, end);
+    if (REFERENCE.test(value) || TYPE_WORD.test(value)) return false;
+    if (!code) return true;
+    if (QUOTES.has(line[start - 1] ?? "")) return !value.includes("${");
+    inside ??= stringPositions(line);
+    return inside[start] === 1;
+  };
+  if (assignmentSpans(line, (name) => namesSecret(name, false)).some(literal)) return true;
+  if (!AUTHORIZATION_HINT.test(line)) return false;
+  return assignmentSpans(line, namesOnlyAuthorization).some((span) => SCHEME_WITH_WORD.test(line.slice(span[0], span[1])) && literal(span));
+}
+function lineExcerpt(line, shown, extra) {
+  const spans = secretSpans(line, extra);
+  for (const text of shown) {
+    for (let at = line.indexOf(text); at >= 0; at = line.indexOf(text, at + 1)) spans.push([at, at + text.length]);
+  }
+  const masked = spans.length > 0 ? maskSpans(line, spans) : line;
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
+}
 function createDiffScanner(extraPatterns = []) {
   const findings = [];
   let currentFile = null;
@@ -1388,41 +1600,42 @@ function createDiffScanner(extraPatterns = []) {
     findings.push(recorded);
   };
   const scanAddedLine = (file, lineNumber, content) => {
-    let valueShapeHit = false;
-    for (const pattern of LINE_VALUE_PATTERNS) {
-      const m = pattern.exec(content);
-      if (m) {
-        found({ file, line_number: lineNumber, reason: "value-shape", excerpt: maskExcerpt(content, m[0]) }, content);
-        valueShapeHit = true;
-        break;
+    const shown = [];
+    let shape = false;
+    LINE_VALUE_PATTERNS.forEach((pattern, i) => {
+      if (!pattern.test(content)) return;
+      lineValuesEverywhere ??= LINE_VALUE_PATTERNS.map(everywhere);
+      for (const m of content.matchAll(lineValuesEverywhere[i])) {
+        if (m[0].length === 0) continue;
+        shown.push(m[0]);
+        shape = true;
+      }
+    });
+    let named = false;
+    KEY_VALUE_REGEX.lastIndex = 0;
+    let kv;
+    while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+      if (kv[1] && kv[3] && SECRET_KEY_PATTERN.test(kv[1])) {
+        shown.push(kv[3]);
+        named = true;
       }
     }
-    if (!valueShapeHit) {
-      KEY_VALUE_REGEX.lastIndex = 0;
-      let kv;
-      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
-        const key = kv[1];
-        const value = kv[3];
-        if (key && value && SECRET_KEY_PATTERN.test(key)) {
-          found({ file, line_number: lineNumber, reason: "key-name", excerpt: maskExcerpt(content, value) }, content);
-          break;
-        }
-      }
-    }
+    if (!shape && !named) named = literalSecretAssigned(file, content);
+    let extraHit = null;
     for (const { id, pattern } of extraPatterns) {
       pattern.lastIndex = 0;
       const m = pattern.exec(content);
       if (m && m[0].length > 0) {
-        found({
-          file,
-          line_number: lineNumber,
-          reason: "extra-pattern",
-          pattern_id: id,
-          excerpt: maskExcerpt(content, m[0])
-        }, content);
+        extraHit = { id, text: m[0] };
+        shown.push(m[0]);
         break;
       }
     }
+    if (!shape && !named && extraHit === null) return;
+    const excerpt = lineExcerpt(content, shown, extraPatterns);
+    if (shape) found({ file, line_number: lineNumber, reason: "value-shape", excerpt }, content);
+    else if (named) found({ file, line_number: lineNumber, reason: "key-name", excerpt }, content);
+    if (extraHit !== null) found({ file, line_number: lineNumber, reason: "extra-pattern", pattern_id: extraHit.id, excerpt }, content);
   };
   const hunkLine = (input) => {
     const raw = input === "" ? " ".repeat(parents) : input;
