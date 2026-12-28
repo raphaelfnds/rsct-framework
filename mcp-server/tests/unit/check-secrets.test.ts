@@ -59,7 +59,7 @@ describe('lib/secrets — scanDiffForSecrets value-shape', () => {
     expect(findings.map((f) => f.reason)).toEqual(['value-shape'])
     expect(findings[0]?.excerpt).not.toContain(key)
     const lines = ['secret_' + 'Q'.repeat(39), 'my_secret_' + 'Q'.repeat(43), 'secret_key_base = 1']
-    expect(scanDiffForSecrets(diffWithLines('notes/setup.md', lines))).toEqual([])
+    expect(scanDiffForSecrets(diffWithLines('notes/setup.md', lines)).map((f) => f.reason)).toEqual(['key-name'])
   })
 
   it('leaves a short ntn_ word and one glued to a longer word alone', () => {

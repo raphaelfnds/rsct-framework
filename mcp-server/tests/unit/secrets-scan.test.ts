@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import {
   KEY_VALUE_REGEX,
+  SECRET_KEY_PATTERN,
   createDiffScanner,
+  holdsSecret,
+  looksSecret,
   normalizeDiffLine,
   scanDiffForSecrets,
   unquoteGitPath,
@@ -210,6 +213,82 @@ describe('the excerpt of a finding shows no credential of its line', () => {
       expect(f.excerpt).not.toContain(value)
       expect(f.excerpt).not.toContain('XYZ-123')
     }
+  })
+})
+
+describe('a secret name is read word by word', () => {
+  const value = ['hunter', '2xyz', 'Q'].join('')
+  const reasons = (file: string, line: string): string[] => scanDiffForSecrets(diffFor(file, [line])).map((f) => f.reason)
+
+  it('finds a value under a compound name, in configuration and in code', () => {
+    const lines: Array<[string, string]> = [
+      ['.env', `GITHUB_TOKEN=${value}`],
+      ['.env', `OPENAI_API_KEY=${value}`],
+      ['.env', `DB_PASSWORD=${value}`],
+      ['ci.yml', `  github-token: ${value}`],
+      ['app.json', `  "githubToken": "${value}",`],
+      ['deploy.sh', `export AWS_SECRET_ACCESS_KEY=${value}`],
+      ['.npmrc', `//registry.npmjs.org/:_authToken=${value}`],
+      ['app.ts', `const githubToken = '${value}'`],
+      ['app.ts', `const dbPassword: string = "${value}"`],
+      ['app.py', `db_password: str = "${value}"`],
+      ['app.py', `os.environ["DB_PASSWORD"] = "${value}"`],
+      ['main.go', `githubToken := "${value}"`],
+      ['app.ts', `headers.Authorization = 'Bearer ${value}'`],
+      ['req.http', `Authorization: Bearer ${value}`],
+    ]
+    for (const [file, line] of lines) expect(reasons(file, line), `${file}: ${line}`).toEqual(['key-name'])
+  })
+
+  it('leaves code that only names a secret, a reference, a type or prose without a finding', () => {
+    const lines: Array<[string, string]> = [
+      ['app.ts', 'const CHARS_PER_TOKEN = 4'],
+      ['app.ts', 'const githubToken = readToken()'],
+      ['app.ts', 'const dbPassword = process.env.DB_PASSWORD'],
+      ['app.ts', "if (typeof v.secret !== 'string') return null"],
+      ['app.ts', 'const header = `${githubToken}`'],
+      ['ci.yml', '  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}'],
+      ['compose.yml', '  DB_PASSWORD: ${DB_PASSWORD}'],
+      ['run.sh', 'GITHUB_TOKEN=$(cat token.txt)'],
+      ['notes.md', 'Without explicit reconfirmed authorization: commit, push, merge, rebase, reset,'],
+      ['a.txt', 'max_tokens: 1000'],
+      ['a.txt', 'tokenizer=bert'],
+      ['a.txt', 'secretary=Ana'],
+    ]
+    for (const [file, line] of lines) expect(reasons(file, line), `${file}: ${line}`).toEqual([])
+  })
+
+  it('reaches the memory and dialog checks', () => {
+    expect(holdsSecret(`GITHUB_TOKEN=${value}`)).toBe(true)
+    expect(holdsSecret('Without explicit reconfirmed authorization: commit, push, merge, rebase, reset,')).toBe(false)
+    expect(looksSecret(`set OPENAI_API_KEY: ${value} first`, [])).toBe(true)
+  })
+
+  it('reads a long minified line of code in about linear time', () => {
+    const line = (n: number): string => 'a_token=e,'.repeat(n / 10)
+    const small = diffFor('bundle.js', [line(20_000)])
+    const large = diffFor('bundle.js', [line(80_000)])
+    const t1 = Math.max(bestOf(3, () => scanDiffForSecrets(small)), 2)
+    const t4 = bestOf(3, () => scanDiffForSecrets(large))
+    expect(t4 / t1).toBeLessThan(10)
+  })
+
+  it('still finds every line the rule before word reading found', () => {
+    const before = [/\bsk-[a-zA-Z0-9]{20,}\b/, /\bAKIA[0-9A-Z]{16}\b/, /\bntn_[A-Za-z0-9]{40,}\b/, /\bsecret_[A-Za-z0-9]{40,}\b/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/]
+    const foundBefore = (line: string): boolean =>
+      before.some((p) => p.test(line)) || [...line.matchAll(new RegExp(KEY_VALUE_REGEX.source, 'g'))].some((m) => m[1] !== undefined && m[3] !== undefined && SECRET_KEY_PATTERN.test(m[1]))
+    const pieces = ['token', 'TOKEN', 'api_key', 'apiKey', 'password', 'DB_', 'GITHUB_', 'secret', 'auth', 'Bearer ', 'string', 'true', '${', '$(', '_', ' ', '=', ':', '"', "'", '`', 'x', '1', '-', '.', ',', ';', '(', ')', '[', ']', '#']
+    const next = mulberry32(20261228)
+    let checked = 0
+    for (let i = 0; i < 20_000; i++) {
+      let line = ''
+      const count = 1 + Math.floor(next() * 12)
+      for (let j = 0; j < count; j++) line += pieces[Math.floor(next() * pieces.length)]!
+      if (!foundBefore(line)) continue
+      checked++
+      for (const file of ['a.ts', 'a.env']) expect(scanDiffForSecrets(diffFor(file, [line])).length, `${file}: ${line}`).toBeGreaterThan(0)
+    }
+    expect(checked).toBeGreaterThan(500)
   })
 })
 

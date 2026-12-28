@@ -31,7 +31,7 @@ export interface MaskResult {
 export function maskIfSecret(key: string, value: string): MaskResult {
   if (value.length === 0) return { masked: false, value }
 
-  if (SECRET_KEY_PATTERN.test(key)) {
+  if (namesSecret(key)) {
     return { masked: true, value: MASK_PLACEHOLDER, reason: 'key-name' }
   }
 
@@ -218,11 +218,11 @@ function nameWords(key: string): string[] {
   return words
 }
 
-function namesSecret(key: string): boolean {
+function namesSecret(key: string, authorization = true): boolean {
   if (SECRET_KEY_PATTERN.test(key)) return true
   const words = nameWords(key)
   return words.some((w, i) => {
-    if (SECRET_KEY_PATTERN.test(w) || AUTHORIZATION.test(w)) return true
+    if (SECRET_KEY_PATTERN.test(w) || (authorization && AUTHORIZATION.test(w))) return true
     if (i === 0) return false
     const pair = `${words[i - 1]}_${w}`
     return SECRET_KEY_PATTERN.test(pair) || KEY_PAIR.test(pair)
@@ -250,7 +250,7 @@ function stickyAt(pattern: RegExp, line: string, at: number): RegExpExecArray | 
   return pattern.exec(line)
 }
 
-function assignmentSpans(line: string): Array<[number, number]> {
+function assignmentSpans(line: string, isName: (name: string) => boolean = namesSecret): Array<[number, number]> {
   const spans: Array<[number, number]> = []
   let run: [number, number] = [-1, -1]
   let budget = 2 * line.length + 1024
@@ -288,7 +288,7 @@ function assignmentSpans(line: string): Array<[number, number]> {
   }
   for (const m of line.matchAll(everywhere(NAME))) {
     if (toEnd) break
-    if (!namesSecret(m[0])) continue
+    if (!isName(m[0])) continue
     const after = m.index + m[0].length
     const typed = stickyAt(TYPED, line, after) ?? stickyAt(DECLARED, line, after)
     if (typed !== null) valueAt(after + typed[0].length, '=')
@@ -367,6 +367,47 @@ export function maskSecretText(text: string, extra: ReadonlyArray<ExtraPattern> 
   return { text: out.join('\n'), lines: masked }
 }
 
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|cs|php|rs|swift|scala|c|cc|cpp|h|hpp|dart|lua|exs?|vue|svelte)$/i
+const SCHEME_WITH_WORD = /^(?:bearer|basic|token)[ \t]+\S/i
+const REFERENCE = /^(?:\$\{|\$\(|\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$)/
+
+function stringPositions(line: string): Uint8Array {
+  const inside = new Uint8Array(line.length + 1)
+  let quote = ''
+  for (let i = 0; i < line.length; i++) {
+    inside[i] = quote === '' ? 0 : 1
+    const c = line[i]!
+    if (c === '\\') {
+      if (i + 1 < line.length) inside[i + 1] = quote === '' ? 0 : 1
+      i++
+      continue
+    }
+    if (quote === '' && QUOTES.has(c)) quote = c
+    else if (c === quote) quote = ''
+  }
+  inside[line.length] = quote === '' ? 0 : 1
+  return inside
+}
+
+function namesOnlyAuthorization(name: string): boolean {
+  return !namesSecret(name, false) && namesSecret(name)
+}
+
+function literalSecretAssigned(file: string, line: string): boolean {
+  const code = CODE_FILE.test(file)
+  let inside: Uint8Array | null = null
+  const literal = ([start, end]: [number, number]): boolean => {
+    const value = line.slice(start, end)
+    if (REFERENCE.test(value) || TYPE_WORD.test(value)) return false
+    if (!code) return true
+    if (QUOTES.has(line[start - 1] ?? '')) return !value.includes('${')
+    inside ??= stringPositions(line)
+    return inside[start] === 1
+  }
+  if (assignmentSpans(line, (name) => namesSecret(name, false)).some(literal)) return true
+  return assignmentSpans(line, namesOnlyAuthorization).some((span) => SCHEME_WITH_WORD.test(line.slice(span[0], span[1])) && literal(span))
+}
+
 function lineExcerpt(line: string, shown: readonly string[], extra: ReadonlyArray<ExtraPattern>): string {
   const spans = secretSpans(line, extra)
   for (const text of shown) {
@@ -411,6 +452,7 @@ export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = [
         named = true
       }
     }
+    if (!shape && !named) named = literalSecretAssigned(file, content)
     let extraHit: { id: string; text: string } | null = null
     for (const { id, pattern } of extraPatterns) {
       pattern.lastIndex = 0
