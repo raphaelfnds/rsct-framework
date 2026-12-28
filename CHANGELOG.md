@@ -20,6 +20,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   corrected rule when `/rsct-setup` runs again, unless its copy of that section was edited after install or RSCT
   cannot prove it wrote it: setup lists such a section and replaces it only when the developer names it.
 
+### Security
+
+- **The secrets scan finds credentials under compound names and in the common key shapes** (ADR-066). The scan
+  behind the commit, push, merge and rebase gates, `rsct_check_secrets`, the memory and dialog checks, and the mask
+  of `rsct_get_environments` read a secret name only when the whole name was a secret word, so a line such as
+  `GITHUB_TOKEN=…`, `OPENAI_API_KEY=…` or `DB_PASSWORD=…` passed every git gate, and the environment tool showed
+  the value. The name is now read word by word: in the environment mask always; in the scan as before, plus a
+  value written as one (in code, a quoted value or text inside a string; elsewhere, any value that is not a
+  reference such as `${{ secrets.X }}`). The scan and the masks also know the documented prefixes of Anthropic,
+  OpenAI (`sk-proj-`, `sk-svcacct-`, `sk-admin-`), GitHub, Stripe, Slack, Google, GitLab, npm, AWS temporary and
+  Hugging Face keys, and JWTs, with no name around them. The excerpt of a finding masks every credential of its
+  line; before, a token after `Bearer`, the value of a typed declaration or a second key on the line stayed
+  visible. Every line found before is still found. Commits made before the update and not yet pushed can bring
+  new findings to the push, merge or rebase dialog. Updating `rsct-mcp` fixes the gates and the environment
+  tool; the memory checks of the hooks reach a project when `/rsct-setup` refreshes `.rsct/scripts/`.
+
 ## [2.33.0] - 2026-12-27
 
 ### Added
