@@ -398,6 +398,9 @@ export function maskSecretText(text: string, extra: ReadonlyArray<ExtraPattern> 
 const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|cs|php|rs|swift|scala|c|cc|cpp|h|hpp|dart|lua|exs?|vue|svelte)$/i
 const SCHEME_WITH_WORD = /^(?:bearer|basic|token)[ \t]+\S/i
 const REFERENCE = /^(?:\$\{|\$\(|\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$)/
+const SECRET_WORD_HINT = /secret|key|token|password|bearer|credential|authorization/i
+const AUTHORIZATION_HINT = /authorization/i
+const LINE_VALUE_EVERYWHERE = LINE_VALUE_PATTERNS.map(everywhere)
 
 function stringPositions(line: string): Uint8Array {
   const inside = new Uint8Array(line.length + 1)
@@ -422,6 +425,7 @@ function namesOnlyAuthorization(name: string): boolean {
 }
 
 function literalSecretAssigned(file: string, line: string): boolean {
+  if (!SECRET_WORD_HINT.test(line)) return false
   const code = CODE_FILE.test(file)
   let inside: Uint8Array | null = null
   const literal = ([start, end]: [number, number]): boolean => {
@@ -433,6 +437,7 @@ function literalSecretAssigned(file: string, line: string): boolean {
     return inside[start] === 1
   }
   if (assignmentSpans(line, (name) => namesSecret(name, false)).some(literal)) return true
+  if (!AUTHORIZATION_HINT.test(line)) return false
   return assignmentSpans(line, namesOnlyAuthorization).some((span) => SCHEME_WITH_WORD.test(line.slice(span[0], span[1])) && literal(span))
 }
 
@@ -464,13 +469,14 @@ export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = [
   const scanAddedLine = (file: string, lineNumber: number, content: string): void => {
     const shown: string[] = []
     let shape = false
-    for (const pattern of LINE_VALUE_PATTERNS) {
-      for (const m of content.matchAll(everywhere(pattern))) {
+    LINE_VALUE_PATTERNS.forEach((pattern, i) => {
+      if (!pattern.test(content)) return
+      for (const m of content.matchAll(LINE_VALUE_EVERYWHERE[i]!)) {
         if (m[0].length === 0) continue
         shown.push(m[0])
         shape = true
       }
-    }
+    })
     let named = false
     KEY_VALUE_REGEX.lastIndex = 0
     let kv: RegExpExecArray | null

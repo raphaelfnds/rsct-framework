@@ -6700,7 +6700,9 @@ since 1.0.0.
    any value. In every file a reference (`${…}`, `$(…)`, `$NAME`, `%NAME%`) and a type name, quoted or not, do not
    count. A name whose only secret word is `authorization` counts only with a scheme word (`Bearer`, `Basic`,
    `Token`) followed by a value. `holdsSecret` reads its text as a file that is not code. Which spans count is
-   computed with one pass over the line, so a long minified line costs linear time.
+   computed with one pass over the line, so a long minified line costs linear time. The reading runs only on a
+   line that holds `secret`, `key`, `token`, `password`, `bearer`, `credential` or `authorization` in any case,
+   since every secret name holds one of them (3% of the added lines of the commits measured below).
 3. **The shapes.** Both lists, the one the scan and the auditor package use and the whole-value one of the
    environment mask, add: `sk-ant-`; `sk-proj-`, `sk-svcacct-`, `sk-admin-`; `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`
    with 36 letters and digits, `github_pat_` with 22, `_` and 59, and `ghs_<digits>_<JWT>`; a JWT (three base64url
@@ -6716,8 +6718,8 @@ since 1.0.0.
    new shapes through the shared list.
 
 **Measured** (2026-12-28, Linux, the 538 commits of this repository that are not merges, without `dist` and the
-lockfile): the rule before finds 261 lines in 46 commits; this decision 304 in 51, every line of the rule before
-included, 4 new outside the tests (two examples in this file, the public `PublicKeyToken=` of a .NET assembly name
+lockfile, 326,899 diff lines): the rule before finds 261 lines in 46 commits in 177 ms; this decision 304 in 51
+in 352 ms, every line of the rule before included, 4 new outside the tests (two examples in this file, the public `PublicKeyToken=` of a .NET assembly name
 and a quoted `token_reason` value); no line of `memory-templates/` or `rules/` is held by the memory check.
 
 **Direction**: stricter. Every line found before is found, and no value masked before is shown. A finding drops

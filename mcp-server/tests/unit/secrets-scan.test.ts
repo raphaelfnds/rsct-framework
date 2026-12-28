@@ -238,6 +238,10 @@ describe('a secret name is read word by word', () => {
       ['main.go', `githubToken := "${value}"`],
       ['app.ts', `headers.Authorization = 'Bearer ${value}'`],
       ['req.http', `Authorization: Bearer ${value}`],
+      ['req.http', `Authorization: Basic ${value}`],
+      ['.env', `CLIENT_SECRET=${value}`],
+      ['.env', `SERVICE_CREDENTIAL=${value}`],
+      ['app.ts', `const defaultBearer = '${value}'`],
     ]
     for (const [file, line] of lines) expect(reasons(file, line), `${file}: ${line}`).toEqual(['key-name'])
   })
