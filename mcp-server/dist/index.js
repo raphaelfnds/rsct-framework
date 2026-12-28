@@ -1486,7 +1486,7 @@ function findingLineKey(finding) {
 }
 function maskIfSecret(key, value) {
   if (value.length === 0) return { masked: false, value };
-  if (SECRET_KEY_PATTERN.test(key)) {
+  if (namesSecret(key)) {
     return { masked: true, value: MASK_PLACEHOLDER, reason: "key-name" };
   }
   for (const pattern of SECRET_VALUE_PATTERNS) {
@@ -1544,10 +1544,6 @@ function normalizeDiffLine(raw) {
   const withoutNul = raw.includes("\0") ? raw.replace(/\0/g, "") : raw;
   return withoutNul.endsWith("\r") ? withoutNul.slice(0, -1) : withoutNul;
 }
-function maskExcerpt(line2, matched) {
-  const masked = matched.length > 0 ? line2.split(matched).join(MASK_PLACEHOLDER) : line2;
-  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
-}
 function scanDiffForSecrets(diff, extraPatterns = []) {
   const scanner = createDiffScanner(extraPatterns);
   for (const raw of diff.split("\n")) scanner.line(raw);
@@ -1595,11 +1591,11 @@ function nameWords(key) {
   if (word.length > 0) words.push(word);
   return words;
 }
-function namesSecret(key) {
+function namesSecret(key, authorization = true) {
   if (SECRET_KEY_PATTERN.test(key)) return true;
   const words = nameWords(key);
   return words.some((w, i2) => {
-    if (SECRET_KEY_PATTERN.test(w) || AUTHORIZATION.test(w)) return true;
+    if (SECRET_KEY_PATTERN.test(w) || authorization && AUTHORIZATION.test(w)) return true;
     if (i2 === 0) return false;
     const pair = `${words[i2 - 1]}_${w}`;
     return SECRET_KEY_PATTERN.test(pair) || KEY_PAIR.test(pair);
@@ -1624,7 +1620,7 @@ function stickyAt(pattern, line2, at) {
   pattern.lastIndex = at;
   return pattern.exec(line2);
 }
-function assignmentSpans(line2) {
+function assignmentSpans(line2, isName = namesSecret) {
   const spans = [];
   let run2 = [-1, -1];
   let budget = 2 * line2.length + 1024;
@@ -1662,7 +1658,7 @@ function assignmentSpans(line2) {
   };
   for (const m of line2.matchAll(everywhere(NAME))) {
     if (toEnd) break;
-    if (!namesSecret(m[0])) continue;
+    if (!isName(m[0])) continue;
     const after2 = m.index + m[0].length;
     const typed = stickyAt(TYPED, line2, after2) ?? stickyAt(DECLARED, line2, after2);
     if (typed !== null) valueAt(after2 + typed[0].length, "=");
@@ -1734,6 +1730,50 @@ function maskSecretText(text3, extra = []) {
   });
   return { text: out2.join("\n"), lines: masked };
 }
+function stringPositions(line2) {
+  const inside = new Uint8Array(line2.length + 1);
+  let quote = "";
+  for (let i2 = 0; i2 < line2.length; i2++) {
+    inside[i2] = quote === "" ? 0 : 1;
+    const c = line2[i2];
+    if (c === "\\") {
+      if (i2 + 1 < line2.length) inside[i2 + 1] = quote === "" ? 0 : 1;
+      i2++;
+      continue;
+    }
+    if (quote === "" && QUOTES.has(c)) quote = c;
+    else if (c === quote) quote = "";
+  }
+  inside[line2.length] = quote === "" ? 0 : 1;
+  return inside;
+}
+function namesOnlyAuthorization(name2) {
+  return !namesSecret(name2, false) && namesSecret(name2);
+}
+function literalSecretAssigned(file, line2) {
+  if (!SECRET_WORD_HINT.test(line2)) return false;
+  const code = CODE_FILE.test(file);
+  let inside = null;
+  const literal2 = ([start2, end]) => {
+    const value = line2.slice(start2, end);
+    if (REFERENCE.test(value) || TYPE_WORD.test(value)) return false;
+    if (!code) return true;
+    if (QUOTES.has(line2[start2 - 1] ?? "")) return !value.includes("${");
+    inside ??= stringPositions(line2);
+    return inside[start2] === 1;
+  };
+  if (assignmentSpans(line2, (name2) => namesSecret(name2, false)).some(literal2)) return true;
+  if (!AUTHORIZATION_HINT.test(line2)) return false;
+  return assignmentSpans(line2, namesOnlyAuthorization).some((span) => SCHEME_WITH_WORD.test(line2.slice(span[0], span[1])) && literal2(span));
+}
+function lineExcerpt(line2, shown4, extra) {
+  const spans = secretSpans(line2, extra);
+  for (const text3 of shown4) {
+    for (let at = line2.indexOf(text3); at >= 0; at = line2.indexOf(text3, at + 1)) spans.push([at, at + text3.length]);
+  }
+  const masked = spans.length > 0 ? maskSpans(line2, spans) : line2;
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked;
+}
 function createDiffScanner(extraPatterns = []) {
   const findings = [];
   let currentFile = null;
@@ -1749,41 +1789,42 @@ function createDiffScanner(extraPatterns = []) {
     findings.push(recorded);
   };
   const scanAddedLine = (file, lineNumber, content) => {
-    let valueShapeHit = false;
-    for (const pattern of LINE_VALUE_PATTERNS) {
-      const m = pattern.exec(content);
-      if (m) {
-        found({ file, line_number: lineNumber, reason: "value-shape", excerpt: maskExcerpt(content, m[0]) }, content);
-        valueShapeHit = true;
-        break;
+    const shown4 = [];
+    let shape = false;
+    LINE_VALUE_PATTERNS.forEach((pattern, i2) => {
+      if (!pattern.test(content)) return;
+      lineValuesEverywhere ??= LINE_VALUE_PATTERNS.map(everywhere);
+      for (const m of content.matchAll(lineValuesEverywhere[i2])) {
+        if (m[0].length === 0) continue;
+        shown4.push(m[0]);
+        shape = true;
+      }
+    });
+    let named = false;
+    KEY_VALUE_REGEX.lastIndex = 0;
+    let kv;
+    while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+      if (kv[1] && kv[3] && SECRET_KEY_PATTERN.test(kv[1])) {
+        shown4.push(kv[3]);
+        named = true;
       }
     }
-    if (!valueShapeHit) {
-      KEY_VALUE_REGEX.lastIndex = 0;
-      let kv;
-      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
-        const key = kv[1];
-        const value = kv[3];
-        if (key && value && SECRET_KEY_PATTERN.test(key)) {
-          found({ file, line_number: lineNumber, reason: "key-name", excerpt: maskExcerpt(content, value) }, content);
-          break;
-        }
-      }
-    }
+    if (!shape && !named) named = literalSecretAssigned(file, content);
+    let extraHit = null;
     for (const { id, pattern } of extraPatterns) {
       pattern.lastIndex = 0;
       const m = pattern.exec(content);
       if (m && m[0].length > 0) {
-        found({
-          file,
-          line_number: lineNumber,
-          reason: "extra-pattern",
-          pattern_id: id,
-          excerpt: maskExcerpt(content, m[0])
-        }, content);
+        extraHit = { id, text: m[0] };
+        shown4.push(m[0]);
         break;
       }
     }
+    if (!shape && !named && extraHit === null) return;
+    const excerpt = lineExcerpt(content, shown4, extraPatterns);
+    if (shape) found({ file, line_number: lineNumber, reason: "value-shape", excerpt }, content);
+    else if (named) found({ file, line_number: lineNumber, reason: "key-name", excerpt }, content);
+    if (extraHit !== null) found({ file, line_number: lineNumber, reason: "extra-pattern", pattern_id: extraHit.id, excerpt }, content);
   };
   const hunkLine = (input) => {
     const raw = input === "" ? " ".repeat(parents) : input;
@@ -1842,7 +1883,7 @@ function createDiffScanner(extraPatterns = []) {
   };
   return { line: line2, findings };
 }
-var MASK_PLACEHOLDER, LINE_KEYS, SECRET_KEY_PATTERN, SECRET_VALUE_PATTERNS, LINE_VALUE_PATTERNS, FILE_HEADER_REGEX, HUNK_HEADER_REGEX, COMBINED_HUNK_HEADER_REGEX, COMMIT_ID_LINE, KEY_VALUE_REGEX, EXCERPT_MAX_LENGTH, C_ESCAPES, ADDRESS_WITH_LOGIN, KEY_LABEL, KEY_BODY, LOGIN_IN_ADDRESS, NAME, TYPED, DECLARED, QUOTE_PREFIX, OPERATOR, UNQUOTED, NEXT_WORD, KEY_PAIR, AUTHORIZATION, SCHEME_VALUE, TYPE_WORD, COMPARISON, QUOTES;
+var MASK_PLACEHOLDER, LINE_KEYS, SECRET_KEY_PATTERN, SECRET_VALUE_PATTERNS, LINE_VALUE_PATTERNS, FILE_HEADER_REGEX, HUNK_HEADER_REGEX, COMBINED_HUNK_HEADER_REGEX, COMMIT_ID_LINE, KEY_VALUE_REGEX, EXCERPT_MAX_LENGTH, C_ESCAPES, ADDRESS_WITH_LOGIN, KEY_LABEL, KEY_BODY, LOGIN_IN_ADDRESS, NAME, TYPED, DECLARED, QUOTE_PREFIX, OPERATOR, UNQUOTED, NEXT_WORD, KEY_PAIR, AUTHORIZATION, SCHEME_VALUE, TYPE_WORD, COMPARISON, QUOTES, CODE_FILE, SCHEME_WITH_WORD, REFERENCE, SECRET_WORD_HINT, AUTHORIZATION_HINT, lineValuesEverywhere;
 var init_secrets = __esm({
   "src/lib/secrets.ts"() {
     init_esm_shims();
@@ -1855,14 +1896,42 @@ var init_secrets = __esm({
       /^AKIA[0-9A-Z]{16}$/,
       /^ntn_[A-Za-z0-9]{40,}$/,
       /^secret_[A-Za-z0-9]{40,}$/,
-      /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+      /^sk-ant-[A-Za-z0-9_-]{20,}$/,
+      /^sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}$/,
+      /^gh[pousr]_[A-Za-z0-9]{36}$/,
+      /^github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
+      /^ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}$/,
+      /^eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}$/,
+      /^[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}$/,
+      /^xox[bpe][.-][A-Za-z0-9.-]{10,}$/,
+      /^xapp-[A-Za-z0-9-]{10,}$/,
+      /^AIza[0-9A-Za-z_-]{35}$/,
+      /^glpat-[A-Za-z0-9_-]{20,}$/,
+      /^npm_[A-Za-z0-9]{36}$/,
+      /^ASIA[0-9A-Z]{16}$/,
+      /^hf_[A-Za-z0-9]{30,}$/
     ];
     LINE_VALUE_PATTERNS = [
       /\bsk-[a-zA-Z0-9]{20,}\b/,
       /\bAKIA[0-9A-Z]{16}\b/,
       /\bntn_[A-Za-z0-9]{40,}\b/,
       /\bsecret_[A-Za-z0-9]{40,}\b/,
-      /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+      /\bsk-ant-[A-Za-z0-9_-]{20,}/,
+      /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+      /\bgh[pousr]_[A-Za-z0-9]{36}\b/,
+      /\bgithub_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}\b/,
+      /(?<![A-Za-z0-9_-])ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+      /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+      /\b[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}\b/,
+      /\bxox[bpe][.-][A-Za-z0-9.-]{10,}/,
+      /\bxapp-[A-Za-z0-9-]{10,}/,
+      /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/,
+      /\bglpat-[A-Za-z0-9_-]{20,}/,
+      /\bnpm_[A-Za-z0-9]{36}\b/,
+      /\bASIA[0-9A-Z]{16}\b/,
+      /\bhf_[A-Za-z0-9]{30,}\b/
     ];
     FILE_HEADER_REGEX = /^\+\+\+\s+(.+?)\s*$/;
     HUNK_HEADER_REGEX = /^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
@@ -1888,6 +1957,12 @@ var init_secrets = __esm({
     TYPE_WORD = /^(?:string|number|boolean|bool|str|int|any|unknown|null|undefined|none|true|false)$/i;
     COMPARISON = /* @__PURE__ */ new Set(["===", "!==", "==", "!="]);
     QUOTES = /* @__PURE__ */ new Set(['"', "'", "`"]);
+    CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kts?|cs|php|rs|swift|scala|c|cc|cpp|h|hpp|dart|lua|exs?|vue|svelte)$/i;
+    SCHEME_WITH_WORD = /^(?:bearer|basic|token)[ \t]+\S/i;
+    REFERENCE = /^(?:\$\{|\$\(|\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$)/;
+    SECRET_WORD_HINT = /secret|key|token|password|bearer|credential|authorization/i;
+    AUTHORIZATION_HINT = /authorization/i;
+    lineValuesEverywhere = null;
   }
 });
 function writeListReport(projectRoot, tool, kind, title, entries) {
