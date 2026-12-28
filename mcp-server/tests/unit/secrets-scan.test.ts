@@ -5,6 +5,7 @@ import {
   normalizeDiffLine,
   scanDiffForSecrets,
   unquoteGitPath,
+  type ExtraPattern,
 } from '../../src/lib/secrets.js'
 
 const PREVIOUS_KEY_VALUE_REGEX =
@@ -165,6 +166,50 @@ describe('the diff scanner reads every added line of every file', () => {
     for (const raw of diff.split('\n')) scanner.line(raw)
     expect(scanner.findings).toEqual(scanDiffForSecrets(diff))
     expect(scanner.findings).toHaveLength(2)
+  })
+})
+
+describe('the excerpt of a finding shows no credential of its line', () => {
+  const value = ['hunter', '2xyz', 'Q'].join('')
+  const aws = ['AK', 'IA', 'ABCDEFGHIJKLMNOP'].join('')
+  const openai = ['sk', '-', 'b'.repeat(25)].join('')
+  const excerpts = (line: string, extra: ExtraPattern[] = []): string[] => scanDiffForSecrets(diffFor('a.txt', [line]), extra).map((f) => f.excerpt)
+
+  it('masks every value shape on the line, not only the first one found', () => {
+    const [excerpt] = excerpts(`first ${openai} then ${aws}`)
+    expect(excerpt).not.toContain(openai)
+    expect(excerpt).not.toContain(aws)
+  })
+
+  it('masks the value of a secret name each time it appears', () => {
+    const [excerpt] = excerpts(`password=${value} # was ${value}`)
+    expect(excerpt).not.toContain(value)
+  })
+
+  it('masks the token that follows a scheme word', () => {
+    const [excerpt] = excerpts(`"token": "Bearer ${value}"`)
+    expect(excerpt).not.toContain(value)
+  })
+
+  it('masks the value of a typed declaration, not the type', () => {
+    const [excerpt] = excerpts(`const token: string = "${value}"`)
+    expect(excerpt).not.toContain(value)
+  })
+
+  it('masks a login inside an address on a line it reports', () => {
+    const login = ['pw9', 'word'].join('')
+    const [excerpt] = excerpts(`token=abc url=https://user:${login}@h.example`)
+    expect(excerpt).not.toContain(login)
+  })
+
+  it('gives every finding of a line the same excerpt, so one does not show what another hides', () => {
+    const extra = 'INTERNAL-XYZ-123'
+    const found = scanDiffForSecrets(diffFor('a.txt', [`password=${value} ref ${extra}`]), [{ id: 'extra-0', pattern: /INTERNAL-[A-Z]+-\d+/ }])
+    expect(found.map((f) => f.reason)).toEqual(['key-name', 'extra-pattern'])
+    for (const f of found) {
+      expect(f.excerpt).not.toContain(value)
+      expect(f.excerpt).not.toContain('XYZ-123')
+    }
   })
 })
 

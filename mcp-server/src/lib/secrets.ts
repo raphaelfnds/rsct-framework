@@ -142,13 +142,6 @@ export interface DiffScanner {
   readonly findings: SecretFinding[]
 }
 
-function maskExcerpt(line: string, matched: string): string {
-  const masked = matched.length > 0 ? line.split(matched).join(MASK_PLACEHOLDER) : line
-  return masked.length > EXCERPT_MAX_LENGTH
-    ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...`
-    : masked
-}
-
 export function scanDiffForSecrets(
   diff: string,
   extraPatterns: ReadonlyArray<ExtraPattern> = [],
@@ -374,6 +367,15 @@ export function maskSecretText(text: string, extra: ReadonlyArray<ExtraPattern> 
   return { text: out.join('\n'), lines: masked }
 }
 
+function lineExcerpt(line: string, shown: readonly string[], extra: ReadonlyArray<ExtraPattern>): string {
+  const spans = secretSpans(line, extra)
+  for (const text of shown) {
+    for (let at = line.indexOf(text); at >= 0; at = line.indexOf(text, at + 1)) spans.push([at, at + text.length])
+  }
+  const masked = spans.length > 0 ? maskSpans(line, spans) : line
+  return masked.length > EXCERPT_MAX_LENGTH ? `${masked.slice(0, EXCERPT_MAX_LENGTH - 3)}...` : masked
+}
+
 export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = []): DiffScanner {
   const findings: SecretFinding[] = []
   let currentFile: string | null = null
@@ -391,43 +393,39 @@ export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = [
   }
 
   const scanAddedLine = (file: string, lineNumber: number, content: string): void => {
-    let valueShapeHit = false
+    const shown: string[] = []
+    let shape = false
     for (const pattern of LINE_VALUE_PATTERNS) {
-      const m = pattern.exec(content)
-      if (m) {
-        found({ file, line_number: lineNumber, reason: 'value-shape', excerpt: maskExcerpt(content, m[0]) }, content)
-        valueShapeHit = true
-        break
+      for (const m of content.matchAll(everywhere(pattern))) {
+        if (m[0].length === 0) continue
+        shown.push(m[0])
+        shape = true
       }
     }
-
-    if (!valueShapeHit) {
-      KEY_VALUE_REGEX.lastIndex = 0
-      let kv: RegExpExecArray | null
-      while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
-        const key = kv[1]
-        const value = kv[3]
-        if (key && value && SECRET_KEY_PATTERN.test(key)) {
-          found({ file, line_number: lineNumber, reason: 'key-name', excerpt: maskExcerpt(content, value) }, content)
-          break
-        }
+    let named = false
+    KEY_VALUE_REGEX.lastIndex = 0
+    let kv: RegExpExecArray | null
+    while ((kv = KEY_VALUE_REGEX.exec(content)) !== null) {
+      if (kv[1] && kv[3] && SECRET_KEY_PATTERN.test(kv[1])) {
+        shown.push(kv[3])
+        named = true
       }
     }
-
+    let extraHit: { id: string; text: string } | null = null
     for (const { id, pattern } of extraPatterns) {
       pattern.lastIndex = 0
       const m = pattern.exec(content)
       if (m && m[0].length > 0) {
-        found({
-          file,
-          line_number: lineNumber,
-          reason: 'extra-pattern',
-          pattern_id: id,
-          excerpt: maskExcerpt(content, m[0]),
-        }, content)
+        extraHit = { id, text: m[0] }
+        shown.push(m[0])
         break
       }
     }
+    if (!shape && !named && extraHit === null) return
+    const excerpt = lineExcerpt(content, shown, extraPatterns)
+    if (shape) found({ file, line_number: lineNumber, reason: 'value-shape', excerpt }, content)
+    else if (named) found({ file, line_number: lineNumber, reason: 'key-name', excerpt }, content)
+    if (extraHit !== null) found({ file, line_number: lineNumber, reason: 'extra-pattern', pattern_id: extraHit.id, excerpt }, content)
   }
 
   const hunkLine = (input: string): boolean => {
