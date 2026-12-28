@@ -6,6 +6,7 @@ import {
 } from '../../src/tools/get-environments.js'
 import { maskIfSecret } from '../../src/lib/secrets.js'
 import { parseProperties, parseDotEnv } from '../../src/lib/env-files.js'
+import { FAKE_KEYS } from './fake-keys.js'
 
 const SAMPLE_RSCT = resolve(__dirname, '..', 'fixtures', 'sample-rsct')
 const NO_RSCT = resolve(__dirname, '..', 'fixtures', 'no-rsct')
@@ -39,6 +40,13 @@ describe('lib/secrets — maskIfSecret', () => {
     expect(maskIfSecret('innocent.field', 'secret_' + 'a'.repeat(39)).masked).toBe(false)
     expect(maskIfSecret('innocent.field', 'xsecret_' + 'a'.repeat(43)).masked).toBe(false)
     expect(maskIfSecret('innocent.field', 'secret_' + 'a'.repeat(43) + '-').masked).toBe(false)
+  })
+
+  it('masks every common key shape under an innocent name, and only a whole one', () => {
+    for (const [name, key] of Object.entries(FAKE_KEYS)) {
+      expect(maskIfSecret('innocent.field', key), name).toEqual({ masked: true, value: '***MASKED***', reason: 'value-shape' })
+      expect(maskIfSecret('innocent.field', `${key} trailing`).masked, name).toBe(false)
+    }
   })
 
   it('masks a value under a compound name that holds a secret word', () => {

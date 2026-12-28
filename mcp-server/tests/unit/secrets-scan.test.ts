@@ -5,11 +5,13 @@ import {
   createDiffScanner,
   holdsSecret,
   looksSecret,
+  maskSecretText,
   normalizeDiffLine,
   scanDiffForSecrets,
   unquoteGitPath,
   type ExtraPattern,
 } from '../../src/lib/secrets.js'
+import { FAKE_KEYS, keyBody } from './fake-keys.js'
 
 const PREVIOUS_KEY_VALUE_REGEX =
   /["']?([a-zA-Z][a-zA-Z0-9_.-]{1,})["']?\s*[:=]\s*["']?([^\s"',;}]+)["']?/g
@@ -290,6 +292,58 @@ describe('a secret name is read word by word', () => {
     }
     expect(checked).toBeGreaterThan(500)
   })
+})
+
+describe('common key shapes are found on their own', () => {
+  const reasons = (line: string): string[] => scanDiffForSecrets(diffFor('notes.txt', [line])).map((f) => f.reason)
+
+  for (const [name, key] of Object.entries(FAKE_KEYS)) {
+    it(`finds a ${name} key with no name around it and masks it`, () => {
+      const found = scanDiffForSecrets(diffFor('notes.txt', [`use ${key} here`]))
+      expect(found.map((f) => f.reason)).toEqual(['value-shape'])
+      expect(found[0]!.excerpt).not.toContain(key)
+      expect(maskSecretText(`use ${key} here`).text).not.toContain(key)
+    })
+  }
+
+  it('reports one value-shape finding when a shape sits under a secret name', () => {
+    expect(reasons(`token: ${FAKE_KEYS['github classic']}`)).toEqual(['value-shape'])
+  })
+
+  it('leaves near misses without a finding', () => {
+    const misses = [
+      `x${FAKE_KEYS['github classic']}`,
+      ['gh', 'p_', keyBody(35)].join(''),
+      ['gh', 'p_', keyBody(36), '_suffix'].join(''),
+      ['github', '_pat_expiration_warning_days_default'].join(''),
+      ['sk', '-ant-', keyBody(19)].join(''),
+      ['xsk', '-ant-', keyBody(40)].join(''),
+      '.sk-loading-spinner-container-large { color: red }',
+      'npm_config_registry=https://registry.example',
+      'hf_hub_download(repo_id)',
+      ['ey', 'J', keyBody(30), '.ey', 'J', keyBody(40)].join(''),
+      ['ey', 'J', keyBody(30), '.ey', 'J', keyBody(40), '.', keyBody(10)].join(''),
+      ['s', 'k_test_', keyBody(24)].join(''),
+      ['AI', 'za', keyBody(34)].join(''),
+    ]
+    for (const line of misses) expect(reasons(line), line).toEqual([])
+  })
+
+  const growth: Array<[string, (n: number) => string]> = [
+    ['repeated jwt starts', (n) => '-eyJ'.repeat(n / 4)],
+    ['repeated installation token starts', (n) => '-ghs_1_eyJ'.repeat(n / 10)],
+    ['repeated anthropic prefixes', (n) => 'sk-ant-'.repeat(n / 7)],
+    ['repeated slack prefixes', (n) => 'xoxb-.'.repeat(n / 6)],
+  ]
+  for (const [name, make] of growth) {
+    it(`grows about linearly on ${name}`, () => {
+      const small = diffFor('a.txt', [make(20_000)])
+      const large = diffFor('a.txt', [make(80_000)])
+      const t1 = Math.max(bestOf(3, () => scanDiffForSecrets(small)), 2)
+      const t4 = bestOf(3, () => scanDiffForSecrets(large))
+      expect(t4 / t1).toBeLessThan(10)
+    })
+  }
 })
 
 describe('normalizeDiffLine and unquoteGitPath', () => {

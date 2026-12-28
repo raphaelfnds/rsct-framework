@@ -18,6 +18,20 @@ export const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /^ntn_[A-Za-z0-9]{40,}$/,
   /^secret_[A-Za-z0-9]{40,}$/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /^sk-ant-[A-Za-z0-9_-]{20,}$/,
+  /^sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}$/,
+  /^gh[pousr]_[A-Za-z0-9]{36}$/,
+  /^github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/,
+  /^ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}$/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}$/,
+  /^[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}$/,
+  /^xox[bpe][.-][A-Za-z0-9.-]{10,}$/,
+  /^xapp-[A-Za-z0-9-]{10,}$/,
+  /^AIza[0-9A-Za-z_-]{35}$/,
+  /^glpat-[A-Za-z0-9_-]{20,}$/,
+  /^npm_[A-Za-z0-9]{36}$/,
+  /^ASIA[0-9A-Z]{16}$/,
+  /^hf_[A-Za-z0-9]{30,}$/,
 ] as const
 
 export type MaskReason = 'key-name' | 'value-shape'
@@ -50,6 +64,20 @@ const LINE_VALUE_PATTERNS: readonly RegExp[] = [
   /\bntn_[A-Za-z0-9]{40,}\b/,
   /\bsecret_[A-Za-z0-9]{40,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/,
+  /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{36}\b/,
+  /\bgithub_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}\b/,
+  /(?<![A-Za-z0-9_-])ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}/,
+  /\b[sr]k_(?:org_)?live_[A-Za-z0-9]{20,}\b/,
+  /\bxox[bpe][.-][A-Za-z0-9.-]{10,}/,
+  /\bxapp-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/,
+  /\bnpm_[A-Za-z0-9]{36}\b/,
+  /\bASIA[0-9A-Z]{16}\b/,
+  /\bhf_[A-Za-z0-9]{30,}\b/,
 ] as const
 
 export type SecretFindingReason = MaskReason | 'extra-pattern'
