@@ -400,7 +400,7 @@ const SCHEME_WITH_WORD = /^(?:bearer|basic|token)[ \t]+\S/i
 const REFERENCE = /^(?:\$\{|\$\(|\$[A-Za-z_][A-Za-z0-9_]*$|%[A-Za-z_][A-Za-z0-9_]*%$)/
 const SECRET_WORD_HINT = /secret|key|token|password|bearer|credential|authorization/i
 const AUTHORIZATION_HINT = /authorization/i
-const LINE_VALUE_EVERYWHERE = LINE_VALUE_PATTERNS.map(everywhere)
+let lineValuesEverywhere: RegExp[] | null = null
 
 function stringPositions(line: string): Uint8Array {
   const inside = new Uint8Array(line.length + 1)
@@ -471,7 +471,8 @@ export function createDiffScanner(extraPatterns: ReadonlyArray<ExtraPattern> = [
     let shape = false
     LINE_VALUE_PATTERNS.forEach((pattern, i) => {
       if (!pattern.test(content)) return
-      for (const m of content.matchAll(LINE_VALUE_EVERYWHERE[i]!)) {
+      lineValuesEverywhere ??= LINE_VALUE_PATTERNS.map(everywhere)
+      for (const m of content.matchAll(lineValuesEverywhere[i]!)) {
         if (m[0].length === 0) continue
         shown.push(m[0])
         shape = true
