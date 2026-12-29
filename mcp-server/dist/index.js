@@ -47500,7 +47500,7 @@ var init_database_switches = __esm({
 async function statusHandler(rawInput, deps = {}) {
   const input = statusInputSchema.parse(rawInput ?? {});
   const resolution = resolveProjectRoot(input.project_root);
-  const git2 = readGitState(resolution.root);
+  const git2 = deps.gitStateOverride ?? readGitState(resolution.root);
   const bootstrap = resolution.rsct_installed ? readThenStampBootstrap(resolution.root) : null;
   const hints = buildStatusHints(resolution, git2);
   if (bootstrap) hints.push(...bootstrapHints(bootstrap));
