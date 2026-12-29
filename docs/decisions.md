@@ -8052,6 +8052,8 @@ those files. Keyed by module and symbol; restatements of what the code says were
   per-test timeout can never fire. 45 s against runs that take 1–3 s; the real-npm case passes 240 s,
   because on a machine at 100% CPU one real-npm installer run was measured at 78 s. A kill reaches
   only the top bash: its subshell and a real npm carry on, inside the sandbox.
+- Measured at #78: on the Windows CI cell (node 20) the file takes about 136 s for 87 tests, the slowest
+  11.3 s (the real-npm case); on Linux 11 s, the slowest 1.25 s. The budgets above stay.
 - **Stubs.** `npm` identifies itself and its cwd so a case can prove the stub won `command -v` and
   where it ran. `claude` performs the real edit on `$CLAUDE_CONFIG_DIR/.claude.json`, because the
   installer re-reads the host config after every add/remove — an inert stub sends every case down
@@ -8257,6 +8259,9 @@ those files. Keyed by module and symbol; restatements of what the code says were
 - The bootstrap verdict strings are per tool, not shared: `evaluateBootstrapMarker`'s own hints
   tell the reader to run both tools, which is self-referential from inside either. Every
   "recorded" claim depends on `recorded`.
+- `statusHandler` takes `deps.gitStateOverride` (#78), the seam the request tools have.
+  `status.test.ts` injects a no-git state, so its hints no longer follow the branch and the
+  cleanliness of the clone running the suite; one test pins the override, another the real read.
 
 ### `tools/phase-verification-complete.ts` (migrated in the 2.18.0 REVIEW)
 
@@ -8491,7 +8496,7 @@ those files. Keyed by module and symbol; restatements of what the code says were
   agrees with `rsct_status` and the §C gates, and a change to the defaults is a deliberate act. The report
   field and the hint are two separate reads of the list: covering only the field lets the hint go back to
   the raw config with the suite green. The #53 block is the twin of the `rsct_status` one and uses only
-  fresh `mkdtemp` projects, because the suite itself writes the sample fixture's phase state. The stale and
+  fresh `mkdtemp` projects, because other tests stamp the phase state of the fixture copy (#78). The stale and
   fresh arms share one test: the silent arm alone passes with the feature deleted. On a parse error the
   test asserts the surviving bytes, since a hint-only assertion passes even when the write lands. A lock
   path made into a directory is the portable forced write failure (EEXIST on `wx`, then EISDIR on the
@@ -8502,6 +8507,86 @@ those files. Keyed by module and symbol; restatements of what the code says were
   on the `status.ts` twin). The parity case uses two identical projects, one per tool, because each tool
   stamps and the second would read the first's write; it compares the verdict and the age, never the text,
   since the wording is set per call site.
+- `tests/unit/git-failure-capture.test.ts`: the detail quotes the repository folder, `(in <root>)`, so its
+  length followed `TMPDIR`; the old cap of 400 counted the folder and failed from a `TMPDIR` of about 110
+  characters (the macOS working directory alone is about 68). The test asserts the folder is quoted and
+  caps the rest at 300 (290 at #78); the mutation it catches is `CAPTURED_MESSAGE_MAX` raised from 200
+  to 250.
+- `tests/bash/lib/env.ts`: `overlayEnv` left `script-install.test.ts` so that `block-harness.ts` and the
+  three environment spreads of `dist-standalone.test.ts` use it too. They spread `process.env` and then
+  their overrides, which on Windows leaves the inherited spelling of a key next to the override (see
+  "Inside a vitest worker on Windows, npm's own variables arrive in UPPER case"). Its unit test catches a
+  case-sensitive comparison.
+
+### `tests/global-setup.ts`, `tests/setup.ts`, `tests/sandbox.ts` (#78)
+
+- One folder per run (`r…` under the system temp, made by the global setup) and one per test file inside it
+  (`t…`, made by the setup and set as `TMPDIR`, `TEMP` and `TMP` on every OS: the MSYS `mktemp` reads
+  `TMPDIR`). The file's folder goes in a `finally` of its `afterAll`; the run folder goes in the global
+  teardown. Measured when added: a full Linux run left about 236 folders (`rsct-onb` 80, `rsct-uni` 57,
+  `rsct-block` 32, …) and now leaves none, at about the same duration (103 s against 106 s, 6 workers).
+- The run folder is the first entry of `GIT_CEILING_DIRECTORIES`. Measured on git 2.34.1: with the working
+  directory equal to the ceiling itself, git still climbs and finds the repository above; one level below,
+  it stops. So the ceiling is the parent of every test folder, never a test folder. It goes first because an
+  empty entry in the user's value turns off symlink resolution for the entries after it (`/var` →
+  `/private/var` on macOS), the order `governance-source.ts` also uses. The global setup refuses to start
+  when `git rev-parse --show-toplevel` still answers from inside the run folder.
+- Why a global setup and not only the per-file hook: vitest 4 runs each test file in its own process, and the
+  setup file's `afterAll` does not run for a file whose tests are all skipped (`describe.skip`, only `it.skip`
+  or `it.todo`), a file that fails to import, or a file whose own `afterAll` throws; `process.on('exit')`
+  never fires, because the worker is ended without it (all measured). The run folder catches what those
+  leave. In vitest 4 the `afterAll` callback gets the file as its second argument, and the first must be a
+  destructuring pattern (`({}, suite) => …`); a plain parameter fails every file with FixtureParseError.
+- Hooks run in vitest's default `stack` order, so the setup's `afterAll`, registered first, runs after the
+  file's own: a file that cleans up in its `afterAll` is not reported. `tests/unit/vitest-config.test.ts`
+  fails if `sequence.hooks` is set, and pins the global setup, the setup file, `TMPDIR` inside the run
+  folder and the run folder as the first ceiling.
+- Exit codes of a global setup, measured: an error thrown in the setup exits 1; an error thrown in the
+  teardown prints "error during close" and exits 0; `process.exitCode = 1` in the teardown exits 1. The run
+  check uses the last.
+- What the guard records: for each file, `lstat` size, `mtimeMs`, `ctimeMs` and `mode`; for each folder,
+  `mtimeMs`, so a file created and deleted again inside a folder still shows. No content hash: it doubles the
+  reads (each one scanned by antivirus on Windows) and misses a rewrite with the same bytes. Linux file times
+  move in coarse ticks of a few milliseconds, so a change inside the tick of the recorded value is invisible;
+  the unit tests age their files with `utimes` and wait 50 ms before a change that only moves `ctime`.
+- It records `tests/fixtures`, `.rsct` and `mcp-server/.rsct` of the clone and of the main clone, which the
+  global setup finds once with `resolveRepositoryAnchor` (a linked worktree resolves to the main one, where
+  RSCT puts shared state) and passes in `RSCT_TEST_GUARDED_ROOTS`. Without the global setup the setup falls
+  back to the clone itself. The setup imports nothing from `src/`: a module it loads is cached before a test's
+  `vi.mock` runs.
+- Test files run in parallel, so the file a change is reported on is not always the writer. Measured when the
+  guard was first run: 14 files flagged in one run, 3 of them writers (`load-context`, `status`, `universe`).
+  The message lists the paths, says so, and points at running the file alone. The guard sees what a file
+  leaves behind, not a write the same file undoes.
+- `fixtureCopy()` copies all of `tests/fixtures`, because `sample-rsct-universe` points at
+  `../sample-universe`, without runtime state: `phase-state.json`, `phase-state.lock`, `audit.log`,
+  `approvals-seen.json(.tmp)`, `.gitignore`, `reports/`, `auditor/` and `memory/sessions/` under a `.rsct/`
+  (the product's lists in `repo-anchor.ts` and `auditor-hash.ts`; `scripts/` stays, it is tracked). A unit
+  test fails when the product adds an anchor the list lacks.
+- The leak this closed: the fixtures sit inside this repository and have no `.git`, so RSCT resolved their
+  repository to this one. `<repo>/.rsct/audit.log` had 806 lines of `install.drift_detected`, written by
+  `rsct_load_context` on the fixtures between 2026-12-06 and 2026-12-29, next to a `.rsct/.gitignore`, and
+  `phase-state.json` appeared in two fixtures.
+- The setup also drops `RSCT_PROJECT_ROOT` and `CLAUDE_PROJECT_DIR`, from which `project-root.ts` takes the
+  project, and `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_COMMON_DIR`: run
+  from inside a git hook, the ceiling does not stop those.
+
+### Tree-sitter grammar limits (#78)
+
+- The TypeScript grammar RSCT ships (tree-sitter-typescript 0.23.2, the latest; tree-sitter-javascript 0.25.0
+  has the same scanner) inserts no automatic semicolon before a line that starts with `in` or `instanceof`
+  followed by `_`, `$` or a digit, or with a bare `in`, in an interface, a statement or a class field (`inX`,
+  `ins`, `as_x` parse). It also cannot read `f<typeof import('x')>()` or a `\x` inside a tagged template.
+  Such a file is unreadable: the comment sweep marks it `unverified`, which the REVIEW sends to the developer,
+  and the dead-code scan withholds its verdict on the symbols that file might reference.
+- In this repository the five members that hit it end the line before with `;` (`impact-scope.ts` before
+  `in_working_tree`, `check-branch.ts` and `check-secrets.ts` before each `in_git_repo` of their two
+  interfaces); the parser reports only the first error of a file, so the second point of each file showed
+  only after the first was fixed. The emitted bundle is identical with or without them. With them, the
+  self-scan of 457 files reads every `src/` file; it still cannot read 12 test files, 9 with `typeof import`
+  and 3 with `\x`. `dead-code-self-scan.test.ts` pins both: no `src/` file unreadable, and the exact list of
+  the 12, so a file that becomes readable or unreadable changes the list on purpose. Measured: symbols left
+  unknown 113 → 111, and "withheld a verdict" 47 → 45 symbols. A workaround in the engine is not done.
 
 ## How to contribute new decisions
 

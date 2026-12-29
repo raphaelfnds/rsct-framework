@@ -20,6 +20,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   found in 35 test files are fixed. Some dialog stubs answered with values RSCT never returns, and three dead-code
   REVIEW tests read a dialog field that does not exist, so that part of their check had never read anything; they now
   use what RSCT returns.
+- **The test suite runs in a sandbox and fails when a test writes into the repository** (#78). Each test file gets
+  its own temporary folder inside one folder per run, which git cannot climb out of, and both are removed at the
+  end: a full run on Linux left about 236 folders behind and now leaves none. Before and after each file, and
+  around the whole run, the suite records `tests/fixtures` and the `.rsct` folders of the clone; any change fails
+  the file and the run. `rsct_load_context` and `rsct_status` on the shared fixtures had written 806 audit lines
+  into the repository's own `.rsct/`; those tests now work on a copy of the fixtures. `npm run smoke` is gone: it
+  failed in `cmd` on Windows, nothing ran it, and `dist-standalone.test.ts` already boots `dist/index.js` on every
+  CI cell.
 
 ## [2.33.1] - 2026-12-28
 
