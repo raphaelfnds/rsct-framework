@@ -130,7 +130,9 @@ describe('database switches — the agent cannot switch them off', () => {
   it('the edit guard refuses an edit of .rsct.json that does not quote the file exactly', () => {
     const file = join(project(BASE), '.rsct.json')
     const read = () => JSON.stringify(BASE)
-    expect(judgeRsctConfigWrite('Edit', { old_string: '“o”}}', new_string: '"o"},"database_guard":false}' }, file, read).reason).toMatch(/does not quote the file exactly/)
+    const refused = judgeRsctConfigWrite('Edit', { old_string: '“o”}}', new_string: '"o"},"database_guard":false}' }, file, read)
+    if (!refused.block) throw new Error('expected the edit to be refused')
+    expect(refused.reason).toMatch(/does not quote the file exactly/)
     expect(judgeRsctConfigWrite('Edit', { old_string: '"o"}}', new_string: '"o"}}' }, file, read).block).toBe(false)
   })
 

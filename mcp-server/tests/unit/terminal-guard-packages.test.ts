@@ -67,7 +67,7 @@ function judge(command: string, opts: { dialect?: ShellDialect; cwd?: string; tr
     dialect: opts.dialect ?? 'bash',
     cwd: opts.cwd ?? ROOT,
     resolveAlias: NO_ALIASES,
-    database: opts.database,
+    ...(opts.database !== undefined && { database: opts.database }),
     ...memoryFs(opts.tree ?? SHOP, opts.complete ?? true),
   })
 }

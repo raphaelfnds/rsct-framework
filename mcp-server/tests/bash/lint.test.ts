@@ -104,7 +104,8 @@ describe('detectors over the real corpus', () => {
 
 function lint(code: string, opts: { isScript?: boolean; phantomVars?: boolean } = {}): Finding[] {
   const [b] = extractBashBlocks('```bash\n' + code + '\n```\n', 'self-test.md')
-  return lintBlock(opts.isScript ? { ...b, isScript: true } : b, { phantomVars: opts.phantomVars })
+  if (b === undefined) throw new Error('the self-test markdown holds no bash block')
+  return lintBlock(opts.isScript ? { ...b, isScript: true } : b, { ...(opts.phantomVars !== undefined && { phantomVars: opts.phantomVars }) })
 }
 function rules(findings: Finding[]): string[] {
   return findings.map((f) => f.rule)

@@ -194,7 +194,7 @@ describe('evaluatePreMergeAck — files_swept coverage cross-check (#62)', () =>
   // null means the git read was unavailable; [] means the range is genuinely
   // empty. Both skip the check here — the CALLER distinguishes them in its audit.
   it('skips the check when the range is unavailable or empty', () => {
-    for (const carriedPaths of [undefined, null, []] as const) {
+    for (const carriedPaths of [undefined, null, []] satisfies Array<string[] | null | undefined>) {
       const d = evaluatePreMergeAck(swept([]), { carriedPaths })
       expect(d.ok, String(carriedPaths)).toBe(true)
     }

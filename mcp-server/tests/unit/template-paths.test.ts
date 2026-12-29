@@ -34,7 +34,7 @@ function collectRefs(): TemplateRef[] {
         const re = new RegExp(TEMPLATE_REF, 'g')
         let m: RegExpExecArray | null
         while ((m = re.exec(line)) !== null) {
-          refs.push({ file: `${dir}/${name}`, line: i + 1, text: m[0], prefix: m[1] })
+          refs.push({ file: `${dir}/${name}`, line: i + 1, text: m[0], prefix: m[1]! })
         }
       })
     }

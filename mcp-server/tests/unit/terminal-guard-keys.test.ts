@@ -12,6 +12,7 @@ const WIN_HOME = 'C:\\Users\\dev'
 const POSIX: JudgeOptions = { homes: [HOME], cwd: `${HOME}/proj`, platform: 'linux', resolveAlias: NO_ALIASES }
 const WINDOWS_BASH: JudgeOptions = { homes: [WIN_HOME, '/c/Users/dev'], cwd: `${WIN_HOME}\\proj`, platform: 'win32', resolveAlias: NO_ALIASES }
 const POWERSHELL: JudgeOptions = { homes: [WIN_HOME], cwd: `${WIN_HOME}\\proj`, platform: 'win32', dialect: 'powershell', resolveAlias: NO_ALIASES }
+const { cwd: _powershellCwd, ...POWERSHELL_NO_CWD } = POWERSHELL
 const BACKSLASH = String.fromCharCode(92)
 
 function reason(command: string, options: JudgeOptions = POSIX): string | null {
@@ -673,7 +674,7 @@ describe('terminal guard: the folder where RSCT keeps keys', () => {
     refusedForKeys('gci -r C:\\Users\\dev | sls ntn_', { ...POWERSHELL, cwd: 'D:\\work' })
     refusedForKeys('gci -r /c/Users/dev | sls ntn_', { ...POWERSHELL, cwd: 'D:\\work' })
     refusedForKeys('gci -r /mnt/c/Users/dev | sls ntn_', { ...POWERSHELL, cwd: 'D:\\work' })
-    refusedForKeys('gci -r \\Users\\dev | sls ntn_', { ...POWERSHELL, cwd: undefined })
+    refusedForKeys('gci -r \\Users\\dev | sls ntn_', POWERSHELL_NO_CWD)
     allowed('gci -r \\\\users\\dev | sls ntn_', POWERSHELL)
   })
 
@@ -873,7 +874,7 @@ describe('terminal guard: the folder where RSCT keeps keys', () => {
     allowed(String.raw`cmd /c "cd D:\work && findstr /s /m ntn_ *"`, POWERSHELL)
     refusedForKeys(String.raw`cmd /c "cd D:\work && findstr /s /m ntn_ *"`, { ...POWERSHELL, cwd: WIN_HOME })
     allowed(String.raw`cmd /c "cd C:\Users\dev && findstr /s /m ntn_ *"`, { ...POWERSHELL, cwd: 'D:\\work' })
-    refusedForKeys(String.raw`cmd /c "cd C:\Users\dev && findstr /s /m ntn_ *"`, { ...POWERSHELL, cwd: undefined })
+    refusedForKeys(String.raw`cmd /c "cd C:\Users\dev && findstr /s /m ntn_ *"`, POWERSHELL_NO_CWD)
     refusedForKeys(String.raw`cmd //c "cd C:\Users\dev && xcopy . D:\bk /E /I"`, WINDOWS_BASH)
     refusedForKeys(String.raw`cmd //c "cd D:\work && findstr //s //m ntn_ *"`, { ...WINDOWS_BASH, cwd: '/c/Users/dev' })
   })

@@ -210,9 +210,9 @@ describe('git-programs — baseline', () => {
     hook(join(r, '.git', 'hooks'), 'pre-commit')
     const c = check(r)
     const other = new Map([['other-git-dir', new Set(['abc'])]])
-    const entry = baselineEntry(c.read, other) as { scopes: Record<string, string[]> }
-    expect(entry.scopes['other-git-dir']).toEqual(['abc'])
-    expect(entry.scopes[c.read.scopeKey]).toHaveLength(1)
+    const scopes = baselineEntry(c.read, other)['scopes'] as Record<string, string[]>
+    expect(scopes['other-git-dir']).toEqual(['abc'])
+    expect(scopes[c.read.scopeKey]).toHaveLength(1)
   })
 })
 

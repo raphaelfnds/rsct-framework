@@ -61,7 +61,7 @@ function readAudit(): string {
   return readFileSync(join(tmpRoot, '.rsct', 'audit.log'), 'utf8')
 }
 
-const yesPrompt: RequestCommitInternal['promptFn'] = async () => ({ response: 'yes', channel: 'windows' })
+const yesPrompt: NonNullable<RequestCommitInternal['promptFn']> = async () => ({ response: 'yes', channel: 'windows' })
 
 const approval = {
   timestamp: FIXED_NOW.toISOString(),

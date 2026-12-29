@@ -1406,7 +1406,7 @@ describe.skipIf(!BASH || !NODE)('block: project MCP approval (01-setup 4.V.c2, #
     const r = run({ promptBasename: '01-setup.md', anchor: MCPC2_ANCHOR, preamble: PRE, seedFiles: scope('project') })
     expect(r.exit, r.out).toBe(0)
     const mcp = JSON.parse(readIn(r, '.mcp.json')) as { mcpServers: Record<string, { command: string; args: string[] }> }
-    expect(mcp.mcpServers.rsct.command).toBe('rsct-mcp')
+    expect(mcp.mcpServers.rsct!.command).toBe('rsct-mcp')
     expect(settingsLocal(r).enabledMcpjsonServers).toEqual(['rsct'])
     expect(r.out).toMatch(/approved rsct for this project/)
   }, 60_000)
@@ -1708,7 +1708,7 @@ describe.skipIf(!BASH || !NODE)('block: auditor answer (01-setup 4.6c, #166)', (
   }, 60_000)
 
   it('leaves a file that is not a JSON object untouched and says how to record it by hand', () => {
-    for (const [bad, warning] of [['{ "rsct_version": "1.0.0", \n', 'is not valid JSON'], ['[]\n', 'is not a JSON object'], ['null\n', 'is not a JSON object'], ['"x"\n', 'is not a JSON object'], ['5\n', 'is not a JSON object']]) {
+    for (const [bad, warning] of [['{ "rsct_version": "1.0.0", \n', 'is not valid JSON'], ['[]\n', 'is not a JSON object'], ['null\n', 'is not a JSON object'], ['"x"\n', 'is not a JSON object'], ['5\n', 'is not a JSON object']] satisfies Array<[string, string]>) {
       const r = answered('exec 2>&1\nAUDITOR_ANSWER=on', bad)
       expect(readIn(r, '.rsct.json'), 'mutation: a file that is not a JSON object changed').toBe(bad)
       expect(r.out, `mutation: ${JSON.stringify(bad)} not named for what it is`).toContain(`.rsct.json ${warning} — auditor answer not recorded`)

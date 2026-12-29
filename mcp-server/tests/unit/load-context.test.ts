@@ -327,7 +327,9 @@ describe.skipIf(!hasGit())('rsct_load_context — protected-branch hint (#50)', 
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'rsct-lc-branch-'))
-    const git = (args: string[]): void => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    const git = (args: string[]): void => {
+      execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    }
     git(['init', '-q'])
     git(['config', 'user.email', 't@t.t'])
     git(['config', 'user.name', 't'])

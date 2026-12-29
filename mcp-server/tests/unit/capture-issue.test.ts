@@ -416,7 +416,7 @@ describe('resolveLabels — fit the host repo, never impose (#18)', () => {
 
 describe('rsct_capture_issue — discovery is gated by §C, not just by mode (#18)', () => {
   function spyVocab(): { calls: number; fn: () => GhRepoVocabulary } {
-    const state = { calls: 0, fn: () => ({ labels: [], types: [], discovered: false }) }
+    const state: { calls: number; fn: () => GhRepoVocabulary } = { calls: 0, fn: () => ({ labels: [], types: [], discovered: false }) }
     state.fn = () => {
       state.calls++
       return { labels: ['bug'], types: [], discovered: true }

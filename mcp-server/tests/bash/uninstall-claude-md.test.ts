@@ -82,7 +82,7 @@ const fillSections = (cwd: string) => {
   writeFileSync(join(cwd, 'CLAUDE.md'), text.replace(new RegExp(`^\\[${S}([0A-M]) — [^\\n]* inserted here\\]$`, 'gm'), (_m, id: string) => sec(id, `rule ${id} body`).trimEnd()))
 }
 
-const block = (anchor: string, env: Record<string, string> = {}, cwd?: string): BlockStep => ({ prompt: P03, anchor, env, cwd })
+const block = (anchor: string, env: Record<string, string> = {}, cwd?: string): BlockStep => ({ prompt: P03, anchor, env, ...(cwd !== undefined && { cwd }) })
 
 function uninstallChain(env: Record<string, string>, cwd?: string): ChainStep[] {
   return [
@@ -93,7 +93,7 @@ function uninstallChain(env: Record<string, string>, cwd?: string): ChainStep[] 
 
 function createSteps(home: string, cwd?: string): ChainStep[] {
   return [
-    { prompt: P01, anchor: A.create, preamble: 'APP_NAME=demo', env: { HOME: posix(home) }, cwd },
+    { prompt: P01, anchor: A.create, preamble: 'APP_NAME=demo', env: { HOME: posix(home) }, ...(cwd !== undefined && { cwd }) },
     { node: (dir) => fillSections(cwd ? join(dir, cwd) : dir) },
   ]
 }

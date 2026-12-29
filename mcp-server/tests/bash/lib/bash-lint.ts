@@ -66,7 +66,7 @@ export function extractBashBlocks(markdown: string, source: string): BashBlock[]
   let fenceLine = 0
   let buf: string[] = []
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
+    const line = lines[i]!
     if (!inBlock && /^```bash\s*$/.test(line)) {
       inBlock = true
       fenceLine = i + 1 // 1-based
@@ -76,7 +76,7 @@ export function extractBashBlocks(markdown: string, source: string): BashBlock[]
     if (inBlock && /^```\s*$/.test(line)) {
       const code = buf.join('\n')
       const s = skipState(code)
-      blocks.push({ source, startLine: fenceLine, code, isScript: false, skip: s.skip, skipReason: s.reason })
+      blocks.push({ source, startLine: fenceLine, code, isScript: false, skip: s.skip, ...(s.reason !== undefined && { skipReason: s.reason }) })
       inBlock = false
       continue
     }
@@ -129,13 +129,13 @@ export function lintBlock(block: BashBlock, opts: LintOptions = {}): Finding[] {
     // AP7 — grep -iF (any order/cluster). Real SIGABRT on Git Bash grep 3.0.
     const grepM = line.match(/\bgrep\b(.*)$/)
     if (grepM) {
-      const flags = flagLetters(grepM[1])
+      const flags = flagLetters(grepM[1]!)
       if (flags.includes('i') && flags.includes('F')) {
         findings.push({ rule: 'AP7', severity: 'error', line: ln,
           message: 'grep with both -i and -F crashes Git Bash grep 3.0 (CAP-41). Use tr to case-fold + -F, or tr+case glob.' })
       }
       // AP2 (grep) — BRE alternation `\|` without -E/-P → silent fail on BSD grep.
-      if (/\\\|/.test(grepM[1]) && !flags.includes('E') && !flags.includes('P')) {
+      if (/\\\|/.test(grepM[1]!) && !flags.includes('E') && !flags.includes('P')) {
         findings.push({ rule: 'AP2', severity: 'error', line: ln,
           message: 'grep BRE alternation \\| fails silently on BSD grep (macOS) (CAP-18/21). Use -E "(a|b)".' })
       }
@@ -144,13 +144,13 @@ export function lintBlock(block: BashBlock, opts: LintOptions = {}): Finding[] {
     // AP2 (sed) — BRE alternation `\|` without -E/-r.
     const sedM = line.match(/\bsed\b(.*)$/)
     if (sedM) {
-      const flags = flagLetters(sedM[1])
-      if (/\\\|/.test(sedM[1]) && !flags.includes('E') && !flags.includes('r')) {
+      const flags = flagLetters(sedM[1]!)
+      if (/\\\|/.test(sedM[1]!) && !flags.includes('E') && !flags.includes('r')) {
         findings.push({ rule: 'AP2', severity: 'error', line: ln,
           message: 'sed BRE alternation \\| is not portable (CAP-18). Use -E and a char class.' })
       }
       // AP3 — sed `s|…|…|` (pipe delimiter) with a literal pipe in the body.
-      if (/s\|/.test(sedM[1]) && /\\\||\[\|\]/.test(sedM[1])) {
+      if (/s\|/.test(sedM[1]!) && /\\\||\[\|\]/.test(sedM[1]!)) {
         findings.push({ rule: 'AP3', severity: 'warn', line: ln,
           message: 'sed using | as the s/// delimiter while the pattern contains a literal pipe (CAP-17). Use # delimiter + [|] char class.' })
       }
@@ -220,12 +220,12 @@ function detectPhantomVars(lines: string[]): Finding[] {
   lines.forEach((line, idx) => {
     // assignments: VAR=…  / read VAR / for VAR in / VAR+=…  / local VAR / export VAR
     const a = line.match(new RegExp(`^\\s*(?:export\\s+|local\\s+)?(${NAME.source})\\s*\\+?=`))
-    if (a) assigned.add(a[1])
-    for (const m of line.matchAll(new RegExp(`\\bread\\b[^\\n]*?\\b(${NAME.source})`, 'g'))) assigned.add(m[1])
-    for (const m of line.matchAll(new RegExp(`\\bfor\\s+(${NAME.source})\\s+in\\b`, 'g'))) assigned.add(m[1])
+    if (a) assigned.add(a[1]!)
+    for (const m of line.matchAll(new RegExp(`\\bread\\b[^\\n]*?\\b(${NAME.source})`, 'g'))) assigned.add(m[1]!)
+    for (const m of line.matchAll(new RegExp(`\\bfor\\s+(${NAME.source})\\s+in\\b`, 'g'))) assigned.add(m[1]!)
     // uses: $VAR or ${VAR…}. ${VAR:-x} / ${VAR:=x} provide a fallback → safe.
     for (const m of line.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)(:[-=?+][^}]*)?\}?/g)) {
-      const name = m[1]
+      const name = m[1]!
       const hasFallback = !!m[2]
       if (!hasFallback && !usedAt.has(name)) usedAt.set(name, idx + 1)
     }
@@ -355,6 +355,6 @@ export function loadScriptBlocks(root: string): BashBlock[] {
     .map((f) => {
       const code = readFileSync(resolve(dir, f), 'utf8')
       const s = skipState(code)
-      return { source: basename(f), startLine: 1, code, isScript: true, skip: s.skip, skipReason: s.reason }
+      return { source: basename(f), startLine: 1, code, isScript: true, skip: s.skip, ...(s.reason !== undefined && { skipReason: s.reason }) }
     })
 }

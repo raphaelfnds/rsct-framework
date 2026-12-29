@@ -119,7 +119,7 @@ describe('runVerificationChecklist — gap category (premise check)', () => {
       const m = /score (\d+), shared: ([^.)]+)/.exec(f.detail)
       expect(m, `detail without score/shared tokens: ${f.detail}`).not.toBeNull()
       const score = Number(m![1])
-      const shared = m![2].split(', ').filter((t) => t.length > 0)
+      const shared = m![2]!.split(', ').filter((t) => t.length > 0)
       expect(score).toBeGreaterThanOrEqual(2)
       expect(shared.length).toBe(score)
     }
