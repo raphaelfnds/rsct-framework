@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.33.1] - 2026-12-28
+
 ### Fixed
 
 - **What the audit package masks:** `SECURITY.md`, `README.md`, `docs/getting-started.md`, `mcp-server/README.md`
