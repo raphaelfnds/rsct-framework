@@ -96,7 +96,7 @@ describe('the repository guard', () => {
     expect(message).toContain('  A tests/fixtures/x19')
     expect(message, 'mutation: the list is not capped').not.toContain('x20')
     expect(message).toContain('… and 3 more')
-    expect(message).toContain('may be another file that ran at the same time')
+    expect(message).toContain('the writer may be this file or another file that ran at the same time')
     expect(message).toContain('npx vitest run <file>')
     expect(message).toContain('fixtureCopy()')
   })
@@ -159,7 +159,7 @@ describe('the run environment', () => {
   })
 
   it('stops git at the ceiling above a folder, and finds the repository without it', () => {
-    const repo = realpathSync(folder())
+    const repo = realpathSync.native(folder())
     execFileSync('git', ['init', '-q'], { cwd: repo, stdio: 'ignore' })
     const probe = join(repo, 'run', 'probe')
     mkdirSync(probe, { recursive: true })

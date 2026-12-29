@@ -44,7 +44,7 @@ describe('the detector against this repository', () => {
     const unreadable = [...result.unreadable].sort()
     expect(
       unreadable.filter((path) => path.startsWith('src/')),
-      'a src file the grammar cannot parse withholds verdicts on the symbols it references: see the tree-sitter limit in docs/decisions.md',
+      'mutation: the ; before an in_ member dropped. A src file the grammar cannot parse withholds verdicts on the symbols it references: see the tree-sitter limit in docs/decisions.md',
     ).toEqual([])
     expect(unreadable, 'the test files the grammar cannot parse changed: update the list and its causes in docs/decisions.md').toEqual(UNREADABLE_TESTS)
   }, 60_000)

@@ -127,7 +127,7 @@ export function guardMessage(changes: readonly string[], scope: string): string 
   return [
     `${changes.length} path(s) in the repository changed while ${scope} ran:`,
     ...listed(changes),
-    'Test files run in parallel: the writer is among the files this message names, but it may be another file that ran at the same time.',
+    'Test files run in parallel, so the writer may be this file or another file that ran at the same time.',
     'Confirm by running one file alone: npx vitest run <file>.',
     HOW_TO_FIX,
   ].join('\n')

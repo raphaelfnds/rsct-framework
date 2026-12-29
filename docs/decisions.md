@@ -8517,6 +8517,65 @@ those files. Keyed by module and symbol; restatements of what the code says were
   their overrides, which on Windows leaves the inherited spelling of a key next to the override (see
   "Inside a vitest worker on Windows, npm's own variables arrive in UPPER case"). Its unit test catches a
   case-sensitive comparison.
+- `tests/unit/status.test.ts` (#38, #50, #53): the update check reaches `rsct_status` only through
+  `deps.update`, never `process.env.HOME` or the real fetch, so the suite cannot touch the contributor's
+  `~/.rsct` or api.github.com; `env: {}` opts back in past the `RSCT_UPDATE_CHECK=off` of `tests/setup.ts`.
+  That switch is the only barrier between the suite and both, and nothing else fails if the setup file is
+  deleted or renamed, so one test pins it. The case-insensitive case seeds `consent: 'no'` so it cannot pass
+  on the seed. The environment switch outranks the file, so confirming "turned ON" while it is set would say
+  the opposite of the truth on a CI image that exports it. The worktree hint is tied to the reported state,
+  not pinned to `false`: the fixture sits inside this repository, so the literal made the suite fail from a
+  linked worktree, which the rules recommend for parallel work; the tie also catches a hint that fires
+  outside one and one that fails to fire inside one, and `git.test.ts` pins `readWorktreeInfo` itself. The
+  drift case relies on the sample fixture's `rsct_version` 1.0.0; with the versions equal, a project without
+  `.rsct/scripts/` must still get the SECURITY hint from the component axis.
+- In the same file, the #53 block uses fresh `mkdtemp` projects: the sample fixture's verdict depends on
+  which earlier call stamped it, since `statusHandler` stamps at the top of the handler (a report built from
+  the read after the stamp is always fresh). The stale and fresh arms share one test, because the silent arm
+  alone passes with the evaluate moved after the stamp or the feature deleted. The stale seed is 5 h old, not
+  4, since staleness is a strict `>` against `BOOTSTRAP_STALE_MS`, and relative to `Date.now()`, since a
+  literal date makes every arm stale once it passes. `evaluateBootstrapMarker` returns `missing` for an
+  unparseable value too, with `bootstrap_at` set, which must not read as "never recorded". The phase-state
+  schema is forgiving and nothing validates `bootstrap_at`, so `truncateForHint` must take any value: an
+  object with a numeric `length` reaching `.slice()` throws out of a tool documented to always succeed, and
+  an array slips the length check. `stampBootstrapMarker` builds its write from `existing.state ?? {}`, so a
+  write over an unparseable file would keep only `bootstrap_at` and drop any authorization or budget in it;
+  the test asserts the surviving bytes, since a hint-only assertion passes when the write lands. The locked
+  case seeds a fresh marker, so the lock hint is the only bootstrap hint, and a live `locked_at`, because
+  `tryAcquireLock` overwrites a lock older than 30 s or with an unparseable time. The forced write failure
+  is the lock path made into a directory, as in `load-context.test.ts` (the stale-lock peek cannot read a
+  directory either); `phase-state.json` made into a directory would take the parse-error path instead.
+  Hints are matched on a phrase unique to each, never on `⚠` (a report can carry two) or on the errno text
+  (per OS, with an absolute path). Over a fresh marker a failed write changes nothing the gates see, so the
+  "keep reporting bootstrap as missing or stale" clause is false there; over a missing marker it is true,
+  which the write-failure case covers. The not-managed case uses a fresh folder: against
+  the shared `no-rsct` fixture it passed under its own mutation, because an earlier call had stamped the
+  fixture (the mutated run left a `phase-state.json` in it).
+
+### `vitest.config.ts`, `tests/unit/vitest-config.test.ts` (migrated in the #78 REVIEW)
+
+- `testTimeout: 60_000`. Vitest's default is 5000 ms, and much of the suite is bound by process starts, not
+  computation: the bash harness starts bash per test, and status, load-context, git and request-commit each
+  start git. Measured on Windows, idle: about 133 ms for a bare `bash -c true`, which lands in wall clock, what
+  the timeouts measure. 60 000 matched what `block-smoke` and `section-reconcile` set on each test (73 and 11
+  tests), while `canonical-source-slot` set nothing, so its 35 tests (32 of them starting bash) sat on
+  5000 ms. A timeout on a test still overrides it.
+- The default is suite-wide, not scoped to `tests/bash/`, because the class is not: when it was set, 1361 of
+  the 1471 tests sat at 5000 ms, 68 of them under `tests/bash/`, and the slowest outside it,
+  `status.test.ts`, measured 4494 ms (an 11% margin) across 10 full runs.
+- It does not bound a hang: a synchronous test body is never interrupted, only failed once it returns, and
+  every bash test is a synchronous `execFileSync`. A hang is bounded by a timeout on the process start itself
+  (`safeGit`, the bash harness) and by `timeout-minutes` in CI.
+- `hookTimeout: 30_000`: hooks have their own budget, which `testTimeout` does not reach. `git.test.ts` runs 5
+  git starts one after another before each test and `load-context.test.ts` 6; at about 133 ms each on
+  Windows under load they sat against vitest's 10 s default.
+- A wrong key in the config is silent: vitest 4.1.8 accepts unknown keys without a warning, and when the
+  tripwire was added `tsc` did not see the file (`tsconfig.json` includes only `src/`, checked with a bogus
+  key); since #78 the second typecheck program takes it. The tripwire has two assertions because each alone
+  has a hole: the resolved value catches a config the runner ignored but passes if the guard test itself is
+  given `}, 60_000)` (the form 107 tests in `tests/bash/` used then); the declared value catches a broken key
+  even then but passes if the runner never read the file. A deliberate change of the timeout changes the
+  constant too.
 
 ### `tests/global-setup.ts`, `tests/setup.ts`, `tests/sandbox.ts` (#78)
 
