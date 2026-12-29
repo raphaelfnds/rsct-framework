@@ -8044,8 +8044,8 @@ those files. Keyed by module and symbol; restatements of what the code says were
   ANY sandbox, because the `CLAUDE_CONFIG_DIR` case points at a second one on purpose.
 - `USERPROFILE` is pinned because `os.homedir()` reads it on Windows, not HOME (measured).
   `RSCT_SKIP_MCP: undefined` clears the variable — Node drops undefined values; omitting the key
-  would inherit a contributor's exported one. `tsc` does not cover this file (`tsconfig` excludes
-  `tests/`).
+  would inherit a contributor's exported one. `tsc` covers this file since #78, but the env type
+  accepts both forms, so it cannot tell an omitted key from one set to `undefined`.
 - `read -r` on a closed stdin returns non-zero and `set -e` kills the script at the first prompt, so
   an interactive case needs a real pipe (`input`).
 - **The kill timeout is the only bound.** `execFileSync` blocks the vitest worker, so vitest's own
@@ -8407,6 +8407,27 @@ those files. Keyed by module and symbol; restatements of what the code says were
   universe that sorts late names its siblings `acme-NN`: with `app-NN` the universe is read first and the
   test passes under its own mutation. In the case of the guard against discovery, the root is not itself
   a candidate name, for the same reason.
+
+### `tsconfig.test.json`, `tests/unit/typecheck-config.test.ts` (#78)
+
+- `npm run typecheck` runs two programs: `tsc --noEmit` on `tsconfig.json` (`src/` only, `rootDir: ./src`),
+  then `tsc --noEmit -p tsconfig.test.json` (the same options, `rootDir: .`, `include: tests/**/*`). Checking
+  `src/` alone first keeps a barrier: `rootDir: ./src` reports TS6059 when a file under `src/` imports from
+  `tests/`, even with `--noEmit` (measured). One program over both would drop it to save about 3 s.
+- The test config sets its own `exclude`: the one it would inherit lists `tests`, and tsc then stops with
+  TS18003 ("No inputs were found"). `--noEmit` is repeated in the script, so a config that loses `noEmit`
+  still writes nothing into the tracked `dist/`.
+- The second program also takes `vitest.config.ts` (imported by `tests/unit/vitest-config.test.ts`) and the
+  `src/` files the tests import, 186 of 195 at #78; the first program covers the rest of `src/`.
+- `typecheck-config.test.ts` reads both configs through the TypeScript API (`readConfigFile`,
+  `parseJsonConfigFileContent`) instead of starting tsc. `tsc --listFilesOnly` costs about 1 s and does not
+  see a loosened option or a script that swallows the failure. Paths are compared with `/`, because tsc
+  reports them that way on Windows too.
+- Measured when the check was turned on (`e6da5c5`): 92 errors in 35 test files, none in `src/`, most of them
+  `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. Dialog stubs answered with channels RSCT never
+  returns (`'linux'`, `'env-override'`; the Linux dialog answers `'linux-zenity'`) and once with
+  `{ ok, answer }`, and three dead-code REVIEW tests joined `DialogOptions.detail`, which does not exist, into
+  the text they checked. The typecheck went from about 3 s and 540 MB to 11 s and 865 MB on Linux under load.
 
 ## How to contribute new decisions
 
