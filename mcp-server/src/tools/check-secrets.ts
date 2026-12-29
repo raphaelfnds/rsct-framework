@@ -33,7 +33,7 @@ export const checkSecretsInputSchema = z
 export type CheckSecretsInput = z.infer<typeof checkSecretsInputSchema>
 
 export interface CheckSecretsOutput {
-  rsct_installed: boolean
+  rsct_installed: boolean;
   in_git_repo: boolean
   staged_only: boolean
   findings: SecretFinding[]
@@ -115,7 +115,7 @@ export async function checkSecretsHandler(
 }
 
 interface HintInputs {
-  rsct_installed: boolean
+  rsct_installed: boolean;
   in_git_repo: boolean
   diff_present: boolean
   read_error: string | null
