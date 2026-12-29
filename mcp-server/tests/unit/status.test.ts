@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { resolve, join } from 'node:path'
 import {
   existsSync,
@@ -10,8 +11,13 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { statusHandler, type StatusOutput } from '../../src/tools/status.js'
+import type { GitState } from '../../src/lib/git.js'
 import type { UpdateOptions } from '../../src/lib/update-check.js'
 import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
+
+const NO_GIT: GitState = { available: false, branch: null, head_sha: null, is_clean: null }
+const status = (input: unknown, deps: Parameters<typeof statusHandler>[1] = {}) =>
+  statusHandler(input, { gitStateOverride: NO_GIT, ...deps })
 
 const SAMPLE_RSCT = resolve(__dirname, '..', 'fixtures', 'sample-rsct')
 const NO_RSCT = resolve(__dirname, '..', 'fixtures', 'no-rsct')
@@ -20,7 +26,7 @@ const RSCT_NO_BRANCH_KEY = resolve(__dirname, '..', 'fixtures', 'sample-rsct-uni
 
 describe('rsct_status', () => {
   it('reports rsct_installed=true and reads .rsct.json on an rsct project', async () => {
-    const out = (await statusHandler({ project_root: SAMPLE_RSCT })) as StatusOutput
+    const out = (await status({ project_root: SAMPLE_RSCT })) as StatusOutput
 
     expect(out.rsct_installed).toBe(true)
     expect(out.project.app_name).toBe('sample-app')
@@ -32,7 +38,7 @@ describe('rsct_status', () => {
   })
 
   it('reports rsct_installed=false and surfaces a setup hint when no .rsct.json', async () => {
-    const out = (await statusHandler({ project_root: NO_RSCT })) as StatusOutput
+    const out = (await status({ project_root: NO_RSCT })) as StatusOutput
 
     expect(out.rsct_installed).toBe(false)
     expect(out.project.app_name).toBeNull()
@@ -44,14 +50,14 @@ describe('rsct_status', () => {
     // Reading the raw config reported [] here while every §C gate was already
     // protecting the four defaults — the status output contradicted the gates.
     // Values pinned literally: changing the defaults must be a deliberate act.
-    const out = (await statusHandler({ project_root: RSCT_NO_BRANCH_KEY })) as StatusOutput
+    const out = (await status({ project_root: RSCT_NO_BRANCH_KEY })) as StatusOutput
 
     expect(out.rsct_installed).toBe(true)
     expect(out.project.protected_branches).toEqual(['main', 'master', 'test', 'dev'])
   })
 
   it('always includes mcp_server metadata', async () => {
-    const out = (await statusHandler({})) as StatusOutput
+    const out = (await status({})) as StatusOutput
     expect(out.mcp_server).toEqual({
       name: 'rsct-mcp',
       version: RSCT_MCP_VERSION,
@@ -59,7 +65,7 @@ describe('rsct_status', () => {
   })
 
   it('rejects unknown input keys (zod strict)', async () => {
-    await expect(statusHandler({ unknown_key: 'x' })).rejects.toThrow()
+    await expect(status({ unknown_key: 'x' })).rejects.toThrow()
   })
 
   // #38: the update check reaches rsct_status through the `deps.update` seam — never
@@ -84,7 +90,7 @@ describe('rsct_status', () => {
   it('surfaces an update hint when the cache shows a newer release', async () => {
     const h = seedHome({ consent: 'yes', latest_tag: NEWER_TAG, ...FRESH })
     try {
-      const out = (await statusHandler({ project_root: SAMPLE_RSCT }, upd(h))) as StatusOutput
+      const out = (await status({ project_root: SAMPLE_RSCT }, upd(h))) as StatusOutput
       expect(out.hints.some((x) => /newer RSCT release/.test(x))).toBe(true)
     } finally {
       rmSync(h, { recursive: true, force: true })
@@ -94,7 +100,7 @@ describe('rsct_status', () => {
   it('decline_update records the tag and suppresses the hint in the SAME call', async () => {
     const h = seedHome({ consent: 'yes', latest_tag: NEWER_TAG, ...FRESH })
     try {
-      const out = (await statusHandler(
+      const out = (await status(
         { project_root: SAMPLE_RSCT, decline_update: NEWER_TAG },
         upd(h),
       )) as StatusOutput
@@ -109,7 +115,7 @@ describe('rsct_status', () => {
   it('decline_update for a release that is not on offer is rejected, not recorded', async () => {
     const h = seedHome({ consent: 'yes', latest_tag: NEWER_TAG, ...FRESH })
     try {
-      const out = (await statusHandler(
+      const out = (await status(
         { project_root: SAMPLE_RSCT, decline_update: 'v99.99.99' },
         upd(h),
       )) as StatusOutput
@@ -124,7 +130,7 @@ describe('rsct_status', () => {
   it('update_check "off" silences everything without pitching how to undo it', async () => {
     const h = seedHome({ latest_tag: NEWER_TAG, ...FRESH })
     try {
-      const out = (await statusHandler(
+      const out = (await status(
         { project_root: SAMPLE_RSCT, update_check: 'off' },
         upd(h),
       )) as StatusOutput
@@ -145,7 +151,7 @@ describe('rsct_status', () => {
       // A non-string an agent might infer from an on/off switch must not fail the
       // session-bootstrap tool either — it coerces and lands in the "Ignored" branch.
       for (const value of ['true', 'yes', '', 'garbage', true, 1]) {
-        const out = (await statusHandler(
+        const out = (await status(
           { project_root: SAMPLE_RSCT, update_check: value },
           upd(h),
         )) as StatusOutput
@@ -163,7 +169,7 @@ describe('rsct_status', () => {
   it('accepts update_check case-insensitively', async () => {
     const h = seedHome({ consent: 'no', latest_tag: NEWER_TAG, ...FRESH })
     try {
-      const out = (await statusHandler(
+      const out = (await status(
         { project_root: SAMPLE_RSCT, update_check: ' On ' },
         upd(h),
       )) as StatusOutput
@@ -179,7 +185,7 @@ describe('rsct_status', () => {
   it('says so when RSCT_UPDATE_CHECK overrides the setting it was just asked to change', async () => {
     const h = seedHome({ consent: 'no', latest_tag: NEWER_TAG, ...FRESH })
     try {
-      const out = (await statusHandler({ project_root: SAMPLE_RSCT, update_check: 'on' }, {
+      const out = (await status({ project_root: SAMPLE_RSCT, update_check: 'on' }, {
         update: { home: h, now: NOW, env: { RSCT_UPDATE_CHECK: 'off' } },
       })) as StatusOutput
       expect(out.hints.some((x) => /takes precedence/.test(x))).toBe(true)
@@ -194,7 +200,7 @@ describe('rsct_status', () => {
     try {
       mkdirSync(join(h, '.rsct'), { recursive: true })
       writeFileSync(join(h, '.rsct', 'update-check.json'), '{ not valid json')
-      const out = (await statusHandler(
+      const out = (await status(
         { project_root: SAMPLE_RSCT, decline_update: NEWER_TAG },
         upd(h),
       )) as StatusOutput
@@ -223,7 +229,7 @@ describe('rsct_status', () => {
   // `lib/git — readWorktreeInfo` (tests/unit/git.test.ts) pins the detection
   // itself against purpose-built tmpdir repos, both directions.
   it('includes a worktree block and ties the linked-worktree hint to it', async () => {
-    const out = (await statusHandler({ project_root: SAMPLE_RSCT })) as StatusOutput
+    const out = (await status({ project_root: SAMPLE_RSCT })) as StatusOutput
     expect(out.worktree).toBeDefined()
     expect(typeof out.worktree.is_worktree).toBe('boolean')
     expect(out.hints.some((h) => h.includes('linked git worktree'))).toBe(
@@ -236,12 +242,12 @@ describe('rsct_status', () => {
 
   it('surfaces an install-drift hint when the project version is behind the binary', async () => {
     // SAMPLE_RSCT is stamped rsct_version "1.0.0" < the running RSCT_MCP_VERSION.
-    const out = (await statusHandler({ project_root: SAMPLE_RSCT })) as StatusOutput
+    const out = (await status({ project_root: SAMPLE_RSCT })) as StatusOutput
     expect(out.hints.some((h) => DRIFT.test(h))).toBe(true)
   })
 
   it('does NOT surface an install-drift hint when not an rsct project', async () => {
-    const out = (await statusHandler({ project_root: NO_RSCT })) as StatusOutput
+    const out = (await status({ project_root: NO_RSCT })) as StatusOutput
     expect(out.hints.some((h) => DRIFT.test(h))).toBe(false)
   })
 
@@ -252,7 +258,7 @@ describe('rsct_status', () => {
         join(dir, '.rsct.json'),
         JSON.stringify({ rsct_version: RSCT_MCP_VERSION, app: { name: 'a', org: 'o' } }),
       )
-      const out = (await statusHandler({ project_root: dir })) as StatusOutput
+      const out = (await status({ project_root: dir })) as StatusOutput
       expect(out.rsct_installed).toBe(true) // guard: the negative isn't masked by a rejected config
       expect(out.hints.some((h) => DRIFT.test(h))).toBe(false)
     } finally {
@@ -270,7 +276,7 @@ describe('rsct_status', () => {
         join(dir, '.rsct.json'),
         JSON.stringify({ rsct_version: RSCT_MCP_VERSION, app: { name: 'a', org: 'o' } }),
       )
-      const out = (await statusHandler({ project_root: dir })) as StatusOutput
+      const out = (await status({ project_root: dir })) as StatusOutput
       expect(out.hints.some((h) => DRIFT.test(h))).toBe(false)
       const sec = out.hints.find((h) => h.includes('SECURITY'))
       expect(sec).toBeDefined()
@@ -288,7 +294,7 @@ describe('rsct_status', () => {
         join(dir, '.rsct.json'),
         JSON.stringify({ rsct_version: '999.0.0', app: { name: 'a', org: 'o' } }),
       )
-      const out = (await statusHandler({ project_root: dir })) as StatusOutput
+      const out = (await status({ project_root: dir })) as StatusOutput
       expect(out.rsct_installed).toBe(true) // guard: the negative isn't masked by a rejected config
       expect(out.hints.some((h) => DRIFT.test(h))).toBe(false)
     } finally {
@@ -342,7 +348,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     // Mutation A (the hint half): evaluate after the stamp — the report then reads
     // its own write and goes fresh, so no hint at all.
     const root = project()
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     expect(
       out.hints.some((h) => h.includes('No §0 bootstrap marker was on record')),
     ).toBe(true)
@@ -367,7 +373,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     const stale = project({
       bootstrap_at: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
     })
-    const staleOut = (await statusHandler({ project_root: stale })) as StatusOutput
+    const staleOut = (await status({ project_root: stale })) as StatusOutput
     const line = staleOut.hints.find((h) => h.includes('§0 was last recorded'))
     expect(line).toBeDefined()
     expect(line).toContain('this rsct_status call refreshed it')
@@ -383,7 +389,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
       .toBeLessThan(60_000)
 
     const fresh = project({ bootstrap_at: new Date().toISOString() })
-    const freshOut = (await statusHandler({ project_root: fresh })) as StatusOutput
+    const freshOut = (await status({ project_root: fresh })) as StatusOutput
     expect(freshOut.hints.some((h) => BOOTSTRAP.test(h))).toBe(false)
   })
 
@@ -393,7 +399,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     // reported as "never recorded", that reads as a fresh project rather than a
     // corrupt marker.
     const root = project({ bootstrap_at: 'not-a-timestamp' })
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     expect(
       out.hints.some(
         (h) =>
@@ -413,11 +419,11 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     // slips the length check and interpolates in full. Deleting the truncation
     // altogether also passes every other test in this file.
     const throws = project({ bootstrap_at: { length: 100 } })
-    const out = (await statusHandler({ project_root: throws })) as StatusOutput
+    const out = (await status({ project_root: throws })) as StatusOutput
     expect(out.rsct_installed).toBe(true) // control: it really got that far
 
     const flood = project({ bootstrap_at: 'x'.repeat(5000) })
-    const floodOut = (await statusHandler({ project_root: flood })) as StatusOutput
+    const floodOut = (await status({ project_root: flood })) as StatusOutput
     const line = floodOut.hints.find((h) => h.includes('not a parseable timestamp'))
     expect(line).toBeDefined()
     expect(line!.length).toBeLessThan(300)
@@ -435,7 +441,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     const corrupt = '{"plan_authorization": {"plan_slug": "feat-x"}, '
     writeFileSync(join(root, '.rsct', 'phase-state.json'), corrupt, 'utf8')
 
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     expect(readFileSync(join(root, '.rsct', 'phase-state.json'), 'utf8')).toBe(corrupt)
     expect(
       out.hints.some(
@@ -460,7 +466,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
       JSON.stringify({ session_id: 'peer', locked_at: new Date().toISOString() }),
       'utf8',
     )
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     const lockHint = out.hints.find((h) => h.includes('holds .rsct/phase-state.lock'))
     expect(lockHint).toBeDefined()
     expect(lockHint).toContain('was not recorded')
@@ -476,7 +482,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     const root = project()
     mkdirSync(join(root, '.rsct', 'phase-state.lock'), { recursive: true })
 
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     // A phrase unique to this hint. NOT /⚠/ — the report can carry two of those —
     // and never the errno text, which is OS-specific and embeds an absolute path.
     expect(
@@ -506,7 +512,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     const root = project({ bootstrap_at: new Date().toISOString() })
     mkdirSync(join(root, '.rsct', 'phase-state.lock'), { recursive: true })
 
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     const line = out.hints.find((h) => h.includes('could not be written'))
     expect(line).toBeDefined()
     expect(line).toContain('still stands')
@@ -530,11 +536,43 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
     // tests/fixtures/no-rsct/.
     const root = mkdtempSync(join(tmpdir(), 'rsct-status-nofile-'))
     roots.push(root)
-    const out = (await statusHandler({ project_root: root })) as StatusOutput
+    const out = (await status({ project_root: root })) as StatusOutput
     expect(out.rsct_installed).toBe(false) // control: the negative isn't vacuous
     expect(out.hints.some((h) => h.includes('/rsct-setup'))).toBe(true)
     expect(out.hints.some((h) => BOOTSTRAP.test(h))).toBe(false)
     // The guard also means nothing is written into an unmanaged project.
     expect(existsSync(join(root, '.rsct', 'phase-state.json'))).toBe(false)
+  })
+})
+
+describe('rsct_status — the git state it reports', () => {
+  it('reports an injected git state instead of reading git, and builds its hints from it', async () => {
+    const injected: GitState = { available: true, branch: 'main', head_sha: 'abc1234', is_clean: false }
+    const out = (await statusHandler({ project_root: SAMPLE_RSCT }, { gitStateOverride: injected })) as StatusOutput
+    expect(out.git, 'mutation: the handler ignores gitStateOverride').toEqual(injected)
+    expect(out.hints.some((h) => h.includes("protected branch 'main'"))).toBe(true)
+    expect(out.hints.some((h) => h.includes('uncommitted changes'))).toBe(true)
+  })
+
+  it('reads git for real when nothing is injected', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rsct-status-git-'))
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+      git('init', '-q')
+      git('config', 'user.email', 'test@example.com')
+      git('config', 'user.name', 'Test')
+      writeFileSync(join(root, 'a.txt'), 'a\n')
+      git('add', '-A')
+      git('commit', '-q', '-m', 'fixture')
+      const out = (await statusHandler({ project_root: root })) as StatusOutput
+      expect(out.git, 'mutation: the default no longer calls readGitState').toEqual({
+        available: true,
+        branch: git('symbolic-ref', '--short', 'HEAD'),
+        head_sha: git('rev-parse', '--short', 'HEAD'),
+        is_clean: true,
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
