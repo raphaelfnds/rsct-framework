@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os'
+import { delimiter, dirname } from 'node:path'
 import { describe, it, expect } from 'vitest'
 
 import config from '../../vitest.config.js'
@@ -32,5 +34,20 @@ describe('vitest.config.ts — the configured timeout is actually applied', () =
     // Mutation: the same three, and this one still fails if the guard above is
     // neutered by its own per-test annotation.
     expect(config.test?.testTimeout).toBe(EXPECTED_TEST_TIMEOUT_MS)
+  })
+})
+
+describe('vitest.config.ts — the run sandbox is wired in', () => {
+  it('declares the global setup, the per-file setup, and the default hook order', () => {
+    expect(config.test?.globalSetup, 'mutation: globalSetup removed from vitest.config.ts').toEqual(['tests/global-setup.ts'])
+    expect(config.test?.setupFiles).toEqual(['tests/setup.ts'])
+    expect(config.test?.sequence?.hooks, 'the per-file guard relies on its afterAll running last').toBeUndefined()
+  })
+
+  it('runs this file inside its own folder of the run folder', () => {
+    const run = process.env.RSCT_TEST_RUN
+    expect(run, 'mutation: the global setup never ran').toBeTruthy()
+    expect(dirname(tmpdir()), 'mutation: the per-file folder is not inside the run folder').toBe(run)
+    expect(process.env.GIT_CEILING_DIRECTORIES?.split(delimiter)[0], 'mutation: the run folder is not the first ceiling').toBe(run)
   })
 })

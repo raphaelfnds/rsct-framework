@@ -1,0 +1,177 @@
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join, resolve } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { LOCAL_ANCHORS, SHARED_ANCHORS } from '../../src/lib/repo-anchor.js'
+import {
+  RUNTIME_STATE,
+  ceilingFor,
+  copyWithoutRuntimeState,
+  describeChanges,
+  fixtureCopy,
+  guardMessage,
+  isRuntimeState,
+  runGuardMessage,
+  scrubEnv,
+  snapshot,
+  visibleRepository,
+} from '../sandbox.js'
+
+const made: string[] = []
+function folder(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'sbx-'))
+  made.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (made.length > 0) rmSync(made.pop()!, { recursive: true, force: true })
+})
+
+function write(path: string, text: string): void {
+  mkdirSync(resolve(path, '..'), { recursive: true })
+  writeFileSync(path, text)
+}
+
+const PAST = new Date('2020-01-01T00:00:00Z')
+
+function age(...paths: string[]): void {
+  for (const path of paths) utimesSync(path, PAST, PAST)
+}
+
+describe('the repository guard', () => {
+  it('reports what was added, changed and deleted', () => {
+    const root = folder()
+    write(join(root, 'kept.txt'), 'k')
+    write(join(root, 'changed.txt'), 'abc')
+    write(join(root, 'deleted.txt'), 'd')
+    age(join(root, 'kept.txt'), join(root, 'changed.txt'), join(root, 'deleted.txt'), root)
+    const before = snapshot([root])
+    writeFileSync(join(root, 'changed.txt'), 'xyz')
+    rmSync(join(root, 'deleted.txt'))
+    write(join(root, 'added.txt'), 'a')
+    expect(describeChanges(before, snapshot([root]), root), 'mutation: deletions or same-size rewrites go unreported').toEqual([
+      'A added.txt',
+      'D deleted.txt',
+      'M ./',
+      'M changed.txt',
+    ])
+  })
+
+  it('catches a file created and removed again inside a folder', () => {
+    const root = folder()
+    mkdirSync(join(root, '.rsct'))
+    age(join(root, '.rsct'), root)
+    const before = snapshot([root])
+    writeFileSync(join(root, '.rsct', 'phase-state.json'), '{}')
+    rmSync(join(root, '.rsct', 'phase-state.json'))
+    expect(describeChanges(before, snapshot([root]), root), 'mutation: folders are recorded without their mtime').toEqual(['M .rsct/'])
+  })
+
+  it.skipIf(process.platform === 'win32')('catches a permission change that was put back', () => {
+    const root = folder()
+    write(join(root, 'f.txt'), 'f')
+    age(join(root, 'f.txt'), root)
+    const mode = statSync(join(root, 'f.txt')).mode & 0o777
+    const before = snapshot([root])
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    chmodSync(join(root, 'f.txt'), 0o600)
+    chmodSync(join(root, 'f.txt'), mode)
+    utimesSync(join(root, 'f.txt'), PAST, PAST)
+    expect(describeChanges(before, snapshot([root]), root), 'mutation: ctime left out of the record').toEqual(['M f.txt'])
+  })
+
+  it('sees nothing when nothing was written, and skips roots that do not exist', () => {
+    const root = folder()
+    write(join(root, 'a.txt'), 'a')
+    const roots = [root, join(root, 'absent')]
+    expect(describeChanges(snapshot(roots), snapshot(roots), root)).toEqual([])
+  })
+
+  it('names the paths, the parallel caveat, how to confirm and how to fix', () => {
+    const changes = Array.from({ length: 23 }, (_, i) => `A tests/fixtures/x${String(i).padStart(2, '0')}`)
+    const message = guardMessage(changes, 'this test file (mcp-server/tests/unit/a.test.ts)')
+    expect(message).toContain('23 path(s) in the repository changed while this test file (mcp-server/tests/unit/a.test.ts) ran:')
+    expect(message).toContain('  A tests/fixtures/x19')
+    expect(message, 'mutation: the list is not capped').not.toContain('x20')
+    expect(message).toContain('… and 3 more')
+    expect(message).toContain('may be another file that ran at the same time')
+    expect(message).toContain('npx vitest run <file>')
+    expect(message).toContain('fixtureCopy()')
+  })
+})
+
+describe('the run-level guard message', () => {
+  it('lists the paths and says where a write with no failing file came from', () => {
+    const message = runGuardMessage(['A .rsct/audit.log'])
+    expect(message, 'mutation: the run-level message drops the list').toContain('  A .rsct/audit.log')
+    expect(message).toContain('1 path(s) in the repository changed during the test run:')
+    expect(message).toContain('whose own check never ran')
+    expect(message).toContain('fixtureCopy()')
+  })
+})
+
+describe('the fixture copy', () => {
+  it('leaves out runtime state and keeps the tracked files beside it', () => {
+    const from = folder()
+    const kept = ['.rsct.json', '.rsct/scripts/terminal-guard.js', '.rsct/memory/notes.md', 'audit.log', 'docs/reports/r.md']
+    const dropped = [
+      '.rsct/phase-state.json',
+      '.rsct/phase-state.lock',
+      '.rsct/audit.log',
+      '.rsct/approvals-seen.json',
+      '.rsct/approvals-seen.json.tmp',
+      '.rsct/.gitignore',
+      '.rsct/reports/a.json',
+      '.rsct/auditor/b.json',
+      '.rsct/memory/sessions/c.json',
+      'inner/.rsct/phase-state.json',
+    ]
+    for (const rel of [...kept, ...dropped]) write(join(from, rel), rel)
+    const to = join(folder(), 'copy')
+    copyWithoutRuntimeState(from, to)
+    for (const rel of kept) expect(existsSync(join(to, rel)), `kept: ${rel}`).toBe(true)
+    for (const rel of dropped) expect(existsSync(join(to, rel)), `mutation: the filter let ${rel} through`).toBe(false)
+  })
+
+  it('covers every runtime anchor the product writes', () => {
+    for (const anchor of [...SHARED_ANCHORS, ...LOCAL_ANCHORS.filter((name) => name !== 'scripts')]) {
+      expect(isRuntimeState(`.rsct/${anchor.replace(/\/$/, '')}`), anchor).toBe(true)
+    }
+    expect(RUNTIME_STATE).toContain('.gitignore')
+  })
+
+  it('copies every fixture, so the universe fixture still finds its sibling', () => {
+    const copy = fixtureCopy()
+    expect(copy.startsWith(tmpdir())).toBe(true)
+    expect(existsSync(join(copy, 'sample-rsct', '.rsct', 'scripts', 'terminal-guard.js'))).toBe(true)
+    const local = JSON.parse(readFileSync(join(copy, 'sample-rsct-universe', '.rsct.json'), 'utf8')).universe.local
+    expect(existsSync(join(copy, 'sample-rsct-universe', local, '.universe.json'))).toBe(true)
+  })
+})
+
+describe('the run environment', () => {
+  it('puts the run folder first among the git ceilings', () => {
+    expect(ceilingFor('/run', undefined)).toBe('/run')
+    expect(ceilingFor('/run', '')).toBe('/run')
+    expect(ceilingFor('/run', '/user'), 'mutation: the user ceiling goes first').toBe(`/run${delimiter}/user`)
+  })
+
+  it('stops git at the ceiling above a folder, and finds the repository without it', () => {
+    const repo = realpathSync(folder())
+    execFileSync('git', ['init', '-q'], { cwd: repo, stdio: 'ignore' })
+    const probe = join(repo, 'run', 'probe')
+    mkdirSync(probe, { recursive: true })
+    const env = { ...process.env }
+    delete env.GIT_CEILING_DIRECTORIES
+    expect(visibleRepository(probe, env)?.replace(/\\/g, '/')).toBe(repo.replace(/\\/g, '/'))
+    expect(visibleRepository(probe, { ...env, GIT_CEILING_DIRECTORIES: join(repo, 'run') }), 'mutation: visibleRepository ignores what git says').toBeNull()
+  })
+
+  it('drops the variables that would point a test at another project or repository', () => {
+    const env: NodeJS.ProcessEnv = { RSCT_PROJECT_ROOT: '/p', claude_project_dir: '/c', GIT_DIR: '/g', GIT_WORK_TREE: '/w', GIT_INDEX_FILE: '/i', GIT_OBJECT_DIRECTORY: '/o', GIT_COMMON_DIR: '/m', PATH: '/bin' }
+    scrubEnv(env)
+    expect(env, 'mutation: a variable left out of the scrub list, or matched case-sensitively').toEqual({ PATH: '/bin' })
+  })
+})

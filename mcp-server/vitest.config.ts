@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    globalSetup: ['tests/global-setup.ts'],
     setupFiles: ['tests/setup.ts'],
     // Vitest's default is 5000 ms, and much of this suite is spawn-bound rather
     // than compute-bound: the bash harness shells out per test, and status /

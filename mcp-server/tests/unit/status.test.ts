@@ -14,15 +14,17 @@ import { statusHandler, type StatusOutput } from '../../src/tools/status.js'
 import type { GitState } from '../../src/lib/git.js'
 import type { UpdateOptions } from '../../src/lib/update-check.js'
 import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
+import { fixtureCopy } from '../sandbox.js'
 
 const NO_GIT: GitState = { available: false, branch: null, head_sha: null, is_clean: null }
 const status = (input: unknown, deps: Parameters<typeof statusHandler>[1] = {}) =>
   statusHandler(input, { gitStateOverride: NO_GIT, ...deps })
 
-const SAMPLE_RSCT = resolve(__dirname, '..', 'fixtures', 'sample-rsct')
-const NO_RSCT = resolve(__dirname, '..', 'fixtures', 'no-rsct')
+const FIXTURES = fixtureCopy()
+const SAMPLE_RSCT = resolve(FIXTURES, 'sample-rsct')
+const NO_RSCT = resolve(FIXTURES, 'no-rsct')
 // Has a .rsct.json that omits `protected_branches` — the #50 case.
-const RSCT_NO_BRANCH_KEY = resolve(__dirname, '..', 'fixtures', 'sample-rsct-universe')
+const RSCT_NO_BRANCH_KEY = resolve(FIXTURES, 'sample-rsct-universe')
 
 describe('rsct_status', () => {
   it('reports rsct_installed=true and reads .rsct.json on an rsct project', async () => {

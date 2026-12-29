@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import {
@@ -11,9 +11,10 @@ import {
 import type { RsctConfig } from '../../src/lib/project-root.js'
 import { statusHandler } from '../../src/tools/status.js'
 import { loadContextHandler } from '../../src/tools/load-context.js'
+import { fixtureCopy } from '../sandbox.js'
 
 const UNIVERSE = resolve(__dirname, '..', 'fixtures', 'sample-universe')
-const SAMPLE_RSCT_UNIVERSE = resolve(__dirname, '..', 'fixtures', 'sample-rsct-universe')
+const SAMPLE_RSCT_UNIVERSE = resolve(fixtureCopy(), 'sample-rsct-universe')
 
 function cfg(partial: Partial<RsctConfig> = {}): RsctConfig {
   return { rsct_version: '1.0.0', app: { name: 'registered-app', org: 'acme' }, ...partial }
@@ -278,10 +279,5 @@ describe('status / load_context — universe block parity (FV4 anti-drift)', () 
     expect(s.universe.governance).toEqual(l.universe.governance)
     expect(s.universe.governance.available).toBe(true)
     expect(s.universe.governance.docs).toContain('naming-standards')
-  })
-
-  it('clean up the phase-state stamp written into the fixture', () => {
-    try { rmSync(join(SAMPLE_RSCT_UNIVERSE, '.rsct'), { recursive: true, force: true }) } catch { }
-    expect(true).toBe(true)
   })
 })
