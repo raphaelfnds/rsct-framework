@@ -5,6 +5,7 @@ import { join, dirname } from 'node:path'
 import { loadPromptBlocks, type BashBlock } from './bash-lint.js'
 import { bashBin } from './resolve-bash.js'
 import { BASH_BLOCK_TIMEOUT_MS } from './bash-bounds.js'
+import { overlayEnv } from './env.js'
 
 let _nodeChecked = false
 let _nodeOk = false
@@ -69,7 +70,7 @@ export function runBlock(root: string, opts: RunBlockOpts): RunBlockResult {
   const body = Array.from({ length: runs }, () => one).join('\n# --- rerun ---\n')
   const runnerPath = join(dir, '.rsct_runner.sh')
   writeFileSync(runnerPath, body)
-  const env = { ...process.env, HOME: dir.replace(/\\/g, '/'), ...(opts.env ?? {}) }
+  const env = overlayEnv(process.env, { HOME: dir.replace(/\\/g, '/'), ...(opts.env ?? {}) })
   try {
     const out = execFileSync(bashBin(), [runnerPath], {
       cwd: dir,

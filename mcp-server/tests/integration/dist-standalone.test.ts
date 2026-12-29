@@ -4,6 +4,8 @@ import { mkdtempSync, copyFileSync, cpSync, existsSync, mkdirSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import { overlayEnv } from '../bash/lib/env.js'
+
 const DIST = resolve(__dirname, '..', '..', 'dist', 'index.js')
 
 const HANDSHAKE = [
@@ -24,7 +26,7 @@ function runStandalone(): { stdout: string; stderr: string } {
     const r = spawnSync('node', [standalone], {
       input: HANDSHAKE,
       cwd: dir,
-      env: { ...process.env, RSCT_PROJECT_ROOT: dir },
+      env: overlayEnv(process.env, { RSCT_PROJECT_ROOT: dir }),
       encoding: 'utf8',
       timeout: 20_000,
     })
@@ -62,7 +64,7 @@ function runShipped(files: Record<string, string>): { stdout: string; stderr: st
     const r = spawnSync('node', [join(pkg, 'dist', 'index.js')], {
       input: HANDSHAKE + JSON.stringify(call) + '\n',
       cwd: project,
-      env: { ...process.env, RSCT_PROJECT_ROOT: project },
+      env: overlayEnv(process.env, { RSCT_PROJECT_ROOT: project }),
       encoding: 'utf8',
       timeout: 40_000,
     })
@@ -151,7 +153,7 @@ describe('dist dispatches notion-key before the server', () => {
     }
     const dir = mkdtempSync(join(tmpdir(), 'rsct-dispatch-'))
     try {
-      const r = spawnSync('node', [DIST, ...args], { input: HANDSHAKE, cwd: dir, env: { ...process.env, RSCT_PROJECT_ROOT: dir }, encoding: 'utf8', timeout: 20_000 })
+      const r = spawnSync('node', [DIST, ...args], { input: HANDSHAKE, cwd: dir, env: overlayEnv(process.env, { RSCT_PROJECT_ROOT: dir }), encoding: 'utf8', timeout: 20_000 })
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
     } finally {
       rmSync(dir, { recursive: true, force: true })
