@@ -49,9 +49,13 @@ function approval(over: Record<string, unknown> = {}) {
 function ack(over: Record<string, unknown> = {}) {
   return { plan_complete: true, adr_confirmed: true, issues_resolved: true, hygiene_swept: true, note: 'ADR-1; issue #2 closed; swept', ...over }
 }
-const emptyRange: RequestRebaseInternal['rangeReader'] = () => ({ status: 'ok', paths: [] })
+const emptyRange: NonNullable<RequestRebaseInternal['rangeReader']> = () => ({ status: 'ok', paths: [] })
 function internal(over: Partial<RequestRebaseInternal> = {}): RequestRebaseInternal {
   return { gitExecutor: okExec, promptFn: alwaysYes(), now: FIXED_NOW, rangeReader: emptyRange, ...over, gitStateOverride: over.gitStateOverride ?? gitState('feat/x') }
+}
+function internalWithRealRangeReader(): RequestRebaseInternal {
+  const { rangeReader: _emptyRange, ...rest } = internal()
+  return rest
 }
 
 describe('rsct_request_rebase', () => {
@@ -60,7 +64,7 @@ describe('rsct_request_rebase', () => {
       properties: Record<string, { additionalProperties?: boolean; properties?: Record<string, unknown>; required?: unknown }>
       required?: string[]
     }
-    const ackProp = schema.properties.pre_merge_ack
+    const ackProp = schema.properties.pre_merge_ack!
     expect(ackProp).toBeDefined()
     expect(ackProp.additionalProperties).toBe(false)
     const zodKeys = Object.keys(preMergeAckSchema.shape)
@@ -229,7 +233,7 @@ describe('rsct_request_rebase — #62 carried-path coverage cross-check', () => 
   it('refuses an option-shaped ref by NAME, not merely as an unreadable range', async () => {
     const out = (await requestRebaseHandler(
       { project_root: tmpRoot, ref: '--exec=touch PWNED', dev_approval: approval(), pre_merge_ack: ack() },
-      internal({ gitStateOverride: gitState('feat/x'), rangeReader: undefined }),
+      internalWithRealRangeReader(),
     )) as RequestRebaseOutput
 
     expect(out.status).toBe('rejected')
@@ -241,7 +245,7 @@ describe('rsct_request_rebase — #62 carried-path coverage cross-check', () => 
   it('reaches the same reject_kind for an ordinary ref, without naming it', async () => {
     const out = (await requestRebaseHandler(
       { project_root: tmpRoot, ref: 'main', dev_approval: approval(), pre_merge_ack: ack() },
-      internal({ gitStateOverride: gitState('feat/x'), rangeReader: undefined }),
+      internalWithRealRangeReader(),
     )) as RequestRebaseOutput
 
     expect(out.reject_kind).toBe('hygiene_range_unreadable')

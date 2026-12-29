@@ -177,7 +177,7 @@ describe.skipIf(!BASH || !NODE)('Phase 4.V.e3 installs the auditor subagent mode
   }, 120_000)
 
   it('ends with exit 1 and no restart advice when the settings file cannot take the entries', () => {
-    for (const [bad, error] of [['{ not json', 'is malformed JSON — the auditor hooks were NOT registered'], ['[]', 'is not a JSON object with a hooks object of lists — the auditor hooks were NOT registered']]) {
+    for (const [bad, error] of [['{ not json', 'is malformed JSON — the auditor hooks were NOT registered'], ['[]', 'is not a JSON object with a hooks object of lists — the auditor hooks were NOT registered']] satisfies Array<[string, string]>) {
       const r = run({ ...pkg(), '.rsct.json': ON, '.claude/settings.json': bad })
       expect(r.exit, `mutation: the failed merge on ${bad} hidden behind exit 0`).not.toBe(0)
       expect(r.out).toContain(error)

@@ -38,7 +38,8 @@ describe('an unreadable phase-state sends the agent to the developer, not to del
     corrupt()
     const refusal = refuseUnreadableState(root, readPhaseState(root))
     expect(refusal).not.toBeNull()
-    const text = refusal!.error ?? ''
+    if (refusal === null || !('error' in refusal)) throw new Error('expected a refusal that says why')
+    const text = refusal.error
     expect(text).not.toContain('safe recovery')
     expect(text).toContain(UNREADABLE_STATE_ADVICE)
     for (const dropped of ['REVIEW ledger', 'review_drift lock', 'batch token', 'tier recorded by rsct_classify_task', 'run_alone record']) {

@@ -266,8 +266,8 @@ describe('contract facts — the universe cannot go quiet (REVIEW round 1)', () 
   it('a malformed recorded baseline counts as no record instead of failing', () => {
     const u = universeRepo(join(base, 'u'), [ORDERS])
     const p = project(u)
-    const recorded = facts(p).baseline as { scopes: Record<string, unknown> }
-    const broken = Object.fromEntries(Object.keys(recorded.scopes).map((k) => [k, { mode: 'x' }]))
+    const recordedScopes = facts(p).baseline['scopes'] as Record<string, unknown>
+    const broken = Object.fromEntries(Object.keys(recordedScopes).map((k) => [k, { mode: 'x' }]))
     appendAuditEntry(p, { event: 'universe.baseline', scopes: { ...broken, other: 7 } })
     const f = facts(p)
     expect(f.ids).toEqual(['orders-api'])

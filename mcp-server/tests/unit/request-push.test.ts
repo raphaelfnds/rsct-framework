@@ -349,7 +349,7 @@ describe('rsct_request_push — schema', () => {
       properties: Record<string, { additionalProperties?: boolean; properties?: Record<string, unknown>; required?: unknown }>
       required?: string[]
     }
-    const ackProp = schema.properties.pre_merge_ack
+    const ackProp = schema.properties.pre_merge_ack!
     expect(ackProp).toBeDefined()
     expect(ackProp.additionalProperties).toBe(false)
     const zodKeys = Object.keys(preMergeAckSchema.shape)

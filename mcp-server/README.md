@@ -2449,10 +2449,9 @@ path traversal attempts return a "Resource not found" error.
 
 ```bash
 npm run dev         # tsup --watch
-npm run typecheck   # tsc --noEmit
 npm test            # vitest run
 npm run test:watch  # vitest watch mode
-npm run typecheck   # tsc --noEmit — a SEPARATE gate; vitest does not type-check
+npm run typecheck   # tsc on src, then on the tests — a SEPARATE gate; vitest does not type-check
 npm run build       # one-shot ESM build to dist/
 npm run verify:dist # rebuild and fail if the tracked dist/ is out of date
 ```

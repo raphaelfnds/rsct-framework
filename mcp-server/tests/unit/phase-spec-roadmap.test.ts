@@ -18,7 +18,7 @@ let answer: DialogResult
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rsct-spec-roadmap-'))
   dialogs = []
-  answer = { response: 'yes', channel: 'linux' }
+  answer = { response: 'yes', channel: 'linux-zenity' }
   config()
   state('spec')
 })
@@ -219,17 +219,17 @@ describe('rsct_phase_spec_complete — outside the roadmap', () => {
   })
 
   it('records its own event, with the reason, only after the developer says yes', async () => {
-    answer = { response: 'no', channel: 'linux' }
+    answer = { response: 'no', channel: 'linux-zenity' }
     expect((await complete()).status).toBe('rejected')
     expect(events().some((e) => e['event'] === 'roadmap.outside')).toBe(false)
-    answer = { response: 'yes', channel: 'linux' }
+    answer = { response: 'yes', channel: 'linux-zenity' }
     expect((await complete()).status).toBe('completed')
     expect(events().find((e) => e['event'] === 'roadmap.outside')).toMatchObject({
       tool: 'rsct_phase_spec_complete',
       spec_ref: 'feat-x',
       plan_slug: 'feat-x',
       reason: REASON,
-      channel: 'linux',
+      channel: 'linux-zenity',
     })
   })
 

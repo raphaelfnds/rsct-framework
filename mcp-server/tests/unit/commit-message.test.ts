@@ -7,8 +7,10 @@ import {
 } from '../../src/lib/commit-message.js'
 import type { RsctConfig } from '../../src/lib/project-root.js'
 
+const BASE: RsctConfig = { rsct_version: '1.0.0', app: { name: 'demo', org: 'demo-org' } }
+
 const cfg = (commit_message_max_lines?: number): RsctConfig =>
-  commit_message_max_lines === undefined ? {} : { commit_message_max_lines }
+  commit_message_max_lines === undefined ? BASE : { ...BASE, commit_message_max_lines }
 
 const lines = (n: number): string =>
   Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n')
@@ -19,8 +21,6 @@ describe('countNonEmptyLines', () => {
   })
 
   it('does not count blank or whitespace-only lines', () => {
-    // Paragraph spacing is layout, not content — penalizing it would push
-    // authors toward unreadable walls of text to stay under the cap.
     expect(countNonEmptyLines('subject\n\nbody\n\n   \nmore')).toBe(3)
   })
 

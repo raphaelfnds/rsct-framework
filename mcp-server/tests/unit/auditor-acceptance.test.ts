@@ -753,6 +753,7 @@ describe('the acceptance at level 2', () => {
     expect(out.status, 'mutation: the subagent level not offered for the acceptance').toBe('subagent')
     expect(out.message, 'mutation: the next run sent to the phase role').toContain('call rsct_auditor_run with role "acceptance" and source "feat/x" again')
     expect(out.message, 'mutation: the declaration sent to the phase role').toContain('rsct_auditor_run with role "acceptance", source "feat/x" and subagent_failed set to the reason')
+    if (out.status !== 'subagent') throw new Error(`expected the subagent level, got ${out.status}`)
     const bare = await auditorPackageHandler({ project_root: root, code: String(out.code), page: 1 }, d)
     expect(JSON.stringify(bare), 'mutation: the tool sends the declaration to the phase role').toContain('rsct_auditor_run with role \\"acceptance\\", the same source and subagent_failed')
     const declared = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x', subagent_failed: 'no subagent here' }, d)

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { NOTION_OUTPUT_CAP, NOTION_READ_EVENT, fitNotionOutput, notionDocTarget, type NotionReadDeps } from '../../src/lib/notion-read.js'
+import { NOTION_OUTPUT_CAP, NOTION_READ_EVENT, fitNotionOutput, notionDocTarget, type NotionDocView, type NotionGovernanceView, type NotionReadDeps } from '../../src/lib/notion-read.js'
 import { notionKeyPath, readStoredIds, writeNotionKey } from '../../src/lib/notion-store.js'
 import { getUniverseHandler } from '../../src/tools/get-universe.js'
 import { BLOCK, CHILD, DB, DS, GRAND, KEY, RESTRICTED, ROOT, ROW1, ROW2, TRASHED, fakeClock, fakeNotion, governanceTree, hyphenated, markdown, nid, notionError, page, pageTag, type Route } from './notion-fixture.js'
@@ -406,7 +406,7 @@ describe('the answer fits in what Claude Code shows', () => {
 
   it('long headings left out are trimmed too, so the answer stays under the cap', () => {
     const sections = Array.from({ length: 300 }, (_, i) => ({ level: 2, heading: `${i} ${'h'.repeat(2_000)}`, body: '' }))
-    const out = {
+    const out: { hints: string[]; notion: NotionGovernanceView & { documents: NotionDocView[] } } = {
       hints: [] as string[],
       notion: { root_id: ROOT, key: 'saved' as const, key_path: 'k', read: 'complete' as const, doc: GRAND, tree_complete: true, text_complete: true, requests: 1, id_list: { state: 'none' as const, ids: 0, last_complete_walk: null }, documents: [{ id: GRAND, kind: 'page' as const, title: 'Grand', path: ['Grand'], version: { last_edited_time: null, sha256: null }, sections }], not_read: [] },
     }
@@ -422,7 +422,7 @@ describe('the answer fits in what Claude Code shows', () => {
   it('when the entries under the page make room, every section comes back whole and the read stays complete', () => {
     const sections = Array.from({ length: 3 }, (_, i) => ({ level: 2, heading: `Rule ${i}`, body: 'Use kebab-case.' }))
     const children = Array.from({ length: 60 }, (_, i) => ({ id: nid(9000 + i), kind: 'page' as const, title: `${i} ${'c'.repeat(5_000)}` }))
-    const out = {
+    const out: { hints: string[]; notion: NotionGovernanceView & { documents: NotionDocView[] } } = {
       hints: [] as string[],
       notion: { root_id: ROOT, key: 'saved' as const, key_path: 'k', read: 'complete' as const, doc: GRAND, tree_complete: false, text_complete: true, requests: 1, id_list: { state: 'none' as const, ids: 0, last_complete_walk: null }, documents: [{ id: GRAND, kind: 'page' as const, title: 'Grand', path: ['Grand'], version: { last_edited_time: null, sha256: null }, sections }], children, not_read: [] },
     }
@@ -437,7 +437,7 @@ describe('the answer fits in what Claude Code shows', () => {
   })
 
   it('a heading too long for any answer leaves the page counted, never shown past the cap', () => {
-    const out = {
+    const out: { hints: string[]; notion: NotionGovernanceView & { documents: NotionDocView[] } } = {
       hints: [] as string[],
       notion: { root_id: ROOT, key: 'saved' as const, key_path: 'k', read: 'complete' as const, doc: GRAND, tree_complete: true, text_complete: true, requests: 1, id_list: { state: 'none' as const, ids: 0, last_complete_walk: null }, documents: [{ id: GRAND, kind: 'page' as const, title: 'Grand', path: ['Grand'], version: { last_edited_time: null, sha256: null }, sections: [{ level: 2, heading: 'h'.repeat(50_000), body: 'b' }] }], not_read: [] },
     }
@@ -463,7 +463,7 @@ describe('the answer fits in what Claude Code shows', () => {
 
   it('pages moved out of the answer are only counted when even their entries do not fit', () => {
     const documents = Array.from({ length: 400 }, (_, i) => ({ id: nid(6000 + i), kind: 'page' as const, title: `${i} ${'t'.repeat(300)}`, path: [], version: { last_edited_time: null, sha256: null }, sections: [{ level: 1, heading: 'h', body: 'b' }] }))
-    const out = {
+    const out: { hints: string[]; notion: NotionGovernanceView & { documents: NotionDocView[] } } = {
       hints: [] as string[],
       notion: { root_id: ROOT, key: 'saved' as const, key_path: 'k', read: 'complete' as const, doc: null, tree_complete: true, text_complete: true, requests: 1, id_list: { state: 'none' as const, ids: 0, last_complete_walk: null }, documents, not_read: [] },
     }
@@ -476,7 +476,7 @@ describe('the answer fits in what Claude Code shows', () => {
   it('a page moved out of the answer keeps its entry longer than other entries that were not read', () => {
     const page = (i: number, sections: Array<{ level: number; heading: string; body: string }>) => ({ id: nid(8000 + i), kind: 'page' as const, title: `Page ${i}`, path: [], version: { last_edited_time: null, sha256: null }, sections })
     const notRead = Array.from({ length: 200 }, (_, i) => ({ id: nid(8100 + i), kind: 'page' as const, title: `Hidden ${i} ${'x'.repeat(200)}`, reason: 'no_access' as const }))
-    const out = {
+    const out: { hints: string[]; notion: NotionGovernanceView & { documents: NotionDocView[] } } = {
       hints: [] as string[],
       notion: { root_id: ROOT, key: 'saved' as const, key_path: 'k', read: 'partial' as const, doc: null, tree_complete: true, text_complete: false, requests: 1, id_list: { state: 'none' as const, ids: 0, last_complete_walk: null }, documents: [page(0, []), page(1, [{ level: 1, heading: 'Big', body: 'word '.repeat(4_000) }])], not_read: notRead },
     }
@@ -488,7 +488,7 @@ describe('the answer fits in what Claude Code shows', () => {
 
   it('an index cut short is a partial read', () => {
     const entry = (i: number) => ({ id: nid(5000 + i), kind: 'page' as const, title: `Page ${i}`, path: ['Governance', `Page ${i}`], version: { last_edited_time: null, sha256: null } })
-    const out = {
+    const out: { hints: string[]; notion: NotionGovernanceView } = {
       hints: [] as string[],
       notion: { root_id: ROOT, key: 'saved' as const, key_path: 'k', read: 'complete' as const, doc: null, tree_complete: true, text_complete: true, requests: 1, id_list: { state: 'none' as const, ids: 0, last_complete_walk: null }, index: Array.from({ length: 2000 }, (_, i) => entry(i)), not_read: [] },
     }

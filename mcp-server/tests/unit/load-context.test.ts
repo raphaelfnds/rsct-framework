@@ -28,7 +28,6 @@ import { statusHandler, type StatusOutput } from '../../src/tools/status.js'
 
 const SAMPLE_RSCT = resolve(__dirname, '..', 'fixtures', 'sample-rsct')
 const NO_RSCT = resolve(__dirname, '..', 'fixtures', 'no-rsct')
-// Has a .rsct.json that omits `protected_branches` — the #50 case.
 const RSCT_NO_BRANCH_KEY = resolve(__dirname, '..', 'fixtures', 'sample-rsct-universe')
 
 describe('rsct_load_context', () => {
@@ -46,8 +45,6 @@ describe('rsct_load_context', () => {
   })
 
   it('reports the ENFORCED branch list when .rsct.json omits the key (#50)', async () => {
-    // Must agree with rsct_status and with the §C gates. Pinned literally so a
-    // change to the defaults is a deliberate act, not a silent follow-along.
     const out = (await loadContextHandler({
       project_root: RSCT_NO_BRANCH_KEY,
     })) as LoadContextOutput
@@ -90,7 +87,6 @@ describe('rsct_load_context', () => {
   })
 
   it('surfaces the install-drift hint in next_action_hints (parity with rsct_status)', async () => {
-    // SAMPLE_RSCT is stamped rsct_version "1.0.0" < the running RSCT_MCP_VERSION.
     const out = (await loadContextHandler({ project_root: SAMPLE_RSCT })) as LoadContextOutput
     expect(out.next_action_hints.some((h) => /was set up with RSCT v/.test(h))).toBe(true)
   })
@@ -247,9 +243,6 @@ describe('rsct_load_context — active_phase block (CAP-2)', () => {
   })
 })
 
-// load_context is the surface the #49 symptom was reported on — `adrs_count: 0` at
-// bootstrap on a project full of ADRs. The parser cases live in get-decisions.test.ts;
-// these drive the whole tool end to end, which is what the report was about.
 describe('rsct_load_context — decisions at bootstrap (#49)', () => {
   let root: string
 
@@ -320,14 +313,14 @@ describe('rsct_load_context — decisions at bootstrap (#49)', () => {
   })
 })
 
-// #50 — the report field and the HINT are two separate reads of the list. Covering
-// only the field lets the hint be reverted to the raw config with the suite green.
 describe.skipIf(!hasGit())('rsct_load_context — protected-branch hint (#50)', () => {
   let root: string
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'rsct-lc-branch-'))
-    const git = (args: string[]): void => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    const git = (args: string[]): void => {
+      execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    }
     git(['init', '-q'])
     git(['config', 'user.email', 't@t.t'])
     git(['config', 'user.name', 't'])
@@ -335,7 +328,6 @@ describe.skipIf(!hasGit())('rsct_load_context — protected-branch hint (#50)', 
     git(['add', 'README.md'])
     git(['commit', '-qm', 'init'])
     git(['branch', '-M', 'main'])
-    // No `protected_branches` key — the enforced list has to come from the defaults.
     writeFileSync(
       join(root, '.rsct.json'),
       JSON.stringify({ rsct_version: '1.0.0', app: { name: 'test', org: 'test' } }),
@@ -355,10 +347,6 @@ describe.skipIf(!hasGit())('rsct_load_context — protected-branch hint (#50)', 
   })
 })
 
-// #53: the twin of the rsct_status block. Both tools stamp the same marker and both
-// discarded the result, so fixing one would have left the two reporting differently
-// about the same file. Fresh mkdtemp projects only — the sample fixture's phase-state
-// is written by the suite itself and has no stable verdict to assert.
 describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
   const roots: string[] = []
   const BOOTSTRAP = /§0|bootstrap/i
@@ -389,25 +377,21 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
   })
 
   it('reports a MISSING marker on the first call, having established the baseline', async () => {
-    // Mutation: evaluate after the stamp — load_context reads its own write and
-    // reports fresh, on every call, forever.
     const root = project()
     const out = (await loadContextHandler({ project_root: root })) as LoadContextOutput
     expect(
       out.next_action_hints.some((h) =>
         h.includes('No §0 bootstrap marker was on record'),
       ),
+      'mutation: the marker evaluated after the stamp, so it always reads fresh',
     ).toBe(true)
     const stamped = JSON.parse(
       readFileSync(join(root, '.rsct', 'phase-state.json'), 'utf8'),
     ).bootstrap_at
-    // Mutation (separate): delete the stampBootstrapMarker call.
-    expect(Date.now() - new Date(stamped).getTime()).toBeLessThan(60_000)
+    expect(Date.now() - new Date(stamped).getTime(), 'mutation: the stampBootstrapMarker call deleted').toBeLessThan(60_000)
   })
 
   it('reports a STALE marker with its age, and stays silent on a fresh one', async () => {
-    // Two arms in one test: the silent arm is worthless without a live positive
-    // control beside it — deleting the feature outright would satisfy it alone.
     const stale = project({
       bootstrap_at: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
     })
@@ -419,13 +403,10 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
     )
     expect(line).toBeDefined()
     expect(line).toContain('re-read plan, decisions and knowledge')
-    // Mutation: `bootstrap_at: baseState.bootstrap_at ?? now.toISOString()` in
-    // stampBootstrapMarker. The marker never moves and "refreshed it" is false
-    // forever, while every hint assertion stays green.
     const stamped = JSON.parse(
       readFileSync(join(stale, '.rsct', 'phase-state.json'), 'utf8'),
     ).bootstrap_at
-    expect(Date.now() - new Date(stamped).getTime()).toBeLessThan(60_000)
+    expect(Date.now() - new Date(stamped).getTime(), 'mutation: stampBootstrapMarker keeps an existing bootstrap_at').toBeLessThan(60_000)
 
     const fresh = project({ bootstrap_at: new Date().toISOString() })
     const freshOut = (await loadContextHandler({
@@ -435,15 +416,12 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
   })
 
   it('does NOT write over an unparseable phase-state.json, and says the flag stayed', async () => {
-    // Mutation: stamp anyway on parse_error — the file is replaced by a lone
-    // bootstrap_at and everything it held is gone. Assert the surviving bytes: a
-    // hint-only assertion passes even when the write lands.
     const root = project()
     const corrupt = '{"plan_authorization": {"plan_slug": "feat-x"}, '
     writeFileSync(join(root, '.rsct', 'phase-state.json'), corrupt, 'utf8')
 
     const out = (await loadContextHandler({ project_root: root })) as LoadContextOutput
-    expect(readFileSync(join(root, '.rsct', 'phase-state.json'), 'utf8')).toBe(corrupt)
+    expect(readFileSync(join(root, '.rsct', 'phase-state.json'), 'utf8'), 'mutation: stamped anyway on a parse error').toBe(corrupt)
     expect(
       out.next_action_hints.some(
         (h) =>
@@ -453,14 +431,6 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
   })
 
   it('says context_stale was NOT cleared when the write does not land', async () => {
-    // Mutation: drop the context_stale branch from the write-failure path.
-    // D4: `clearStale` rides in the SAME write as the marker, so a failed write
-    // leaves the re-bootstrap obligation undischarged while the rest of the report
-    // reads exactly like a successful re-load. The dev is then told context was
-    // reloaded while every managed edit stays blocked.
-    //
-    // The lock PATH as a directory is the portable forced write failure (EEXIST on
-    // 'wx', then EISDIR on the stale-lock overwrite) — on all three OSes.
     const root = project({
       context_stale: { since: '2026-06-07T12:00:00.000Z', reason: 'plan_closed' },
     })
@@ -473,21 +443,15 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
           h.includes('re-bootstrap flag (context_stale) was NOT cleared') &&
           h.includes('managed edits stay blocked'),
       ),
+      'mutation: the context_stale branch dropped from the write-failure path',
     ).toBe(true)
-    // Control: the flag really is still on disk, so the hint is true.
     const after = JSON.parse(
       readFileSync(join(root, '.rsct', 'phase-state.json'), 'utf8'),
     )
-    expect(after.context_stale).toBeDefined()
+    expect(after.context_stale, 'control: the flag really is still on disk').toBeDefined()
   })
 
   it('clears context_stale on a successful load — the D4 obligation is discharged', async () => {
-    // The positive control for the whole #53 story, and it was missing.
-    // Mutation: `stampBootstrapMarker(projectRoot)` inside readThenStampBootstrap,
-    // dropping `opts`. `clearStale` is then lost and NOTHING clears the flag —
-    // while #53 has just made abandon preserve it — so every managed edit is
-    // blocked permanently. 83 tests across four files stayed green under it.
-    // This is also what makes the commit's "it cannot deadlock" claim checkable.
     const root = project({
       phase: 'code',
       context_stale: { since: '2026-06-07T12:00:00.000Z', reason: 'plan_closed' },
@@ -496,33 +460,29 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
     const after = JSON.parse(
       readFileSync(join(root, '.rsct', 'phase-state.json'), 'utf8'),
     )
-    expect(after.context_stale).toBeUndefined()
-    expect(after.phase).toBe('code') // control: the rest of the state survived
+    expect(after.context_stale, 'mutation: readThenStampBootstrap drops opts, so clearStale is lost').toBeUndefined()
+    expect(after.phase, 'control: the rest of the state survived').toBe('code')
     expect(
       out.next_action_hints.some((h) => h.includes('re-bootstrap flag')),
     ).toBe(false)
   })
 
   it('does NOT claim a re-bootstrap block when no flag was set', async () => {
-    // Mutation: `if (true)` on the context_stale sub-hint. The existing test only
-    // proves it fires when the flag IS set; a false "managed edits stay blocked"
-    // is as damaging as a missed one, and would fire on every failed write.
     const root = project()
     mkdirSync(join(root, '.rsct', 'phase-state.lock'), { recursive: true })
 
     const out = (await loadContextHandler({ project_root: root })) as LoadContextOutput
     expect(
       out.next_action_hints.some((h) => h.includes('could not be written')),
-    ).toBe(true) // control: the write really failed, so the branch was reached
+      'control: the write really failed, so the branch was reached',
+    ).toBe(true)
     expect(
       out.next_action_hints.some((h) => h.includes('re-bootstrap flag')),
+      'mutation: the context_stale sub-hint shown with no flag set',
     ).toBe(false)
   })
 
   it('reports a locked phase-state in its own voice', async () => {
-    // The load-context twin of the status locked test. Mutation: copy-paste the
-    // status wording (it names the retry tool), or drop the branch. Untested,
-    // the two copies could name the wrong tool and nothing would notice.
     const root = project({ bootstrap_at: new Date().toISOString() })
     writeFileSync(
       join(root, '.rsct', 'phase-state.lock'),
@@ -534,36 +494,21 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
       h.includes('holds .rsct/phase-state.lock'),
     )
     expect(line).toBeDefined()
-    expect(line).toContain('the next rsct_load_context records it')
+    expect(line, 'mutation: the status wording copied, or the locked branch dropped').toContain('the next rsct_load_context records it')
   })
 
   it('says nothing about §0 in a project that is not rsct-managed', async () => {
-    // Mutation: drop the rsct_installed guard around the evaluate.
-    //
-    // A FRESH directory, not the shared no-rsct fixture: earlier tests in this file
-    // already call loadContextHandler on it, so an unguarded evaluate stamps the
-    // fixture on the first of those calls and this one reads a fresh marker and
-    // stays silent — the test would pass under its own mutation. Measured on the
-    // status.ts twin, which did exactly that.
     const root = mkdtempSync(join(tmpdir(), 'rsct-lc-nofile-'))
     roots.push(root)
     const out = (await loadContextHandler({
       project_root: root,
     })) as LoadContextOutput
-    expect(out.rsct_installed).toBe(false) // control: the negative isn't vacuous
+    expect(out.rsct_installed, 'control: the project really is not rsct-managed').toBe(false)
     expect(out.next_action_hints.some((h) => BOOTSTRAP.test(h))).toBe(false)
-    expect(existsSync(join(root, '.rsct', 'phase-state.json'))).toBe(false)
+    expect(existsSync(join(root, '.rsct', 'phase-state.json')), 'mutation: the rsct_installed guard around the evaluate dropped').toBe(false)
   })
 
   it('agrees with rsct_status on the same state — same verdict, different voice', async () => {
-    // The parity the dev asked for, and the only shape it can take: both tools stamp,
-    // so running them against ONE project means the second always reads the first's
-    // write and reports fresh. Two identical projects, one handler each.
-    //
-    // Compares the VERDICT (both report stale, at the same age), never the text —
-    // the wording is deliberately per-call-site, so a byte-for-byte comparison would
-    // fail for the wrong reason.
-    // Mutation: change the order or the threshold in one tool only.
     const seed = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString()
     const a = project({ bootstrap_at: seed })
     const b = project({ bootstrap_at: seed })
@@ -580,6 +525,6 @@ describe('rsct_load_context — the §0 bootstrap report (#53)', () => {
     const loadAge = age(loadOut.next_action_hints)
     expect(statusAge).toBeGreaterThanOrEqual(298)
     expect(statusAge).toBeLessThanOrEqual(302)
-    expect(Math.abs(statusAge - loadAge)).toBeLessThanOrEqual(1)
+    expect(Math.abs(statusAge - loadAge), 'mutation: the order or the threshold changed in one tool only').toBeLessThanOrEqual(1)
   })
 })

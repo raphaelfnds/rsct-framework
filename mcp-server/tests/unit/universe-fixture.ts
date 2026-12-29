@@ -81,7 +81,7 @@ export function approval(scope: string, extra: Record<string, unknown> = {}): Re
 export function answering(lab: Lab, response: 'yes' | 'no' = 'yes') {
   return async (options: DialogOptions) => {
     lab.shown.push(options.message)
-    return { response, channel: 'linux' } as const
+    return { response, channel: 'linux-zenity' } as const
   }
 }
 

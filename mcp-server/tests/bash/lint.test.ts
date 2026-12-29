@@ -46,7 +46,6 @@ describe('bash lint — corpus sanity', () => {
   it('reports skipped (illustrative / opted-out) blocks explicitly — no silent skips', () => {
     const skipped = ALL.filter((b) => b.skip)
     if (skipped.length) {
-      // eslint-disable-next-line no-console
       console.log(`[bash-lint] skipped ${skipped.length} block(s):`,
         skipped.map((b) => `${label(b)} (${b.skipReason})`).join('; '))
     }
@@ -96,7 +95,6 @@ describe('detectors over the real corpus', () => {
         if (f.severity === 'warn') counts[f.rule] = (counts[f.rule] ?? 0) + 1
       }
     }
-    // eslint-disable-next-line no-console
     console.log('[bash-lint] WARN summary by rule:', counts)
     expect(typeof counts).toBe('object')
   })
@@ -104,7 +102,8 @@ describe('detectors over the real corpus', () => {
 
 function lint(code: string, opts: { isScript?: boolean; phantomVars?: boolean } = {}): Finding[] {
   const [b] = extractBashBlocks('```bash\n' + code + '\n```\n', 'self-test.md')
-  return lintBlock(opts.isScript ? { ...b, isScript: true } : b, { phantomVars: opts.phantomVars })
+  if (b === undefined) throw new Error('the self-test markdown holds no bash block')
+  return lintBlock(opts.isScript ? { ...b, isScript: true } : b, { ...(opts.phantomVars !== undefined && { phantomVars: opts.phantomVars }) })
 }
 function rules(findings: Finding[]): string[] {
   return findings.map((f) => f.rule)

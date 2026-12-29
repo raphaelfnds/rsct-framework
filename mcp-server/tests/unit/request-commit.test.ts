@@ -1079,7 +1079,7 @@ describe('rsct_request_commit — commit message length (#20)', () => {
         gitStateOverride: gitState('feat/long'),
         promptFn: async () => {
           prompted = true
-          return { ok: true, answer: 'yes' } as DialogResult
+          return { response: 'yes', channel: 'linux-zenity' }
         },
         now: FIXED_NOW,
       },

@@ -56,7 +56,7 @@ describe('the approval comes before the first fetch', () => {
   })
 
   it('a No records nothing and fetches nothing', async () => {
-    const out = await sync(lab, true, { promptFn: async () => ({ response: 'no', channel: 'linux' }) as const })
+    const out = await sync(lab, true, { promptFn: async () => ({ response: 'no', channel: 'linux-zenity' }) as const })
     expect({ status: out.status, kind: out.reject_kind }).toEqual({ status: 'rejected', kind: 'dialog_no' })
     expect(events(lab, 'universe.sync')).toEqual([])
     expect(git(lab.universe, 'for-each-ref', UNIVERSE_DEFAULT_REF)).toBe('')
@@ -66,7 +66,7 @@ describe('the approval comes before the first fetch', () => {
     const out = await sync(lab, true, {
       promptFn: async () => {
         git(lab.universe, 'config', 'core.sshCommand', 'planted')
-        return { response: 'yes', channel: 'linux' } as const
+        return { response: 'yes', channel: 'linux-zenity' } as const
       },
     })
     expect(out.reject_kind).toBe('programs_moved')

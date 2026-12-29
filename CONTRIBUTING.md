@@ -30,7 +30,7 @@ than any other: **cross-OS correctness**.
 ```bash
 cd mcp-server
 npm install
-npm run typecheck  # tsc --noEmit — vitest does NOT type-check; this is its own CI gate
+npm run typecheck  # tsc on src, then on the tests — vitest does NOT type-check; this is its own CI gate
 npm run build      # tsup → dist/
 npm test           # vitest (full suite)
 ```

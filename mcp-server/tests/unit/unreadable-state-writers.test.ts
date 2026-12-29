@@ -124,8 +124,9 @@ describe('phase-state writers refuse an unreadable file instead of overwriting i
     it(`${name} says the file could not be read and that nothing was overwritten`, () => {
       writeFileSync(statePath(), CORRUPT, 'utf8')
       const result = write()
-      expect(result.ok === false && result.error).toContain('could not be read')
-      expect(result.ok === false && result.error).toContain('nothing was overwritten')
+      if (result.ok || !('error' in result)) throw new Error(`expected a refusal that says why, got ${JSON.stringify(result)}`)
+      expect(result.error).toContain('could not be read')
+      expect(result.error).toContain('nothing was overwritten')
     })
 
     it(`${name} still writes when the file is readable`, () => {

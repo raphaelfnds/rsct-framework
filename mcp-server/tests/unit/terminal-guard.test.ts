@@ -866,8 +866,10 @@ describe('judgeCommand — runners and limits not reached elsewhere (REVIEW #91 
   it('refuses a command nested past the depth it reads', () => {
     let c = 'git status'
     for (let n = 0; n < 12; n++) c = `bash -c ${JSON.stringify(c)}`
-    expect(judgeCommand(c, { resolveAlias: NO_ALIASES }).verdict).toBe('deny')
-    expect(judgeCommand(c, { resolveAlias: NO_ALIASES }).reason).toContain('too deeply')
+    const verdict = judgeCommand(c, { resolveAlias: NO_ALIASES })
+    expect(verdict.verdict).toBe('deny')
+    if (verdict.verdict !== 'deny') throw new Error('expected a refusal')
+    expect(verdict.reason).toContain('too deeply')
   })
 })
 

@@ -34,7 +34,7 @@ function breakTheIndex(): void {
 describe('a refusal names what git said, not only that a read failed', () => {
   it('the comment sweep carries git own message in its detail', async () => {
     breakTheIndex()
-    const sweep = await computeWorkingSweep(root, { sqlDialect: null })
+    const sweep = await computeWorkingSweep(root, { sqlDialect: undefined })
     expect(sweep.ok).toBe(false)
     if (sweep.ok) return
     expect(sweep.reason).toBe('git_read_failed')
@@ -62,7 +62,7 @@ describe('a refusal names what git said, not only that a read failed', () => {
 
   it('says nothing extra when the sweep succeeds, and keeps nothing afterwards', async () => {
     writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2\n')
-    const sweep = await computeWorkingSweep(root, { sqlDialect: null })
+    const sweep = await computeWorkingSweep(root, { sqlDialect: undefined })
     expect(sweep.ok).toBe(true)
     expect(capturedGitFailures()).toEqual([])
   })
@@ -83,8 +83,8 @@ describe('a refusal names what git said, not only that a read failed', () => {
       breakHashing(root)
       breakHashing(other)
       const [mine, theirs] = await Promise.all([
-        computeWorkingSweep(root, { sqlDialect: null }),
-        computeWorkingSweep(other, { sqlDialect: null }),
+        computeWorkingSweep(root, { sqlDialect: undefined }),
+        computeWorkingSweep(other, { sqlDialect: undefined }),
       ])
       expect([mine.ok, theirs.ok]).toEqual([false, false])
       if (mine.ok || theirs.ok) return

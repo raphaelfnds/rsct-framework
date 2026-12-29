@@ -12,6 +12,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`npm run typecheck` also checks the test files** (#78). It ran `tsc` on `src/` only, and vitest does not check
+  types, so a type error in a test reached `main` unseen. It now checks `src/` as before, then the tests through
+  `mcp-server/tsconfig.test.json`, with the same compiler options; CI already runs it on every cell. The 92 errors it
+  found in 35 test files are fixed. Some dialog stubs answered with values RSCT never returns, and three dead-code
+  REVIEW tests read a dialog field that does not exist, so that part of their check had never read anything; they now
+  use what RSCT returns.
+
 ## [2.33.1] - 2026-12-28
 
 ### Fixed

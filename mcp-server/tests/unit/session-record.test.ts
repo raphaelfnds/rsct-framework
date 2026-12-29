@@ -50,7 +50,7 @@ function log(...entries: Array<Record<string, unknown> & { when: number; from?: 
 const audit = (): Array<Record<string, unknown>> =>
   readFileSync(join(repo, '.rsct', 'audit.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
 
-function call(input: Record<string, unknown>, answer: DialogResult = { response: 'yes', channel: 'linux' }, now = NOW, more: SessionRecordInternal = {}): Promise<SessionRecordOutput> {
+function call(input: Record<string, unknown>, answer: DialogResult = { response: 'yes', channel: 'linux-zenity' }, now = NOW, more: SessionRecordInternal = {}): Promise<SessionRecordOutput> {
   return sessionRecordHandler(
     { project_root: repo, tried_and_failed: [], ...input },
     { now, promptFn: async (options) => { shown.push(options); return answer }, ...more },
@@ -330,7 +330,7 @@ describe('saving a record', () => {
   it('writes what the dialog showed, out of git, and marks what the agent told', async () => {
     log({ when: -60 * MINUTE, event: 'phase_abandon.complete', abandoned_phase: 'code', reason: 'the cookie approach was a dead end' })
     const output = await call({ ...approval(), developer_said: ['use the token'], tried_and_failed: ['cookie on Safari'], still_to_do: ['test on a phone'] })
-    expect(output).toMatchObject({ status: 'saved', channel: 'linux', anti_replay_persisted: true, audit_error: null })
+    expect(output).toMatchObject({ status: 'saved', channel: 'linux-zenity', anti_replay_persisted: true, audit_error: null })
     const content = readFileSync(output.path!, 'utf8')
     for (const line of shown[0]!.message.split('\n').filter((one) => one.startsWith('- ') && !one.endsWith('…'))) expect(content).toContain(line)
     expect(git(repo, 0, 'status', '--porcelain', '--untracked-files=all')).not.toContain('memory')
@@ -381,7 +381,7 @@ describe('saving a record', () => {
   it('a file that cannot be written is not a record: no path, no mark in the log, the approval is not spent', async () => {
     const promptFn = async (): Promise<DialogResult> => {
       rmSync(recordFolder(), { recursive: true })
-      return { response: 'yes', channel: 'linux' }
+      return { response: 'yes', channel: 'linux-zenity' }
     }
     log({ when: -60 * MINUTE, event: 'spec.start' })
     expect(await call(approval(), undefined, NOW, { promptFn })).toMatchObject({ status: 'write_failed', path: null })
@@ -427,7 +427,7 @@ describe('saving a record', () => {
   it('says when the log or the approval store did not keep the record', async () => {
     const output = await call(approval(), undefined, NOW, {
       auditWriter: () => ({ ok: false, reason: 'write_failed', error: 'disk full' }),
-      approvalRecorder: () => ({ ok: false, error: 'store locked' }),
+      approvalRecorder: () => ({ ok: false, path: join(repo, '.rsct', 'approvals-seen.json'), error: 'store locked' }),
     })
     expect(output).toMatchObject({ status: 'saved', audit_error: 'disk full', anti_replay_persisted: false, anti_replay_error: 'store locked' })
     expect(output.hints.join('\n')).toContain('the next record will cover this period again')
@@ -462,7 +462,7 @@ describe('saving a record', () => {
   })
 
   it('writes nothing on No, and a refused record is not counted as a failure of the work', async () => {
-    const output = await call(approval(), { response: 'no', channel: 'linux' })
+    const output = await call(approval(), { response: 'no', channel: 'linux-zenity' })
     expect(output).toMatchObject({ status: 'rejected', reject_kind: 'dialog_no', path: null })
     expect(readdirSync(recordFolder())).toEqual([])
     expect(audit().at(-1)).toMatchObject({ event: 'session_record.rejected', reject_kind: 'dialog_no' })
