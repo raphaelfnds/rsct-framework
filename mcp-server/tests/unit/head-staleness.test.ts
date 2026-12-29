@@ -128,7 +128,7 @@ describe('the REVIEW phase stamps and compares', () => {
           reason: 'ok',
         },
       },
-      { now: FIXED_NOW, promptFn: async () => ({ response: 'yes', channel: 'env-override' }) },
+      { now: FIXED_NOW, promptFn: async () => ({ response: 'yes', channel: 'linux-zenity' }) },
     )
   }
 

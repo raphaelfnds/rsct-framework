@@ -61,7 +61,7 @@ const internal = (gitExecutor?: GitExecutor) => ({
   now: NOW,
   promptFn: async (options: DialogOptions) => {
     shown.push(options.message)
-    return { response: 'yes', channel: 'linux' } as const
+    return { response: 'yes', channel: 'linux-zenity' } as const
   },
   ...(gitExecutor !== undefined && { gitExecutor }),
 })
