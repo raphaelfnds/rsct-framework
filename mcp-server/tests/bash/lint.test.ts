@@ -46,7 +46,6 @@ describe('bash lint — corpus sanity', () => {
   it('reports skipped (illustrative / opted-out) blocks explicitly — no silent skips', () => {
     const skipped = ALL.filter((b) => b.skip)
     if (skipped.length) {
-      // eslint-disable-next-line no-console
       console.log(`[bash-lint] skipped ${skipped.length} block(s):`,
         skipped.map((b) => `${label(b)} (${b.skipReason})`).join('; '))
     }
@@ -96,7 +95,6 @@ describe('detectors over the real corpus', () => {
         if (f.severity === 'warn') counts[f.rule] = (counts[f.rule] ?? 0) + 1
       }
     }
-    // eslint-disable-next-line no-console
     console.log('[bash-lint] WARN summary by rule:', counts)
     expect(typeof counts).toBe('object')
   })

@@ -21,8 +21,6 @@ describe('countNonEmptyLines', () => {
   })
 
   it('does not count blank or whitespace-only lines', () => {
-    // Paragraph spacing is layout, not content — penalizing it would push
-    // authors toward unreadable walls of text to stay under the cap.
     expect(countNonEmptyLines('subject\n\nbody\n\n   \nmore')).toBe(3)
   })
 

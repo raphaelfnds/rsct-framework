@@ -8429,6 +8429,80 @@ those files. Keyed by module and symbol; restatements of what the code says were
   `{ ok, answer }`, and three dead-code REVIEW tests joined `DialogOptions.detail`, which does not exist, into
   the text they checked. The typecheck went from about 3 s and 540 MB to 11 s and 865 MB on Linux under load.
 
+### Test files touched by #78 (migrated in the #78 REVIEW)
+
+- `tests/bash/lib/bash-lint.ts`, the lint behind `tests/bash/lint.test.ts`: the regex detectors are pure
+  Node, so they run the same on every OS; only the `bash -n` gate starts bash. The detectors are
+  conservative, since a noisy linter gets ignored: AP2 and AP7 are errors (real runtime failures), the
+  heuristic ones are warnings. They read lines with the trailing `\r` stripped, and they skip comment-only
+  lines, which document the anti-patterns inside a block. AP4 and AP6 are block-local and skipped for whole
+  scripts, where variables are set across the file and CRLF is handled in one place. AP6 is off by default
+  because prompt blocks share variables across phases: a block-local scan reports dozens of variables set by
+  an earlier phase, and a corpus-wide run needs a cross-phase allowlist first. AP5 trips only on parsing the
+  whole file (`JSON.parse` over `readFileSync`) and re-serializing it (`JSON.stringify(obj, null, 2)`);
+  per-value use is the safe text-splice idiom. AP4 exempts a block that defines `sha256_compute()`: it only
+  dispatches to `sha256sum`, `shasum` or `openssl`, and its callers pipe `tr -d '\r'` into it.
+- `bashAvailable()` in the same file reports false on a `wrong` resolution (Windows resolving `bash` to WSL),
+  so the `describe.skipIf(!BASH)` blocks skip instead of failing: 33 blocks and 189 tests when this was added,
+  71 of which failed on the issue, each with "No such file or directory". The skip is explained, because the
+  ungated test in `resolve-bash.test.ts` fails at the same time and names the cause. On Windows it trusts
+  the resolver's `uname -s` probe, which ran under a timeout. A second, unbounded `--version` spawn was a
+  hole: on a `none` verdict `bashBin()` falls back to the literal `bash`, so a binary the bounded probe gave
+  up on could answer `--version` and hand every gated test a bash nothing had checked, while the ungated
+  guard stayed green (`none` is not `wrong`). On POSIX the resolver returns `ok` without probing, which is
+  the cross-OS guarantee, so the `--version` spawn is the only thing that knows bash exists.
+- `assertBashPolicy()` takes the resolution as a parameter only so both messages can be asserted: the
+  `wrong` branch needs a host whose bash is wrong, where `resolve-bash.test.ts` is already red. MEASURED in
+  the REVIEW that added it: the branch mutated to `&& false` left the suite green. The message used to say
+  "`bash` was not found on PATH" in every case. That is false when Windows resolves to WSL, and the wrong
+  cause sent two sessions looking for a regression in the prompts.
+- `tests/unit/head-staleness.test.ts` (#75 Part C): a claim about repository state carries the commit it was
+  made against, and a tool that receives one marks it stale and never acts on it. HEAD moving between
+  declaring findings and completing is the normal case (the fixes get committed), so it is reported, never
+  rejected. `getHeadSha` stays short for its eight callers in `lib/git.ts` (the `sha_before`/`sha_after` of
+  `gitCommit`, `gitPush`, `gitMerge` and `gitRebase`); the first attempt widened it on a false premise. The
+  stamp case runs in a real repository: an earlier version stamped a sha into a non-repository and got
+  `null`.
+- `tests/unit/capture-issue.test.ts`: no unit test reaches the real gh. Machine auth and the network showed
+  up as intermittent 5 s timeouts, so every create-mode test stubs discovery. "Creates UNLABELED" came from a
+  hardcoded default label that made `gh issue create` fail on any repository not seeded by hand. Personal
+  repositories have no issue types, so the type flag is not passed.
+- `tests/unit/template-paths.test.ts` (#52): `rules/` and `memory-templates/` ship into the project, where a
+  project-relative `doc-templates/` path resolves to nothing (`install.sh` copies the templates to
+  `~/.rsct/`; `/rsct-setup` never places them in the repository). So every reference to a template file
+  carries the install root or the source-clone form. The match is anchored on `.template`, so prose naming
+  the folder is not swept. The count is exact (8), not a floor: an addition and a deletion at once would
+  keep a floor while a guarded reference disappeared.
+- `tests/unit/commit-message.test.ts`: blank and whitespace-only lines do not count against
+  `commit_message_max_lines`. Paragraph spacing is layout, and counting it would push authors toward walls
+  of text to stay under the cap.
+- `tests/unit/pre-merge-ack.test.ts` (#62): `hygiene_swept` sits in the `attestedPositive` disjunction so the
+  note requirement names it; no verdict depends on it, since a passing ack already needs `adr_confirmed`. A
+  `files_swept` larger than the carried range passes, because only missing paths reject. An unavailable
+  range (`null`, `undefined`) and an empty one both skip the check here, and the caller tells them apart in
+  its audit. The hint lists at most `MAX_UNSWEPT_LISTED` names so it stays readable in chat, while `unswept`
+  carries the whole gap to the audit. The Unicode case builds the NFD and NFC forms with `.normalize()`, so
+  the assertion does not depend on how the test file is encoded. `describeCrossCheck` has four states: an
+  empty range is not `enforced` (nothing was checked), and a refused revision is not `degraded` (a crafted
+  input and an unfetched ref are different events). The unsafe-revision refusal has no override, so its
+  message names the revision.
+- `tests/unit/load-context.test.ts` (#49, #50, #53): the `sample-rsct-universe` fixture has a `.rsct.json`
+  without `protected_branches`, and the reported list is pinned literally to the enforced defaults, so it
+  agrees with `rsct_status` and the §C gates, and a change to the defaults is a deliberate act. The report
+  field and the hint are two separate reads of the list: covering only the field lets the hint go back to
+  the raw config with the suite green. The #53 block is the twin of the `rsct_status` one and uses only
+  fresh `mkdtemp` projects, because the suite itself writes the sample fixture's phase state. The stale and
+  fresh arms share one test: the silent arm alone passes with the feature deleted. On a parse error the
+  test asserts the surviving bytes, since a hint-only assertion passes even when the write lands. A lock
+  path made into a directory is the portable forced write failure (EEXIST on `wx`, then EISDIR on the
+  stale-lock overwrite) on all three systems. The clear-on-success case is the positive control: with
+  `opts` dropped in `readThenStampBootstrap`, 83 tests across four files stayed green while every managed
+  edit stayed blocked. The not-managed case uses a fresh directory: on the shared `no-rsct` fixture an
+  unguarded evaluate stamps it during an earlier test and the case passes under its own mutation (measured
+  on the `status.ts` twin). The parity case uses two identical projects, one per tool, because each tool
+  stamps and the second would read the first's write; it compares the verdict and the age, never the text,
+  since the wording is set per call site.
+
 ## How to contribute new decisions
 
 - Firm premise: append under "Firm premises", sequential numbering.

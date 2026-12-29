@@ -20,11 +20,6 @@ import type {
 } from '../../src/lib/gh.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 
-/**
- * Host-repo discovery must never reach the real `gh` from a unit test: it would
- * make the suite depend on the machine's GitHub auth and network, which showed
- * up as intermittent 5s timeouts. Every create-mode test stubs it.
- */
 const STUB_VOCAB: GhRepoVocabulary = { labels: ['bug', 'enhancement'], types: [], discovered: true }
 
 let tmpRoot: string
@@ -356,8 +351,6 @@ describe('resolveLabels — fit the host repo, never impose (#18)', () => {
   })
 
   it('creates UNLABELED rather than failing when nothing matches', () => {
-    // The whole defect: a hardcoded default made `gh issue create` error on any
-    // repo that had not been pre-seeded by hand.
     const r = resolveLabels({
       requested: undefined,
       severity: 'high',
@@ -406,7 +399,6 @@ describe('resolveLabels — fit the host repo, never impose (#18)', () => {
         vocabulary: vocab(DEFAULTS, ['Bug', 'Feature', 'Task']),
       }).type,
     ).toBe('Bug')
-    // Personal repos have no issue types — the flag must simply not be passed.
     expect(
       resolveLabels({ requested: undefined, severity: 'critical', vocabulary: vocab(DEFAULTS) })
         .type,
@@ -434,9 +426,6 @@ describe('rsct_capture_issue — discovery is gated by §C, not just by mode (#1
   })
 
   it('does not touch gh when dev_approval is missing', async () => {
-    // Discovery shells out — including two authenticated GitHub API reads. No
-    // §C-gated tool may produce an external effect before its gate, and the
-    // repo's label vocabulary must not come back to an unapproved caller.
     const spy = spyVocab()
     const r = (await captureIssueHandler(
       { project_root: tmpRoot, ...SAMPLE, mode: 'create' },
