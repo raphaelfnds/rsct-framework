@@ -53,6 +53,7 @@ describe.skipIf(!BASH || !NODE)('uninstall 4.8 removes .rsct/scripts/ last (#197
     expect(hasIn(r, '.rsct')).toBe(false)
     expect(r.out).toContain('removed 7 script(s) from .rsct/scripts/')
     expect(r.out).toContain(RESTART)
+    expect(r.out, 'mutation: the restart line leaves out the governance guard').toContain('Notion tools')
     expect(last({}).out, 'mutation: the restart line printed when nothing was deleted').not.toContain(RESTART)
     const sanitizerOnly = last({ [`.rsct/scripts/${SANITIZER}`]: STAMPED, '.rsct/scripts/package.json': PKG })
     expect(hasIn(sanitizerOnly, '.rsct')).toBe(false)

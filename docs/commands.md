@@ -227,7 +227,7 @@ names them and the uninstall never removes them. The pre-setup git SHA recorded 
 With the enforcement state in scope, the guard scripts in `.rsct/scripts/` go last, and
 the uninstall ends by asking you to restart Claude Code: the session keeps running the
 guard entries it read when it started, so once their scripts are gone it refuses terminal
-commands, edits and Agent calls until the restart. The commit is then yours, in your own
+commands, edits, Notion tools and, with the auditor on, Agent calls until the restart. The commit is then yours, in your own
 terminal, or the agent's after the restart. Teammates who pull the commit with a session
 open restart too. When a settings file cannot be read, or still registers a guard, the
 scripts stay and the report says how to finish by hand.

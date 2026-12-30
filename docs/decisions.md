@@ -6827,8 +6827,8 @@ MEASURED (2026-12-27, Linux, Claude Code 2.1.358, `claude -p` in a throwaway pro
 - A guard entry whose script is missing refuses the call (`|| exit 2`, ADR-067).
 
 INFERRED from those facts, not measured as one run: once the uninstall deletes the scripts, the same session
-refuses every `Bash`, `PowerShell` and `Monitor` call, every `Edit` and `Write`, and every `Agent`, `Task` and
-`SendMessage` call, until Claude Code restarts. `Read`, `Glob` and `Grep` match no guard. A guard entry left in a
+refuses every `Bash`, `PowerShell` and `Monitor` call, every `Edit` and `Write`, every Notion tool call, and every
+`Agent`, `Task` and `SendMessage` call with the auditor on, until Claude Code restarts. `Read`, `Glob` and `Grep` match no guard. A guard entry left in a
 file that does not parse is inert while the file stays broken; once the file is fixed it refuses every call it
 matches, if its script is gone.
 
@@ -6846,9 +6846,10 @@ matches, if its script is gone.
    auditor markers. A settings file it cannot write is named and left as it was.
 4. When 4.8 deleted a guard script it prints a restart line. Phase 5 then runs no terminal command and no
    `mcp__rsct__*` call, because the server's audit log would create `.rsct/` again after the prune; the commit is
-   the developer's, in their own terminal, or the agent's after the restart. Phase 6 asks for a restart whenever the
-   run removed hook entries, the `.mcp.json` entry or the agent definition, and tells teammates to restart after
-   they pull.
+   the developer's, in their own terminal, or the agent's after the restart. Without that line the agent commits
+   with plain `git` when no guard is left, and through `rsct_request_commit` only when the scripts stayed or a
+   deletion failed. Phase 6 asks for a restart whenever the run removed hook entries, the `.mcp.json` entry or
+   the agent definition, and tells teammates to restart after they pull.
 5. The manual fallback follows the same order.
 
 **Direction**: stricter in one place. The uninstall no longer leaves a running session, or a settings file fixed

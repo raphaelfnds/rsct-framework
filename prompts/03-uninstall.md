@@ -789,8 +789,9 @@ Current branch: [CURRENT_BRANCH]
   rsct server entry in .mcp.json                        : [present | absent]
   rsct approval in .claude/settings.local.json          : [present | absent]
   After the uninstall (Category E in scope): restart Claude Code. Once 4.8 deletes the
-  guard scripts, this session refuses terminal commands, edits and Agent calls, so the
-  commit is yours, in your own terminal, or the agent's after the restart.
+  guard scripts, this session refuses terminal commands, edits, Notion tools and, with
+  the auditor on, Agent calls, so the commit is yours, in your own terminal, or the
+  agent's after the restart.
 
 ──────────────────────────────────────────────────────
 ❓ Scope of uninstall:
@@ -1992,7 +1993,7 @@ else console.log(sanitized.length ? "clear " + sanitized.join(", ") : "clear");
   esac
 fi
 if [ "$GUARDS_REMOVED" -gt 0 ]; then
-  echo "  ⚠ RESTART Claude Code before anything else: this session still runs the guard entries it read at start, and their scripts are gone, so it refuses the calls they match — terminal commands, edits and, with the auditor on, Agent calls (Read, Glob and Grep still work)"
+  echo "  ⚠ RESTART Claude Code before anything else: this session still runs the guard entries it read at start, and their scripts are gone, so it refuses the calls they match — terminal commands, edits, Notion tools and, with the auditor on, Agent calls (Read, Glob and Grep still work)"
 fi
 if [ -d .rsct/memory ] && [ ! -L .rsct/memory ]; then
   rmdir .rsct/memory/sessions 2>/dev/null
@@ -2044,7 +2045,9 @@ holds for `.rsct/memory/.gitignore`, which goes only when the folder holds nothi
 
 ## Phase 5 — Commit
 
-The review ran in 4.7, before the last terminal step.
+The review ran in 4.7, before the last terminal step. From 4.8 on, the agent calls no
+`mcp__rsct__*` tool except `rsct_request_commit` in the last case below: once the prune
+removed `.rsct/`, any call writes `.rsct/audit.log` again.
 
 1. Suggest commit message:
    ```
@@ -2058,11 +2061,13 @@ The review ran in 4.7, before the last terminal step.
      plus the new files the 4.8 `git status` listed, then `git commit`), or the agent
      commits after Claude Code restarts. Read, Glob and Grep still work to check the
      result.
-   - When Category E was in scope and 4.8 neither deleted a guard script nor kept the
-     scripts, no guard is registered any more and the commit runs as usual.
-   - When 4.8 kept the scripts, or Category E was out of scope, the terminal guard may
-     still be registered and refuse a `git commit` from the agent's terminal: commit
-     through `rsct_request_commit`, or the developer commits in their own terminal.
+   - When Category E was in scope and 4.8 deleted no guard script, kept no script and
+     printed no ERROR, no guard is registered any more: the agent commits with plain
+     `git` in its terminal.
+   - When 4.8 kept the scripts or printed an ERROR, or Category E was out of scope, the
+     terminal guard may still be registered and refuse a `git commit` from the agent's
+     terminal: commit through `rsct_request_commit`, or the developer commits in their
+     own terminal.
 
 ---
 
