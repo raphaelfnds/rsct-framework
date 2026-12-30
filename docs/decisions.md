@@ -6757,6 +6757,60 @@ memory checks of `edit-scope-guard.js` and `terminal-guard.js` reach a project w
 lines, linear time, the shapes and near misses), `fake-keys.ts`, `get-environments.test.ts`,
 `check-secrets.test.ts`.
 
+### ADR-067 — A guard refuses when `node` is missing, also when its tool input is larger than a pipe buffer (#202)
+
+**Status**: active. Records measured facts under ADR-028 and ADR-053; the command and the entries do not change.
+**Tags**: gates, hooks
+
+**Context**: every guard entry runs `NODE_OPTIONS= node "${CLAUDE_PROJECT_DIR}/.rsct/scripts/<guard>.js" || exit 2`.
+When `node` is missing from the PATH Claude Code gives the hooks, or the script is missing, the line exits 2
+without reading its standard input. Claude Code writes the tool call to that input as JSON, and once the hook has
+exited the write can fail with `EPIPE` (`EOF` on Windows). The hook test fixed in #192 met that error in its own
+`spawnSync` on a busy machine: 46 of 600 runs with every core busy, each with exit status 2. Had Claude Code taken
+a failed write as a hook failure that does not block, the refusal would be lost. MEASURED (2026-12-27, Linux,
+Claude Code 2.1.358, a throwaway project and home, a local stand-in for the API, no network), with `node`
+removed from the PATH of the hooks and a tool input of 200,000 characters, which made the next request larger
+than 280 KB and the input larger than a pipe buffer:
+
+| Guard (tool called) | refused |
+|---|---|
+| terminal (`Bash`) | 5 of 5, and 1 of 1 with a small input |
+| edit (`Write`) | 3 of 3 |
+| auditor agent guard (`Agent`) | 3 of 3 |
+| governance (a Notion MCP tool) | 3 of 3 |
+| auditor caller guard (an `rsct` MCP tool) | 3 of 3 |
+| terminal (`Bash`), with `node` present and the script missing | 3 of 3 |
+
+- Claude Code answered `PreToolUse:<tool> hook error: […] node: not found`, as an error, and the tool did not run.
+- In the controls without the hook, the tool ran every time.
+- An MCP tool reached the tool list only with `ENABLE_TOOL_SEARCH=false` (otherwise it loads on demand), so the
+  MCP runs set it.
+
+**Decision**: the hook line does not change. `|| exit 2` and `"onFailure": "block"` stay on every guard entry, and
+the line does not drain its input before `exit 2`. No measured run lost a refusal, and changing the command is a
+migration: `version-drift` recognises only the exact form and reports any other as altered, the settings guard
+refuses a change to the entry, and ADR-053 item 2 counts on the command staying the same for an older `rsct-mcp`.
+
+**Direction**: unchanged. No refused call passes and none is newly refused.
+
+**Alternatives considered**:
+- Draining the input before `exit 2` (`cat > /dev/null`): no measured case needs it, and it costs the migration
+  above.
+
+**Not measured, by name**:
+- Whether the entries of the measured runs carried `"onFailure": "block"`: the record of the measurement does not
+  say, so it does not tell "Claude Code read exit 2" apart from "`onFailure` covered a failed hook".
+- Claude Code before 2.1.295, where `|| exit 2` alone refuses (ADR-053); the auditor accepts 2.1.271
+  (`MIN_CLIENT_VERSION`).
+- A copy of the entry in `settings.local.json` without the key, which undoes the one in `settings.json` (ADR-053).
+- Windows, where the failed write shows as `EOF`, and macOS.
+- The auditor's `SubagentStart` hook: its input is small and it is not a PreToolUse hook.
+- Whether Claude Code met `EPIPE` at all: from outside, only the refusal shows.
+
+**Consequences**: no code. `tests/integration/compiled-hooks.test.ts` keeps pinning exit 2 for the auditor guards
+without `node` and without the script, and ADR-028 and ADR-064 item 10 keep their premise, measured on Linux with
+2.1.358.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
