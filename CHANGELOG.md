@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.33.2] - 2026-12-30
+
 ### Changed
 
 - **`npm run typecheck` also checks the test files** (#78). It ran `tsc` on `src/` only, and vitest does not check
@@ -61,6 +63,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   copied guard scripts matched in many lines; a script whose second line is the setup stamp is skipped. The review
   is now a block the lint and the tests check, and it ends with the number of matched lines.
 - **Setup runs 4.V.c2 right after 4.V.c** (#199), so Phase 4.V follows the order of its names.
+
+### Upgrading
+
+1. `git pull` and run the installer again, then restart Claude Code. The standard tier's phase list (#198) lives in
+   `rsct-mcp`, and the installer copies the setup and uninstall prompts (#197, #199) into `~/.claude/commands/`.
+2. Nothing to run in a project. The setup fixes apply the next time `/rsct-setup` runs, and the uninstall fixes the
+   next time `/rsct-uninstall` runs. The hook scripts did not change; the next `/rsct-setup` updates only the version
+   stamp on their second line.
 
 ## [2.33.1] - 2026-12-28
 
