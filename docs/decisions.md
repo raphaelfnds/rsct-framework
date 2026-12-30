@@ -6844,7 +6844,7 @@ matches, if its script is gone.
    unreadable file before the OK.
 3. 4.V.a1 matches the three guard markers under any event and with `\` read as `/`, as it already did for the
    auditor markers. A settings file it cannot write is named and left as it was.
-4. When 4.8 deleted a script it prints a restart line. Phase 5 then runs no terminal command and no
+4. When 4.8 deleted a guard script it prints a restart line. Phase 5 then runs no terminal command and no
    `mcp__rsct__*` call, because the server's audit log would create `.rsct/` again after the prune; the commit is
    the developer's, in their own terminal, or the agent's after the restart. Phase 6 asks for a restart whenever the
    run removed hook entries, the `.mcp.json` entry or the agent definition, and tells teammates to restart after

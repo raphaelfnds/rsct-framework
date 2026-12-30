@@ -1922,6 +1922,7 @@ nothing left worth preserving:
 ```bash
 echo "  CHECKPOINT: Phase 4.8 removing .rsct/scripts/ and pruning .rsct/ and .claude/ when nothing is left in them"
 SCRIPTS_REMOVED=0
+GUARDS_REMOVED=0
 GUARD_SCRIPTS="edit-scope-guard.js terminal-guard.js governance-guard.js auditor-agent-guard.js auditor-caller-guard.js auditor-subagent-start.js"
 if [ "${CATEGORY_E_IN_SCOPE:-no}" != yes ]; then
   if [ -d .rsct/scripts ]; then echo "  .rsct/scripts/ left as it is — Category E is out of scope"; fi
@@ -1965,7 +1966,7 @@ else console.log(sanitized.length ? "clear " + sanitized.join(", ") : "clear");
   case "$SETTINGS_STATE" in
     clear*)
       for name in $GUARD_SCRIPTS; do
-        if [ -f ".rsct/scripts/$name" ] && rm -f ".rsct/scripts/$name"; then SCRIPTS_REMOVED=$((SCRIPTS_REMOVED + 1)); fi
+        if [ -f ".rsct/scripts/$name" ] && rm -f ".rsct/scripts/$name"; then SCRIPTS_REMOVED=$((SCRIPTS_REMOVED + 1)); GUARDS_REMOVED=$((GUARDS_REMOVED + 1)); fi
       done
       if [ "$SETTINGS_STATE" != clear ]; then
         echo "  kept .rsct/scripts/sanitize-permissions.js — its SessionStart entry is kept in ${SETTINGS_STATE#clear }"
@@ -1990,8 +1991,8 @@ else console.log(sanitized.length ? "clear " + sanitized.join(", ") : "clear");
       ;;
   esac
 fi
-if [ "$SCRIPTS_REMOVED" -gt 0 ]; then
-  echo "  ⚠ RESTART Claude Code before anything else: this session still runs the guard entries it read at start, and their scripts are gone, so it refuses every terminal command, edit and Agent call (Read, Glob and Grep still work)"
+if [ "$GUARDS_REMOVED" -gt 0 ]; then
+  echo "  ⚠ RESTART Claude Code before anything else: this session still runs the guard entries it read at start, and their scripts are gone, so it refuses the calls they match — terminal commands, edits and, with the auditor on, Agent calls (Read, Glob and Grep still work)"
 fi
 if [ -d .rsct/memory ] && [ ! -L .rsct/memory ]; then
   rmdir .rsct/memory/sessions 2>/dev/null
@@ -2050,15 +2051,15 @@ The review ran in 4.7, before the last terminal step.
    chore: uninstall RSCT v1.0.0 [scope: full | custom — list items]
    ```
 2. **Wait for updated OK** before `git add` / `commit` / `push`.
-   - When 4.8 deleted scripts (it printed the RESTART line): this session runs no
+   - When 4.8 deleted a guard script (it printed the RESTART line): this session runs no
      terminal command and calls no `mcp__rsct__*` tool any more. The guards it still
      runs refuse the terminal, and an `rsct-mcp` call would write `.rsct/audit.log`
      again after the prune. The developer commits in their own terminal (`git add -u`
      plus the new files the 4.8 `git status` listed, then `git commit`), or the agent
      commits after Claude Code restarts. Read, Glob and Grep still work to check the
      result.
-   - When Category E was in scope and 4.8 deleted no script and kept none, no guard is
-     registered any more and the commit runs as usual.
+   - When Category E was in scope and 4.8 neither deleted a guard script nor kept the
+     scripts, no guard is registered any more and the commit runs as usual.
    - When 4.8 kept the scripts, or Category E was out of scope, the terminal guard may
      still be registered and refuse a `git commit` from the agent's terminal: commit
      through `rsct_request_commit`, or the developer commits in their own terminal.
@@ -2130,7 +2131,7 @@ Not touched (machine-global RSCT install, shared by every project):
     (for an install made for a Claude Code inside WSL: add --wsl). It asks
     separately about the rsct-mcp companion and its user-scope registration.
 
-⚠ Restart Claude Code before the next command [when 4.8 deleted scripts, 4.V.a or
+⚠ Restart Claude Code before the next command [when 4.8 deleted a guard script, 4.V.a or
   4.V.a1 removed entries, 4.V.a2 the .mcp.json entry or 4.V.a4 the definition]: this
   session keeps the hooks, the MCP servers and the agents it read when it started.
   Teammates: whoever pulls this commit with a Claude Code session open restarts it too.

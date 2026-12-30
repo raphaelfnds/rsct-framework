@@ -54,6 +54,9 @@ describe.skipIf(!BASH || !NODE)('uninstall 4.8 removes .rsct/scripts/ last (#197
     expect(r.out).toContain('removed 7 script(s) from .rsct/scripts/')
     expect(r.out).toContain(RESTART)
     expect(last({}).out, 'mutation: the restart line printed when nothing was deleted').not.toContain(RESTART)
+    const sanitizerOnly = last({ [`.rsct/scripts/${SANITIZER}`]: STAMPED, '.rsct/scripts/package.json': PKG })
+    expect(hasIn(sanitizerOnly, '.rsct')).toBe(false)
+    expect(sanitizerOnly.out, 'mutation: the restart line printed when no guard script was deleted').not.toContain(RESTART)
   }, 60_000)
 
   it('deletes only the RSCT names, keeps a file of the developer, and keeps package.json while a script still needs it', () => {
