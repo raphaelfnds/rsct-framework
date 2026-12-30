@@ -612,7 +612,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `read-only` | `01-setup.md: Phase 1.10 reading the auditor switch (#166)` | `read-only` | `none` | `bash/auditor-switch.test.ts` | `-` |
 | `read-only` | `01-setup.md: Phase 3 resolving commit-message cap (ask-once, validated)` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `01-setup.md: Phase 3 resolving SQL dialect (ask-once, validated)` | `read-only` | `none` | `none` | `-` |
-| `.rsct.json` `install.create_universe_declined_at` | `01-setup.md: Phase 3 recording create-universe decline (ask-once, text-splice)` | `remove with .rsct.json` | `agent step 4.6` | `none` | `.rsct.json` |
+| `.rsct.json` `install.create_universe_declined_at` | `01-setup.md: Phase 4.6d recording the create-universe decline (ask-once, text-splice)` | `remove with .rsct.json` | `agent step 4.6` | `none` | `.rsct.json` |
 | the setup branch | `01-setup.md: Phase 4.1 executing canonical branch creation` | `keep` | `none` | `none` | `the setup branch and its commits` |
 | `CLAUDE.md` `RSCT_APP` header line | `01-setup.md: Phase 4.2 Step D executing canonical RSCT_APP header date update` | `remove` | `Phase 4.3b removing the CLAUDE.md header lines and the CONVENTIONS-REF pointer` | `bash/uninstall-claude-md.test.ts` | `CLAUDE.md header lines and CONVENTIONS-REF pointer` |
 | `CLAUDE.md` CONVENTIONS-REF pointer | `01-setup.md: Phase 4.2 Step E executing canonical CONVENTIONS-REF pointer backfill` | `remove; kept when edited` | `Phase 4.3b removing the CLAUDE.md header lines and the CONVENTIONS-REF pointer` | `bash/uninstall-claude-md.test.ts` | `CLAUDE.md header lines and CONVENTIONS-REF pointer` |

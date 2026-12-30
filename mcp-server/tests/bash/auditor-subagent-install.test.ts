@@ -435,7 +435,9 @@ describe('the setup asks the auditor question once, in its place (#166)', () => 
     expect(question, 'mutation: the question removed').toBeGreaterThan(0)
     expect(question, 'mutation: the question moved before the broken link notice').toBeGreaterThan(phase3.indexOf('🔧 UNIVERSE LINK BROKEN'))
     expect(question, 'mutation: the question moved after the plan').toBeLessThan(phase3.indexOf('\nPlan:\n'))
-    expect(question, 'mutation: the question moved between the universe offer and its block').toBeGreaterThan(phase3.indexOf('CHECKPOINT: Phase 3 recording create-universe decline'))
+    const offerEnd = phase3.indexOf('  - On NO → proceed unlinked (mono path)')
+    expect(offerEnd, 'the last part of the universe offer is where the test looks for it').toBeGreaterThan(0)
+    expect(question, 'mutation: the question moved inside the universe offer').toBeGreaterThan(offerEnd)
   })
 
   it('says, before the condition that opens Phase 1.10, that the switch block runs on every setup', () => {

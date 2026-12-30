@@ -987,11 +987,29 @@ Mode: [UPDATE | CREATE]
    You edit the contract content and commit the universe repository yourself — RSCT never
    touches the universe's git. The contract gate only activates once a SECOND app is
    registered in this universe."
+  - On YES → after this setup applies its own mutations (Phase 4.4 has written `.rsct.json`),
+    run the GUIDED, STATEFUL chain. Each step is consent-gated AND re-probed
+    before the next; a failure or a decline STOPS the chain cleanly (no half-built promise):
+    a) Execute `prompts/04-init-universe.md`. Then VERIFY the universe exists, using the path
+       it reports as `Universe created at:` (its final report) as
+       `<universe-path>`: `[ -f "<universe-path>/.universe.json" ]`. If absent (init-universe aborted — e.g.
+       missing templates — or its own OK was declined): **STOP here** and tell the dev
+       "universe creation was cancelled or failed — run `/rsct-setup` whenever you want; nothing was linked."
+    b) Execute `prompts/02-canonical-source.md` (it OWNS `universe.local` + `canonical_source_added`
+       + the CLAUDE.md section — setup never writes them directly). Then VERIFY linking:
+       `.rsct.json` now has a non-empty `universe.local`. If not: **STOP** and report the app
+       is not linked (the state is re-runnable; nothing else was promised).
+    c) Run Phase 4.8 to register this app (it reads `universe.local` fresh from `.rsct.json`).
+    Report FILESYSTEM-verified results ("created `applications/<app>/` and set `universe.local`;
+    the MCP only reflects this after you restart the IDE") — do NOT claim what the MCP can't
+    confirm this session (the restart is inevitable).
   - On NO → proceed unlinked (mono path), and RECORD the decline so the offer stays quiet on
-    future runs (ask-once) — text-splice `install.create_universe_declined_at` into `.rsct.json`
-    via the block below. **To set up a universe LATER**, delete that field from `.rsct.json`, or
-    run `/rsct-universe` directly. (The offer never fires without same-org siblings AND no
-    universe, so it stays quiet for solo/mono projects regardless.)
+    future runs (ask-once): store `CREATE_UNIVERSE_ANSWER=no`, and Phase 4.6d text-splices
+    `install.create_universe_declined_at` into `.rsct.json` once the file exists. With YES or no
+    clear answer leave it unset: 4.6d then writes nothing. **To set up a universe LATER**, delete
+    that field from `.rsct.json`, or run `/rsct-universe` directly. (The offer never fires
+    without same-org siblings AND no universe, so it stays quiet for solo/mono projects
+    regardless.)
 
 ✍️ COMMIT-MESSAGE LENGTH (#26) — present ONLY when `RSCT_JSON_COMMIT_MAX_LINES`
   is empty (ask-once: a project that already carries the key keeps its answer, on
@@ -1115,52 +1133,6 @@ fi
   - Store the answer as `PROJECT_MEMORY`: `on` or `off`. With no clear answer leave it
     unset: Phase 4.6b then writes nothing and the next run asks again.
 
-```bash
-echo "  CHECKPOINT: Phase 3 recording create-universe decline (ask-once, text-splice)"
-RSCT_JSON=".rsct.json"
-DECLINED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%Y-%m-%dT%H:%M:%SZ)
-# Record the decline in install.create_universe_declined_at by TEXT-SPLICE — never
-# JSON.parse->stringify the managed .rsct.json (CLAUDE.md #5). Path via argv; double-quoted
-# JS only (no apostrophe can appear inside a single-quoted node -e); CRLF-tolerant char
-# classes. The install block always exists in a managed .rsct.json; inject the key right
-# after its "{", empty-object-guarded so we never emit a trailing comma before "}".
-if [ -f "$RSCT_JSON" ] && ! grep -q '"create_universe_declined_at"' "$RSCT_JSON" 2>/dev/null; then
-  node -e '
-    var fs = require("fs");
-    var f = process.argv[1], at = process.argv[2];
-    var s;
-    try { s = fs.readFileSync(f, "utf8"); } catch (e) { console.error("  WARN: .rsct.json unreadable — decline not recorded."); process.exit(0); }
-    if (/"create_universe_declined_at"/.test(s)) { process.exit(0); }
-    var m = s.match(/("install"[ \t\r\n]*:[ \t\r\n]*\{)([ \t\r\n]*)/);
-    if (!m) { console.error("  WARN: install block not found — decline not recorded."); process.exit(0); }
-    var at_pos = m.index + m[0].length;
-    var sep = (s.charAt(at_pos) === "}") ? "" : ", ";
-    var inject = "\"create_universe_declined_at\": \"" + at + "\"" + sep;
-    s = s.slice(0, at_pos) + inject + s.slice(at_pos);
-    fs.writeFileSync(f, s, "utf8");
-    console.log("  recorded create-universe decline at " + at);
-  ' "$RSCT_JSON" "$DECLINED_AT"
-  if grep -q '"create_universe_declined_at"' "$RSCT_JSON" 2>/dev/null; then echo "  OK: decline recorded (ask-once)"; else echo "  ERROR: decline persistence failed" >&2; exit 1; fi
-fi
-```
-
-  - On YES → after this setup applies its own mutations (Phase 4.4 has written `.rsct.json`),
-    run the GUIDED, STATEFUL chain. Each step is consent-gated AND re-probed
-    before the next; a failure or a decline STOPS the chain cleanly (no half-built promise):
-    a) Execute `prompts/04-init-universe.md`. Then VERIFY the universe exists, using the path
-       it reports as `Universe created at:` (its final report) as
-       `<universe-path>`: `[ -f "<universe-path>/.universe.json" ]`. If absent (init-universe aborted — e.g.
-       missing templates — or its own OK was declined): **STOP here** and tell the dev
-       "universe creation was cancelled or failed — run `/rsct-setup` whenever you want; nothing was linked."
-    b) Execute `prompts/02-canonical-source.md` (it OWNS `universe.local` + `canonical_source_added`
-       + the CLAUDE.md section — setup never writes them directly). Then VERIFY linking:
-       `.rsct.json` now has a non-empty `universe.local`. If not: **STOP** and report the app
-       is not linked (the state is re-runnable; nothing else was promised).
-    c) Run Phase 4.8 to register this app (it reads `universe.local` fresh from `.rsct.json`).
-    Report FILESYSTEM-verified results ("created `applications/<app>/` and set `universe.local`;
-    the MCP only reflects this after you restart the IDE") — do NOT claim what the MCP can't
-    confirm this session (the restart is inevitable).
-
 🔧 UNIVERSE LINK BROKEN (DX-1) — present ONLY when Phase 1.9b returned
   `recommended_route: "fix-universe-link"` (`.rsct.json` `universe.local` is set but the
   universe does not resolve there).
@@ -1219,6 +1191,8 @@ Plan:
   Auditor        → on: install the rsct-auditor subagent and its 3 hooks | off: remove
                    them when installed | not asked: [on | off] from [AUDITOR_SOURCE |
                    .rsct.json] | unknown: nothing changes (Phase 4.6c, Phase 4.V.e3)
+  Universe offer → declined: recorded in .rsct.json (Phase 4.6d) | accepted: the chain runs
+                   after Phase 4.4 | not offered
   Branch         → chore/sync-rsct-rules (from [current branch])
   Uninstall      → /rsct-uninstall can later reverse all of the above
 ═══════════════════════════════════════════════════════
@@ -3942,6 +3916,52 @@ else
   ' "$RSCT_JSON" "$AUDITOR_ENABLED"
   if ! grep -qE '"auditor"[[:space:]]*:' "$RSCT_JSON" 2>/dev/null; then
     echo "  ⚠ auditor answer not recorded — add \"auditor\": { \"enabled\": $AUDITOR_ENABLED } to .rsct.json by hand" >&2
+  fi
+fi
+```
+
+### 4.6d — Record the create-universe decline (#199)
+
+Same mold as 4.6b and 4.6c, for a NO to the 🌱 CREATE A UNIVERSE offer of Phase 3: a
+text-splice of `"create_universe_declined_at": "<UTC time>"` right after the `{` of the
+`install` block, the key Phase 1.10 checks so the offer stays quiet. It runs here and not in
+Phase 3 because a first setup has no `.rsct.json` before Phase 4.4 writes it. A BOM is dropped
+on write and CRLF is kept. A key that is already there is kept as it is. Malformed JSON, a root
+that is not an object, or no `install` object leaves the file untouched. The result is parsed
+again before the write and checked after it. With no answer (`CREATE_UNIVERSE_ANSWER` unset, or
+anything but `no`) nothing is written.
+
+```bash
+echo "  CHECKPOINT: Phase 4.6d recording the create-universe decline (ask-once, text-splice)"
+RSCT_JSON="$(pwd)/.rsct.json"
+if [ "${CREATE_UNIVERSE_ANSWER:-}" != no ]; then
+  echo "  create-universe decline: no answer to record"
+elif [ ! -f "$RSCT_JSON" ]; then
+  echo "  ⚠ create-universe decline not recorded — .rsct.json not found, so the offer comes back on the next run" >&2
+else
+  DECLINED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%Y-%m-%dT%H:%M:%SZ)
+  node -e '
+    var fs = require("fs");
+    var f = process.argv[1], at = process.argv[2];
+    var s, held;
+    try { s = fs.readFileSync(f, "utf8"); } catch (e) { console.error("  WARN: .rsct.json unreadable — create-universe decline not recorded."); process.exit(0); }
+    if (s.charCodeAt(0) === 65279) s = s.slice(1);
+    try { held = JSON.parse(s); } catch (e) { console.error("  WARN: .rsct.json is not valid JSON — create-universe decline not recorded, file untouched."); process.exit(0); }
+    if (!held || typeof held !== "object" || Array.isArray(held)) { console.error("  WARN: .rsct.json is not a JSON object — create-universe decline not recorded, file untouched."); process.exit(0); }
+    var install = held.install;
+    if (!install || typeof install !== "object" || Array.isArray(install)) { console.error("  WARN: .rsct.json has no install object — create-universe decline not recorded, file untouched."); process.exit(0); }
+    if (Object.prototype.hasOwnProperty.call(install, "create_universe_declined_at")) { console.log("  create-universe decline: already in .rsct.json, kept"); process.exit(0); }
+    var m = s.match(/("install"[ \t\r\n]*:[ \t\r\n]*\{)([ \t\r\n]*)/);
+    if (!m) { console.error("  WARN: install block not found — create-universe decline not recorded, file untouched."); process.exit(0); }
+    var pos = m.index + m[0].length;
+    var sep = (s.charAt(pos) === "}") ? "" : ", ";
+    var out = s.slice(0, pos) + "\"create_universe_declined_at\": \"" + at + "\"" + sep + s.slice(pos);
+    try { JSON.parse(out); } catch (e) { console.error("  WARN: create-universe decline splice would produce invalid JSON — aborted, .rsct.json untouched."); process.exit(0); }
+    fs.writeFileSync(f, out, "utf8");
+    console.log("  create-universe decline recorded at " + at);
+  ' "$RSCT_JSON" "$DECLINED_AT"
+  if ! grep -q '"create_universe_declined_at"' "$RSCT_JSON" 2>/dev/null; then
+    echo "  ⚠ create-universe decline not recorded — the offer comes back on the next run; add \"create_universe_declined_at\" to the install block of .rsct.json by hand to keep it quiet" >&2
   fi
 fi
 ```
