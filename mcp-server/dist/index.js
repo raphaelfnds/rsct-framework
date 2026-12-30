@@ -45726,7 +45726,7 @@ var RSCT_MCP_VERSION;
 var init_version = __esm({
   "src/lib/version.ts"() {
     init_esm_shims();
-    RSCT_MCP_VERSION = "2.33.1";
+    RSCT_MCP_VERSION = "2.33.2";
   }
 });
 function safeReaddir(dir) {
