@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, chmodSync, readFileSync, readdirSync, statSync, symlinkSync, lstatSync, copyFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, delimiter } from 'node:path'
@@ -422,6 +422,235 @@ describe.runIf(BASH && THIS_IS_WSL)('inside WSL both scripts refuse to run witho
     expect(r.out, r.out).toMatch(/bash scripts\/uninstall-framework\.sh --wsl/)
     expect(everything(home)).toEqual(before)
   }, 60_000)
+})
+
+const WSL_SIM_REQUIRED = process.env.RSCT_REQUIRE_WSL_SIM === '1'
+const WINDOWS_HOME = '/mnt/c/Users/u'
+const WINDOWS_BIN = `${WINDOWS_HOME}/bin`
+
+const FAKE_WSLPATH = String.raw`#!/bin/sh
+[ "$1" = "-w" ] || { echo "wslpath stub: only -w" >&2; exit 2; }
+case "$2" in
+  /mnt/[a-z]/*|/mnt/[a-z])
+    d=$(printf '%s' "$2" | cut -c6 | tr 'a-z' 'A-Z')
+    rest=$(printf '%s' "$2" | cut -c7- | tr '/' '\\')
+    [ -n "$rest" ] || rest='\'
+    printf '%s:%s\n' "$d" "$rest" ;;
+  /*) printf '\\\\wsl.localhost\\Ubuntu%s\n' "$(printf '%s' "$2" | tr '/' '\\')" ;;
+  *) exit 1 ;;
+esac
+`
+
+const WSL_NAMESPACE = String.raw`set -e
+sim=$1 with_wslpath=$2 windows_tools=$3 uid=$4 gid=$5
+shift 5
+mount --bind "$sim/osrelease" /proc/sys/kernel/osrelease
+if [ "$with_wslpath" = 1 ]; then mount -t overlay overlay -o "lowerdir=$sim/usr-bin:/usr/bin" /usr/bin; fi
+mount -t tmpfs tmpfs /mnt
+mkdir -p /mnt/c/Users/u/bin
+for tool in $windows_tools; do
+  printf '#!/bin/sh\nexit 0\n' > "/mnt/c/Users/u/bin/$tool"
+  chmod 755 "/mnt/c/Users/u/bin/$tool"
+done
+set +e
+unshare --map-user="$uid" --map-group="$gid" env -i "$@"
+rc=$?
+echo "@@windows-side $(find /mnt/c -mindepth 1 | grep -cvxE '/mnt/c/Users|/mnt/c/Users/u|/mnt/c/Users/u/bin(/.*)?')"
+exit $rc
+`
+
+function simulatedWsl(): string {
+  const sim = newSandbox()
+  writeFileSync(join(sim, 'osrelease'), '6.6.87.2-microsoft-standard-WSL2\n')
+  mkdirSync(join(sim, 'usr-bin'))
+  writeFileSync(join(sim, 'usr-bin', 'wslpath'), FAKE_WSLPATH)
+  chmodSync(join(sim, 'usr-bin', 'wslpath'), 0o755)
+  return sim
+}
+
+function namespaceArgs(sim: string, withWslpath: boolean, windowsTools: string[]): string[] {
+  return ['-r', '-m', '--propagation', 'private', 'bash', '-c', WSL_NAMESPACE, 'wsl-sim', sim, withWslpath ? '1' : '0', windowsTools.join(' '), String(process.getuid?.()), String(process.getgid?.())]
+}
+
+function wslSimulation(): { ok: boolean; why: string } {
+  if (process.platform !== 'linux') return { ok: false, why: `the simulated WSL needs Linux, and this is ${process.platform}` }
+  if (THIS_IS_WSL) return { ok: false, why: 'this is a real WSL, where the refusal tests above run instead' }
+  for (const [what, path] of [['repository', ROOT], ['temporary folder', tmpdir()]] as const) {
+    if (path === '/mnt' || path.startsWith('/mnt/')) return { ok: false, why: `the ${what} is under /mnt/, which the simulation covers with an empty tmpfs` }
+  }
+  const sim = simulatedWsl()
+  try {
+    const r = spawnSync('unshare', [...namespaceArgs(sim, true, []), 'PATH=/usr/bin:/bin', 'sh', '-c', 'test -x /usr/bin/wslpath && grep -qi microsoft /proc/sys/kernel/osrelease'], { encoding: 'utf8', timeout: 30_000 })
+    if (r.status === 0) return { ok: true, why: '' }
+    return { ok: false, why: `the namespace did not open (status ${r.status}${r.error ? `, ${r.error.message}` : ''}): ${r.stderr ?? ''}` }
+  } finally {
+    rmSync(sim, { recursive: true, force: true })
+  }
+}
+
+const WSL_SIM = BASH ? wslSimulation() : { ok: false, why: 'no bash' }
+
+function runInWsl(
+  script: string,
+  home: string,
+  opts: { path: string; args?: string[]; wslpath?: boolean; windowsTools?: string[]; env?: Record<string, string> },
+): { ok: boolean; out: string; windowsSide: string } {
+  const vars: Record<string, string> = {
+    HOME: home,
+    USERPROFILE: home,
+    CLAUDE_CONFIG_DIR: home,
+    npm_config_prefix: `${home}/npm-global`,
+    RSCT_ASSUME_YES: '1',
+    RSCT_SKIP_MCP: '1',
+    RSCT_UPDATE_CHECK: 'off',
+    TERM: 'dumb',
+    TMPDIR: tmpdir(),
+    PATH: opts.path,
+    ...opts.env,
+  }
+  const assignments = Object.entries(vars).filter(([, value]) => value !== '').map(([key, value]) => `${key}=${value}`)
+  const r = spawnSync(
+    'unshare',
+    [...namespaceArgs(simulatedWsl(), opts.wslpath ?? true, opts.windowsTools ?? []), ...assignments, 'bash', script, '--wsl', ...(opts.args ?? [])],
+    { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' },
+  )
+  const out = `${r.stdout ?? ''}\n${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}`
+  return { ok: r.status === 0, out, windowsSide: /@@windows-side (\d+)/.exec(out)?.[1] ?? 'not reported' }
+}
+
+function stubDir(stubs: Record<string, string>): string {
+  const dir = newSandbox()
+  for (const [name, body] of Object.entries(stubs)) {
+    writeFileSync(join(dir, name), body)
+    chmodSync(join(dir, name), 0o755)
+  }
+  return dir
+}
+
+const STUB_NPM_WITH_PREFIX = STUB_NPM.replace('#!/bin/sh\n', '#!/bin/sh\nif [ "$1 $2" = "prefix -g" ]; then printf "%s\\n" "$npm_config_prefix"; exit 0; fi\n')
+const SOURCE_VERSION = readFileSync(join(ROOT, 'VERSION'), 'utf8').replace(/\r/g, '').trim()
+const allUnder = (dir: string): string[] => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).sort() : [])
+
+describe.runIf(BASH && (WSL_SIM.ok || WSL_SIM_REQUIRED))('--wsl inside a simulated WSL: a WSL osrelease, a wslpath stub and an empty C: drive in a Linux namespace (#145)', () => {
+  it('opens the simulated WSL, and fails here instead of skipping when RSCT_REQUIRE_WSL_SIM=1', () => {
+    expect(WSL_SIM.ok, `control: RSCT_REQUIRE_WSL_SIM=1, but ${WSL_SIM.why}`).toBe(true)
+  })
+
+  it.runIf(WSL_SIM.ok)('install --wsl fills ~/.rsct and the commands on the Linux side and names the --wsl uninstaller', () => {
+    const home = newSandbox()
+    const stub = stubDir({ claude: STUB_CLAUDE })
+    const r = runInWsl(INSTALL, home, { path: pathWithoutHostTools(stub) })
+    expect(r.ok, r.out).toBe(true)
+    expect(r.out, r.out).toContain(`Install target   : ${home}/.rsct`)
+    expect(r.out, r.out).toContain(`Installed RSCT v${SOURCE_VERSION}`)
+    expect(r.out, `mutation: the closing uninstall line loses --wsl\n${r.out}`).toContain(`bash "${ROOT}/scripts/uninstall-framework.sh" --wsl`)
+    for (const d of RUNTIME_DIRS) expect(existsSync(join(rsctHome(home), d)), `missing ~/.rsct/${d}`).toBe(true)
+    for (const c of COMMANDS) expect(existsSync(join(commandsDir(home), `${c}.md`)), `missing command ${c}.md`).toBe(true)
+    expect(r.windowsSide, 'mutation: an install --wsl that writes to the Windows side').toBe('0')
+  }, 90_000)
+
+  it.runIf(WSL_SIM.ok)('a second install --wsl updates in place and keeps the commands', () => {
+    const home = newSandbox()
+    const stub = stubDir({ claude: STUB_CLAUDE })
+    expect(runInWsl(INSTALL, home, { path: pathWithoutHostTools(stub) }).ok).toBe(true)
+    const second = runInWsl(INSTALL, home, { path: pathWithoutHostTools(stub) })
+    expect(second.ok, second.out).toBe(true)
+    expect(second.out, `mutation: the update read as a fresh install\n${second.out}`).toMatch(/Existing protocol: (?!none)/)
+    for (const c of COMMANDS) expect(existsSync(join(commandsDir(home), `${c}.md`)), `missing command ${c}.md after the update`).toBe(true)
+    expect(readFileSync(join(rsctHome(home), 'VERSION'), 'utf8').trim()).toBe(SOURCE_VERSION)
+    expect(second.windowsSide, 'mutation: an update --wsl that writes to the Windows side').toBe('0')
+  }, 120_000)
+
+  it.runIf(WSL_SIM.ok)('uninstall --wsl removes ~/.rsct and the commands, and its hints name the Linux claude by path', () => {
+    const home = newSandbox()
+    const stub = stubDir({ claude: STUB_CLAUDE })
+    expect(runInWsl(INSTALL, home, { path: pathWithoutHostTools(stub) }).ok).toBe(true)
+    const u = runInWsl(UNINSTALL, home, { path: pathWithoutHostTools(stub) })
+    expect(u.ok, u.out).toBe(true)
+    expect(u.out, u.out).toContain('Done. RSCT framework removed from this machine.')
+    expect(u.out, `mutation: the hint names a bare claude, which inside WSL may be the Windows one\n${u.out}`).toContain(`"${stub}/claude" mcp remove rsct --scope project`)
+    expect(present(rsctHome(home)), '~/.rsct should be gone').toBe(false)
+    for (const c of COMMANDS) expect(existsSync(join(commandsDir(home), `${c}.md`)), `${c}.md should be gone`).toBe(false)
+    expect(u.windowsSide, 'mutation: an uninstall --wsl that writes to the Windows side').toBe('0')
+  }, 120_000)
+
+  const refusals: Array<{ name: string; run: () => { home: string; r: ReturnType<typeof runInWsl> }; says: string[]; mutation: string }> = [
+    {
+      name: 'without wslpath',
+      run: () => {
+        const home = newSandbox()
+        return { home, r: runInWsl(INSTALL, home, { path: pathWithoutHostTools(stubDir({ claude: STUB_CLAUDE })), wslpath: false }) }
+      },
+      says: ['ERROR: --wsl needs /usr/bin/wslpath to tell Windows programs from Linux ones,', 'Nothing was written.'],
+      mutation: 'the wslpath check removed',
+    },
+    {
+      name: 'with claude only on the Windows side',
+      run: () => {
+        const home = newSandbox()
+        return { home, r: runInWsl(INSTALL, home, { path: `${WINDOWS_BIN}:${pathWithoutHostTools(stubDir({}))}`, windowsTools: ['claude'] }) }
+      },
+      says: ["ERROR: --wsl: no Claude Code CLI ('claude') was found inside WSL.", `The 'claude' on PATH is the Windows one: ${WINDOWS_BIN}/claude`],
+      mutation: 'the PATH rebuild keeps the /mnt/ folders',
+    },
+    {
+      name: 'with a Windows program named claude on the Linux side',
+      run: () => {
+        const home = newSandbox()
+        const stub = stubDir({ claude: 'MZ\u0090\u0000stub' })
+        return { home, r: runInWsl(INSTALL, home, { path: pathWithoutHostTools(stub) }) }
+      },
+      says: ["is a Windows program, or could not be checked.", 'Nothing was written.'],
+      mutation: 'the MZ check removed',
+    },
+    {
+      name: 'with the home folder on the Windows side',
+      run: () => ({ home: WINDOWS_HOME, r: runInWsl(INSTALL, WINDOWS_HOME, { path: pathWithoutHostTools(stubDir({ claude: STUB_CLAUDE })) }) }),
+      says: [`ERROR: --wsl: ${WINDOWS_HOME}/.rsct is not on WSL's Linux side, or could not be checked.`, 'Nothing was written.'],
+      mutation: 'the destination check removed',
+    },
+  ]
+
+  for (const refusal of refusals) {
+    it.runIf(WSL_SIM.ok)(`install --wsl refuses ${refusal.name} and writes nothing`, () => {
+      const { home, r } = refusal.run()
+      expect(r.ok, r.out).toBe(false)
+      for (const line of refusal.says) expect(r.out, `mutation: ${refusal.mutation}\n${r.out}`).toContain(line)
+      expect(r.windowsSide, `mutation: ${refusal.mutation}, so the Windows side is written\n${r.out}`).toBe('0')
+      if (home !== WINDOWS_HOME) expect(allUnder(home), `mutation: ${refusal.mutation}, so the Linux home is written`).toEqual([])
+    }, 90_000)
+  }
+
+  it.runIf(WSL_SIM.ok)('with the companion, install --wsl registers rsct through the Linux claude and uninstall --wsl removes it', () => {
+    const home = newSandbox()
+    const stub = stubDir({ claude: STUB_CLAUDE, npm: STUB_NPM_WITH_PREFIX, 'rsct-mcp': STUB_RSCT_MCP })
+    const companion = { path: pathWithoutHostTools(stub), env: { RSCT_SKIP_MCP: '' } }
+    const r = runInWsl(INSTALL, home, companion)
+    expect(r.ok, r.out).toBe(true)
+    expectMenuRan(r.out, '1')
+    expect(stubClaudeLog(home), 'mutation: the companion branch skips the registration under --wsl').toMatch(/STUB-CLAUDE mcp add rsct/)
+    expect(hostConfig(home).mcpServers?.rsct, 'mutation: the registration lands outside the WSL home').toBeDefined()
+    expect(readScope(home)).toBe('user')
+    expect(r.windowsSide, 'mutation: the companion writes to the Windows side').toBe('0')
+
+    const u = runInWsl(UNINSTALL, home, companion)
+    expect(u.ok, u.out).toBe(true)
+    expect(u.out, `mutation: the user-scope removal skipped under --wsl\n${u.out}`).toContain('✓ Unregistered rsct from Claude Code (user scope).')
+    expect(hostConfig(home).mcpServers?.rsct, 'mutation: the registration left in place').toBeUndefined()
+    expect(u.windowsSide, 'mutation: the companion uninstall writes to the Windows side').toBe('0')
+  }, 180_000)
+
+  it.runIf(WSL_SIM.ok)('with a Windows rsct-mcp ahead on PATH, install --wsl warns, names the Linux folder to put first, and registers nothing', () => {
+    const home = newSandbox()
+    const stub = stubDir({ claude: STUB_CLAUDE, npm: STUB_NPM_WITH_PREFIX, 'rsct-mcp': STUB_RSCT_MCP })
+    const r = runInWsl(INSTALL, home, { path: `${WINDOWS_BIN}:${pathWithoutHostTools(stub)}`, windowsTools: ['rsct-mcp'], env: { RSCT_SKIP_MCP: '' } })
+    expect(r.ok, r.out).toBe(true)
+    expect(r.out, `mutation: the Windows rsct-mcp goes unnoticed\n${r.out}`).toContain(`this shell 'rsct-mcp' still resolves to the Windows one: ${WINDOWS_BIN}/rsct-mcp`)
+    expect(r.out, r.out).toContain(`Put ${stub} ahead of the /mnt/ folders on PATH,`)
+    expect(r.out, r.out).toContain('→ Nothing was registered and the recorded scope is unchanged.')
+    expect(stubClaudeLog(home), 'mutation: registered although Claude Code would start the Windows rsct-mcp').not.toMatch(/mcp add/)
+    expect(r.windowsSide, 'mutation: the warning path writes to the Windows side').toBe('0')
+  }, 120_000)
 })
 
 describe.skipIf(!BASH || THIS_IS_WSL)('uninstall plan-line wording under --skip-mcp (A4)', () => {
