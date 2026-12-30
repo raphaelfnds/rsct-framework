@@ -5,6 +5,8 @@ import { delimiter, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { LOCAL_ANCHORS, SHARED_ANCHORS } from '../../src/lib/repo-anchor.js'
+import { bashAvailable } from '../bash/lib/bash-lint.js'
+import { bashBin } from '../bash/lib/resolve-bash.js'
 import {
   RUNTIME_STATE,
   ceilingFor,
@@ -18,6 +20,8 @@ import {
   snapshot,
   visibleRepository,
 } from '../sandbox.js'
+
+const WINDOWS_BASH = process.platform === 'win32' && bashAvailable()
 
 const made: string[] = []
 function folder(): string {
@@ -173,5 +177,19 @@ describe('the run environment', () => {
     const env: NodeJS.ProcessEnv = { RSCT_PROJECT_ROOT: '/p', claude_project_dir: '/c', GIT_DIR: '/g', GIT_WORK_TREE: '/w', GIT_INDEX_FILE: '/i', GIT_OBJECT_DIRECTORY: '/o', GIT_COMMON_DIR: '/m', PATH: '/bin' }
     scrubEnv(env)
     expect(env, 'mutation: a variable left out of the scrub list, or matched case-sensitively').toEqual({ PATH: '/bin' })
+  })
+
+  it.runIf(WINDOWS_BASH)('gives every Git Bash process of the run the same /tmp, never the folder of one test file', () => {
+    const canonical = (path: string): string => {
+      let real = path
+      try {
+        real = realpathSync.native(path)
+      } catch {}
+      return real.replace(/[\\/]+$/, '').toLowerCase()
+    }
+    const mapped = execFileSync(bashBin(), ['-c', 'cygpath -w /tmp'], { encoding: 'utf8' }).trim()
+    const tmp = canonical(mapped)
+    const run = canonical(process.env.RSCT_TEST_RUN ?? '')
+    expect(tmp === run || !tmp.startsWith(`${run}\\`), `mutation: TEMP and TMP set per file on Windows (/tmp is ${mapped})`).toBe(true)
   })
 })

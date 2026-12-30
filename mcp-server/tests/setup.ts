@@ -23,7 +23,9 @@ const run = process.env.RSCT_TEST_RUN
 const base = run ?? tmpdir()
 if (run === undefined) process.env.GIT_CEILING_DIRECTORIES = ceilingFor(base, process.env.GIT_CEILING_DIRECTORIES)
 const fileRoot = mkdtempSync(join(base, 't'))
-for (const name of ['TMPDIR', 'TEMP', 'TMP']) process.env[name] = fileRoot
+process.env.TMPDIR = fileRoot
+const nodeTemp = process.platform === 'win32' ? base : fileRoot
+for (const name of ['TEMP', 'TMP']) process.env[name] = nodeTemp
 
 function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string')

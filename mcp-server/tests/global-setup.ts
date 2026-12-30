@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { resolveRepositoryAnchor } from '../src/lib/repo-anchor.js'
 import { CHECKOUT, ceilingFor, describeChanges, guardedRoots, runGuardMessage, scrubEnv, snapshot, visibleRepository } from './sandbox.js'
@@ -8,13 +8,10 @@ import { CHECKOUT, ceilingFor, describeChanges, guardedRoots, runGuardMessage, s
 export default function globalSetup(): () => void {
   scrubEnv(process.env)
   const run = mkdtempSync(join(tmpdir(), 'r'))
-  process.env.GIT_CEILING_DIRECTORIES = ceilingFor(run, process.env.GIT_CEILING_DIRECTORIES)
+  process.env.GIT_CEILING_DIRECTORIES = ceilingFor(dirname(run), process.env.GIT_CEILING_DIRECTORIES)
   process.env.RSCT_TEST_RUN = run
 
-  const probe = join(run, 'ceiling-probe')
-  mkdirSync(probe)
-  const escaped = visibleRepository(probe)
-  rmSync(probe, { recursive: true, force: true })
+  const escaped = visibleRepository(run)
   if (escaped !== null) {
     rmSync(run, { recursive: true, force: true })
     throw new Error(
