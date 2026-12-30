@@ -1533,7 +1533,8 @@ a `PreToolUse` hook that exits 2 refuses the call under `bypassPermissions` and
 landed, the hook was never called); the hook receives `tool_input.command` exactly as written,
 multi-line included; any hook exit other than 2 — a missing or crashing script — lets the call
 through, and the documented `onFailure: "block"` changed nothing on that version; a hook entry
-written to the settings mid-session runs from the next call on.
+written to the settings mid-session runs from the next call on (removing one mid-session does not apply:
+ADR-068).
 
 **Decision**:
 - A third hook, `terminal-guard.js`, matcher `^(Bash|PowerShell|Monitor)$`. It refuses `git
@@ -6080,9 +6081,9 @@ now with its cause named.
   start a subagent and put back between two checks of the server is not seen.
 - A definition the developer edited stays where setup and the uninstall find it; level 2 falls with
   `definition_changed` until the developer deletes it.
-- An auditor entry the uninstall cannot remove, in a settings file it cannot read, survives while 4.V.b removes
-  `.rsct/scripts`; it then refuses every Agent, Task and SendMessage call, as an existing guard's entry does in
-  the same case.
+- An auditor entry the uninstall cannot remove, in a settings file it cannot read, survives the uninstall. Claude
+  Code does not load such a file, and 4.8 keeps `.rsct/scripts` while it cannot be read (ADR-068), so the entry
+  is not left without its script; the developer finishes by hand, in the order 4.8 prints.
 - The server does not read `CLAUDE_CONFIG_DIR` (the #73 boundary, ADR-044 item 5): a definition in its
   `agents` folder and `disableAllHooks` in its `settings.json` are not seen by the check. The edit guard
   refuses agent edits in that folder (ADR-044); hooks turned off there leave the tools without a signed
@@ -6811,6 +6812,63 @@ refuses a change to the entry, and ADR-053 item 2 counts on the command staying 
 without `node` and without the script, and ADR-028 and ADR-064 item 10 keep their premise, measured on Linux with
 2.1.358.
 
+### ADR-068 — The uninstall removes the guard scripts last, and asks for a restart (#197)
+
+**Status**: active. Narrows the uninstall limit of ADR-064; builds on ADR-028 and ADR-067.
+**Tags**: uninstall, hooks
+
+**Context**: the uninstall removed `.rsct/scripts/` in 4.V.b, right after 4.V.a1 took the guard entries out of the
+settings files, and then went on with terminal steps: 4.V.c, the prune, the Phase 5 diff and the commit.
+MEASURED (2026-12-27, Linux, Claude Code 2.1.358, `claude -p` in a throwaway project and home, no network):
+- A `settings.json` with a trailing comma, with a `//` comment, or unreadable (`chmod 000`, as a regular user) is
+  not loaded: its hook did not act and the `Bash` call ran. The same file, valid, refused the call.
+- Removing a hook entry mid-session does not apply: a `Write` stayed refused after the settings file became `{}`.
+- Removing the server from `.mcp.json` mid-session does not apply: its tool stayed listed and ran again.
+- A guard entry whose script is missing refuses the call (`|| exit 2`, ADR-067).
+
+INFERRED from those facts, not measured as one run: once the uninstall deletes the scripts, the same session
+refuses every `Bash`, `PowerShell` and `Monitor` call, every `Edit` and `Write`, and every `Agent`, `Task` and
+`SendMessage` call, until Claude Code restarts. `Read`, `Glob` and `Grep` match no guard. A guard entry left in a
+file that does not parse is inert while the file stays broken; once the file is fixed it refuses every call it
+matches, if its script is gone.
+
+**Decision**:
+1. The scripts go last, in 4.8, the last terminal step, and the review of the diff moves to 4.7, before it. 4.8
+   deletes by name: the six guard scripts, `sanitize-permissions.js` unless its SessionStart entry was kept, and
+   `package.json` once no `.js` is left and it holds only `{ "type": "module" }`. Nothing is deleted through a link,
+   and `rmdir` keeps a folder that holds other files.
+2. 4.8 reads both settings files again, with the same reading as Phase 1.10: a read or parse error, an empty file,
+   JSON that is not an object, or `hooks` that is not an object counts as unreadable. When one cannot be read, or
+   one still registers a guard script under any event and with either slash, every script stays and the block
+   prints the manual finish: fix the file, remove its entries, restart, delete the scripts. Phase 3 names an
+   unreadable file before the OK.
+3. 4.V.a1 matches the three guard markers under any event and with `\` read as `/`, as it already did for the
+   auditor markers. A settings file it cannot write is named and left as it was.
+4. When 4.8 deleted a script it prints a restart line. Phase 5 then runs no terminal command and no
+   `mcp__rsct__*` call, because the server's audit log would create `.rsct/` again after the prune; the commit is
+   the developer's, in their own terminal, or the agent's after the restart. Phase 6 asks for a restart whenever the
+   run removed hook entries, the `.mcp.json` entry or the agent definition, and tells teammates to restart after
+   they pull.
+5. The manual fallback follows the same order.
+
+**Direction**: stricter in one place. The uninstall no longer leaves a running session, or a settings file fixed
+later, holding a guard entry without its script. No guard is loosened.
+
+**Alternatives considered**:
+- Keeping the removal in 4.V.b with a warning: every step after it runs in the terminal the session then refuses.
+- Committing through `rsct_request_commit` after 4.8: the call writes `.rsct/audit.log` after the prune.
+
+**Not measured, by name**:
+- The refusals after the deletion as one run: they are inferred from the four facts above.
+- An interactive session (the measurements used `-p`), Windows and macOS.
+- Claude Code versions other than 2.1.358.
+- The `!` prefix of an interactive session as a way to commit without a restart.
+
+**Consequences**: `prompts/03-uninstall.md` changes in 1.10, 4.V.a1, 4.V.b, 4.7, 4.8, Phases 3, 5 and 6, the
+Category E table and the manual fallback; `tests/bash/uninstall-scripts.test.ts` pins 4.8 and the 4.V.a1 matching.
+The ADR-064 limit on an auditor entry in an unreadable settings file narrows: 4.8 keeps the scripts while the file
+cannot be read.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
@@ -7026,7 +7084,9 @@ requires.
   `node "<script>" || exit 2` refused all three. From 2.1.295 on, `onFailure` works (ADR-053). `Bash`, `PowerShell` and `Monitor` each run
   commands and each carries `tool_input.command`; a matcher on `Bash` alone let the other two
   commit with the hook never called. The command text arrives verbatim, multi-line. A hook entry
-  written to `.claude/settings.json` mid-session runs from the next call on. The same command under
+  written to `.claude/settings.json` mid-session runs from the next call on. Removing one mid-session does not
+  apply, nor does removing a server from `.mcp.json`, and a settings file that does not parse or cannot be read is
+  not loaded (ADR-068, 2026-12-27, 2.1.358, Linux, `-p`). The same command under
   WSL Ubuntu's `/bin/sh` (dash, node 22.14), WSL combination 1 (project in `/tmp` on the Linux
   disk): `git commit` 2, `git status` 0, a missing script 2.
   WSL combination 3 (the registered commands run by Git Bash with `CLAUDE_PROJECT_DIR` under

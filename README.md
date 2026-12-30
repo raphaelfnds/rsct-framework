@@ -256,7 +256,7 @@ records** on any later run (#71), so re-installing never silently resets a
 
 | Step | When |
 |---|---|
-| **Restart IDE / Claude Code** | After install, **and** after any `claude mcp add/remove`. Slash commands + MCP registrations load at IDE startup. |
+| **Restart IDE / Claude Code** | After install, **and** after any `claude mcp add/remove`, **and** after `/rsct-uninstall` in a project. Slash commands + MCP registrations load at IDE startup, and a session keeps the hooks it read then: once the uninstall deletes the guard scripts, it refuses terminal commands and edits until the restart. |
 | **`/rsct-setup` inside each project** | Once per project, to write `CLAUDE.md`, `documentation/`, memory entries, and the enforcement hooks (SessionStart sanitizer + PreToolUse edit-scope, terminal and Notion governance guards), plus, when the project turns the auditor on, the `rsct-auditor` subagent and its three hooks. |
 
 For the typical solo-dev path: `bash scripts/install.sh` → choose User

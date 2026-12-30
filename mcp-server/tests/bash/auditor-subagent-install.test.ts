@@ -374,7 +374,7 @@ describe.skipIf(!BASH || !NODE)('the uninstall removes the auditor subagent mode
   const CLASSIFY = 'CHECKPOINT: Phase 1.10 classifying the rsct-auditor definition and hooks (read-only)'
   const SCRUB = 'CHECKPOINT: Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub'
   const REMOVE = 'CHECKPOINT: Phase 4.V.a4 removing the rsct-auditor definition (#166)'
-  const PRUNE = 'CHECKPOINT: Phase 4.7 pruning .rsct/ and .claude/ when nothing is left in them'
+  const PRUNE = 'CHECKPOINT: Phase 4.8 removing .rsct/scripts/ and pruning .rsct/ and .claude/ when nothing is left in them'
 
   it('classifies the definition and counts the auditor entries without changing anything', () => {
     const settings = JSON.stringify({ hooks: { PreToolUse: [entryOf(AUDITOR_AGENT_HOOK)], SubagentStart: [entryOf(AUDITOR_START_HOOK)] } })
