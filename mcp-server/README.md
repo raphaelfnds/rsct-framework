@@ -2474,8 +2474,11 @@ seam. Do not remove or bypass it.
 
 [`tests/global-setup.ts`](./tests/global-setup.ts) (`globalSetup`) makes one
 temporary folder per run, which git cannot climb out of, and `tests/setup.ts` gives
-each test file its own folder inside it as `TMPDIR`, `TEMP` and `TMP`; each folder
-is removed when its file or the run ends (a failed removal only warns). Both first
+each test file its own folder inside it as `TMPDIR`, and as `TEMP` and `TMP` except
+on Windows, where those two stay at the run folder: Git Bash mounts `/tmp` from the
+`TEMP` of the first MSYS process and shares that mount with every MSYS process
+alive, so a value per file would point one file's `/tmp` at another file's folder.
+Each folder is removed when its file or the run ends (a failed removal only warns). Both first
 drop `RSCT_PROJECT_ROOT`, `CLAUDE_PROJECT_DIR`, `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_COMMON_DIR` from the environment.
 They record `tests/fixtures` and the `.rsct` folders of the clone and of its main

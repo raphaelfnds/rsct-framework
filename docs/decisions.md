@@ -8580,16 +8580,32 @@ those files. Keyed by module and symbol; restatements of what the code says were
 ### `tests/global-setup.ts`, `tests/setup.ts`, `tests/sandbox.ts` (#78)
 
 - One folder per run (`r…` under the system temp, made by the global setup) and one per test file inside it
-  (`t…`, made by the setup and set as `TMPDIR`, `TEMP` and `TMP` on every OS: the MSYS `mktemp` reads
-  `TMPDIR`). The file's folder goes in a `finally` of its `afterAll`; the run folder goes in the global
-  teardown. Measured when added: a full Linux run left about 236 folders (`rsct-onb` 80, `rsct-uni` 57,
+  (`t…`, made by the setup and set as `TMPDIR` on every OS, since the MSYS `mktemp` reads it). `TEMP` and
+  `TMP`, which Node's `tmpdir()` reads on Windows, are the file's folder on Linux and macOS and the run
+  folder on Windows (next bullet). The file's folder goes in a `finally` of its `afterAll`; the run folder
+  goes in the global teardown. Measured when added: a full Linux run left about 236 folders (`rsct-onb` 80, `rsct-uni` 57,
   `rsct-block` 32, …) and now leaves none, at about the same duration (103 s against 106 s, 6 workers).
-- The run folder is the first entry of `GIT_CEILING_DIRECTORIES`. Measured on git 2.34.1: with the working
-  directory equal to the ceiling itself, git still climbs and finds the repository above; one level below,
-  it stops. So the ceiling is the parent of every test folder, never a test folder. It goes first because an
-  empty entry in the user's value turns off symlink resolution for the entries after it (`/var` →
-  `/private/var` on macOS), the order `governance-source.ts` also uses. The global setup refuses to start
-  when `git rev-parse --show-toplevel` still answers from inside the run folder.
+- Git Bash mounts `/tmp` with the fstab type `usertemp`: the folder is the `TEMP`/`TMP` of the process that
+  creates the user's Cygwin shared memory region, and every MSYS process alive shares that mount. Measured in
+  the first CI run of the sandbox, when `TEMP` and `TMP` were per file on every OS: on windows node 20,
+  `rsct-lib.test.ts` ("rebuilds PATH entry by entry") got an empty answer. The expected path, made by an
+  earlier bash with `cygpath -u`, was `/tmp/rsct-lib-…`, which `cygpath` gives only while `/tmp` is that
+  file's folder; an empty answer is what a missing `wslpath` stub gives, so the next bash, with the same
+  environment, most likely saw another file's folder as `/tmp` (stderr is not kept on success, so this is
+  inferred, not observed). Windows node 22 and 24 passed the same commit; the file passes on `main`. With one value for the whole run every MSYS process mounts the same `/tmp`. A Git Bash the developer
+  opened outside the run can still hold the region with their own `TEMP`, which is consistent while it stays
+  open. `sandbox.test.ts` checks on Windows that `cygpath -w /tmp` is the run folder or outside it, never a
+  test file's folder. Sources: the `usertemp` commit (cygwin-cvs, 2015 Q4) and Cygwin's `user_info::initialize`,
+  which reads the mount table once per user region.
+- The parent of the run folder (the system temp folder) is the first entry of `GIT_CEILING_DIRECTORIES`.
+  Measured on git 2.34.1: with the working directory equal to the ceiling itself, git still climbs and finds
+  the repository above; one level below, it stops. So the ceiling is never a test folder, not even the run
+  folder, which is `tmpdir()` on Windows and the working directory of the tests that use `tmpdir()` itself
+  (`governance-cli`, `test-git-isolation`, `dist-standalone`). It goes first because an empty entry in the
+  user's value turns off symlink resolution for the entries after it (`/var` → `/private/var` on macOS), the
+  order `governance-source.ts` also uses. The global setup refuses to start when
+  `git rev-parse --show-toplevel` answers from the run folder; measured with `TMPDIR` inside a scratch
+  repository, the run folder as the ceiling makes it refuse.
 - Why a global setup and not only the per-file hook: vitest 4 runs each test file in its own process, and the
   setup file's `afterAll` does not run for a file whose tests are all skipped (`describe.skip`, only `it.skip`
   or `it.todo`), a file that fails to import, or a file whose own `afterAll` throws; `process.on('exit')`
@@ -8599,7 +8615,7 @@ those files. Keyed by module and symbol; restatements of what the code says were
 - Hooks run in vitest's default `stack` order, so the setup's `afterAll`, registered first, runs after the
   file's own: a file that cleans up in its `afterAll` is not reported. `tests/unit/vitest-config.test.ts`
   fails if `sequence.hooks` is set, and pins the global setup, the setup file, `TMPDIR` inside the run
-  folder and the run folder as the first ceiling.
+  folder, and the run folder's parent as the first ceiling.
 - Exit codes of a global setup, measured: an error thrown in the setup exits 1; an error thrown in the
   teardown prints "error during close" and exits 0; `process.exitCode = 1` in the teardown exits 1. The run
   check uses the last.

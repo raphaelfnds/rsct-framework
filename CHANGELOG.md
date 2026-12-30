@@ -22,7 +22,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   use what RSCT returns.
 - **The test suite runs in a sandbox and fails when a test writes into the repository** (#78). Each test file gets
   its own temporary folder inside one folder per run, which git cannot climb out of, and both are removed at the
-  end: a full run on Linux left about 236 folders behind and now leaves none. Before and after each file, and
+  end (on Windows, `TEMP` and `TMP` stay at the run folder, because Git Bash shares one `/tmp` mount among its
+  processes): a full run on Linux left about 236 folders behind and now leaves none. Before and after each file, and
   around the whole run, the suite records `tests/fixtures` and the `.rsct` folders of the clone; any change fails
   the file and the run. `rsct_load_context` and `rsct_status` on the shared fixtures had written 806 audit lines
   into the repository's own `.rsct/`; those tests now work on a copy of the fixtures. `npm run smoke` is gone: it

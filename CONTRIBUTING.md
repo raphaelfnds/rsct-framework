@@ -235,10 +235,10 @@ A release is its own PR, opened once the feature PRs it ships are merged:
   test that exercises the update check on purpose passes
   `update: { home: <tmpdir>, env: {}, fetcher }` through `statusHandler`'s `deps`
   seam — `env: {}` against the real `$HOME` is exactly the combination to avoid.
-  Together they also give each test file its own temporary folder and fail a run
-  that leaves `tests/fixtures` or a `.rsct` folder of the repository changed: a test
-  that writes framework state works on `fixtureCopy()` from `tests/sandbox.ts` or
-  in `tmpdir()`.
+  Together they also keep every temporary folder inside one folder per run and fail
+  a run that leaves `tests/fixtures` or a `.rsct` folder of the repository changed:
+  a test that writes framework state works on `fixtureCopy()` from
+  `tests/sandbox.ts` or in `tmpdir()`.
 - Prefer assertions that would FAIL against a broken implementation. A network
   assertion on a *fresh* cache proves nothing, because no build would fetch from
   one; seed a stale cache so the gate under test is the only thing preventing the
