@@ -2463,14 +2463,26 @@ gate fails instead of skipping). Fixtures live in
 [`tests/fixtures/`](./tests/fixtures/) — `sample-rsct/` is a fully populated rsct
 project; `no-rsct/` is the graceful-degradation control.
 
-[`tests/setup.ts`](./tests/setup.ts) is a global vitest setup file wired through
-`vitest.config.ts`. It sets `RSCT_UPDATE_CHECK=off` for the whole suite, and it is
+[`tests/setup.ts`](./tests/setup.ts) runs before every test file (`setupFiles` in
+`vitest.config.ts`). It sets `RSCT_UPDATE_CHECK=off` for the whole suite, and it is
 the only thing keeping the tests off `api.github.com` and out of your real
 `~/.rsct/update-check.json` — `statusHandler` resolves the real `$HOME` and the
-real `fetch` whenever nothing is injected, and many call sites inject nothing. A
+real `fetch` whenever no `update` is injected, and many call sites inject none. A
 test that exercises the update check on purpose passes
 `update: { home: <tmpdir>, env: {}, fetcher }` through `statusHandler`'s `deps`
 seam. Do not remove or bypass it.
+
+[`tests/global-setup.ts`](./tests/global-setup.ts) (`globalSetup`) makes one
+temporary folder per run, which git cannot climb out of, and `tests/setup.ts` gives
+each test file its own folder inside it as `TMPDIR`, `TEMP` and `TMP`; each folder
+is removed when its file or the run ends (a failed removal only warns). Both first
+drop `RSCT_PROJECT_ROOT`, `CLAUDE_PROJECT_DIR`, `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_COMMON_DIR` from the environment.
+They record `tests/fixtures` and the `.rsct` folders of the clone and of its main
+worktree: whatever a test file leaves changed there fails a file (not always the
+writer) and the run. A test that writes framework state copies the fixtures with
+`fixtureCopy()` from [`tests/sandbox.ts`](./tests/sandbox.ts) or works in
+`tmpdir()`. Do not remove or bypass it either.
 
 ### Architecture
 
