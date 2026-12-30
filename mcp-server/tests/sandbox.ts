@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, lstatSync, mkdtempSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join, relative } from 'node:path'
+import { delimiter, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
@@ -39,6 +39,17 @@ export function scrubEnv(env: NodeJS.ProcessEnv): void {
 
 export function ceilingFor(folder: string, prior: string | undefined): string {
   return prior ? `${folder}${delimiter}${prior}` : folder
+}
+
+export function enterFileFolder(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, systemTemp: string): string {
+  const run = env.RSCT_TEST_RUN
+  const base = run ?? systemTemp
+  const fileRoot = mkdtempSync(join(base, 't'))
+  env.TMPDIR = fileRoot
+  const nodeTemp = platform === 'win32' ? base : fileRoot
+  for (const name of ['TEMP', 'TMP']) env[name] = nodeTemp
+  if (run === undefined) env.GIT_CEILING_DIRECTORIES = ceilingFor(dirname(nodeTemp), env.GIT_CEILING_DIRECTORIES)
+  return fileRoot
 }
 
 export function visibleRepository(folder: string, env: NodeJS.ProcessEnv = process.env): string | null {

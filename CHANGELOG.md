@@ -29,6 +29,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   into the repository's own `.rsct/`; those tests now work on a copy of the fixtures. `npm run smoke` is gone: it
   failed in `cmd` on Windows, nothing ran it, and `dist-standalone.test.ts` already boots `dist/index.js` on every
   CI cell.
+- **The `--wsl` install path is tested end to end** (#145). Install, a second install, uninstall, the four refusals
+  and the companion branch of `scripts/install.sh --wsl` and `scripts/uninstall-framework.sh --wsl` now run inside a
+  simulated WSL: a Linux namespace without root with a WSL kernel release, a `wslpath` stub and an empty C: drive.
+  The scripts do not change. The ubuntu node 22 CI cell requires the simulation; elsewhere the cases skip when the
+  namespace cannot open. Each CI job is now capped at 60 minutes (#78).
 
 ## [2.33.1] - 2026-12-28
 

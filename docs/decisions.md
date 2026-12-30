@@ -8599,13 +8599,21 @@ those files. Keyed by module and symbol; restatements of what the code says were
   which reads the mount table once per user region.
 - The parent of the run folder (the system temp folder) is the first entry of `GIT_CEILING_DIRECTORIES`.
   Measured on git 2.34.1: with the working directory equal to the ceiling itself, git still climbs and finds
-  the repository above; one level below, it stops. So the ceiling is never a test folder, not even the run
-  folder, which is `tmpdir()` on Windows and the working directory of the tests that use `tmpdir()` itself
-  (`governance-cli`, `test-git-isolation`, `dist-standalone`). It goes first because an empty entry in the
-  user's value turns off symlink resolution for the entries after it (`/var` → `/private/var` on macOS), the
-  order `governance-source.ts` also uses. The global setup refuses to start when
+  the repository above; one level below, it stops. That is the documented behaviour, not a defect of one
+  version: `man git` says the list "will not exclude the current working directory". So the ceiling is never
+  a test folder, not even the run folder, which is `tmpdir()` on Windows and the working directory of the
+  tests that use `tmpdir()` itself (`governance-cli`, `test-git-isolation`, `dist-standalone`). It goes first
+  because an empty entry in the user's value turns off symlink resolution for the entries after it (`/var` →
+  `/private/var` on macOS), the order `governance-source.ts` also uses. The global setup refuses to start when
   `git rev-parse --show-toplevel` answers from the run folder; measured with `TMPDIR` inside a scratch
   repository, the run folder as the ceiling makes it refuse.
+- Run without the global setup (`RSCT_TEST_RUN` unset), the setup file takes the system temp folder as its
+  base and puts first the parent of the folder `tmpdir()` then returns: the base on Linux and macOS, where
+  `tmpdir()` is the file's folder, and the parent of the base on Windows, where `tmpdir()` is the base itself.
+  Before this, the Windows path put the ceiling at `tmpdir()` and git climbed from it. `vitest.config.ts`
+  always declares the global setup, so the suite never takes this path. Both paths live in `enterFileFolder`
+  (`tests/sandbox.ts`), which takes the platform as an argument, so `sandbox.test.ts` checks the Windows
+  branch on every OS against a scratch repository.
 - Why a global setup and not only the per-file hook: vitest 4 runs each test file in its own process, and the
   setup file's `afterAll` does not run for a file whose tests are all skipped (`describe.skip`, only `it.skip`
   or `it.todo`), a file that fails to import, or a file whose own `afterAll` throws; `process.on('exit')`
@@ -8662,6 +8670,66 @@ those files. Keyed by module and symbol; restatements of what the code says were
   and 3 with `\x`. `dead-code-self-scan.test.ts` pins both: no `src/` file unreadable, and the exact list of
   the 12, so a file that becomes readable or unreadable changes the list on purpose. Measured: symbols left
   unknown 113 → 111, and "withheld a verdict" 47 → 45 symbols. A workaround in the engine is not done.
+
+### `.github/workflows/ci.yml` (migrated in the #78 REVIEW)
+
+- `npm run typecheck` runs before the build. vitest transpiles without checking types and `tsup` builds with
+  `dts: false`, so neither `npm test` nor the build catches a call site missed by a signature change: it runs
+  and returns the wrong shape. Before the build, a type error fails the cell early.
+- `verify:dist` runs in one cell, ubuntu node 22, for cost, not for correctness: the bundle is
+  byte-reproducible across OSes, as CONTRIBUTING describes under "The `rsct-mcp` binary ships prebuilt", and
+  the other eight cells would repeat the same build. That was recorded in 2.5.0 (#34) for three bundles built
+  on Windows; `dist/` holds eight bundles today, all tracked `100755`, plus the auditor's `.md`. Two causes
+  of a failure on an identical build are documented: a CRLF file in tracked `src/`, which the `eol=lf` of
+  `.gitattributes` keeps out unless bypassed, and a bundle whose index mode is not `100755` (CONTRIBUTING).
+- `RSCT_REQUIRE_BASH=1` on `npm test` makes the bash lint's `bash -n` gate fail instead of skipping when a
+  runner has no usable bash; all three runner images ship one (Git Bash on Windows). Other bash suites read
+  it too (`block-smoke`, `section-reconcile`, `setup-claude-md`, `block-harness`), some to require `node`.
+- `timeout-minutes: 60` per job, against the default of 360: twice the slowest cell of the 40 runs measured
+  in the #78 research (29.0 min, Windows node 20; medians about 21–22 min on Windows, 8.5 on macOS, 3 on
+  Ubuntu). It is checked again before 2.34.0. A macOS job cancelled after exactly 15 minutes with no step run
+  ("The job was not acquired by Runner of type hosted even after multiple attempts") failed in the queue,
+  not on this timeout; re-running the cancelled jobs is the answer.
+- `matrix.include` with `wsl_sim: '1'` adds the key to the existing ubuntu node 22 cell, with no new cell and
+  no new check name, and the other cells get an empty `RSCT_REQUIRE_WSL_SIM`. Why that cell: the next
+  section.
+
+### The simulated WSL in `tests/bash/script-install.test.ts` (#145)
+
+- CI has no WSL and GitHub-hosted runners offer no WSL2, so the `--wsl` path runs inside a Linux namespace
+  without root that looks like WSL to the scripts, which do not change. `unshare -r -m --propagation private`
+  opens it. Inside, a file holding a WSL2 kernel release is bound over `/proc/sys/kernel/osrelease`; a
+  read-only overlay lays a folder holding a `wslpath` stub over `/usr/bin` (`RSCT_WSLPATH` is fixed at
+  `/usr/bin/wslpath`, and a bind mount needs a target that exists); a tmpfs on `/mnt` is an empty C: drive,
+  with `/mnt/c/Users/u/bin` for the programs a case puts on the Windows side. `unshare --map-user --map-group`
+  then gives the run the caller's own ids back, because as uid 0 npm and the scripts take other paths, and
+  `env -i` runs the script with a fixed environment and `PATH`. After the run, still inside, it counts what
+  appeared under `/mnt/c` outside that bin folder; every case expects nothing.
+- The `wslpath` stub answers `-w` the way the scripts read it (`rsct_wslpath_side`): `/mnt/<letter>/…`
+  becomes `<LETTER>:\…`, any other absolute path `\\wsl.localhost\Ubuntu\…`, anything else exits 1. A
+  Windows program is modelled by its place under `/mnt/` or by an `MZ` header on the Linux side, the two
+  things `rsct_tool_is_windows` checks. The `npm` stub of the companion cases also answers `npm prefix -g`
+  with `npm_config_prefix`, because the `--wsl` destination check reads it.
+- The cases skip outside Linux, inside a real WSL (where the refusal tests run instead), when the repository
+  or the temporary folder is under `/mnt/` (the tmpfs would hide them), and when the namespace does not open.
+  `RSCT_REQUIRE_WSL_SIM=1` (exactly `1`) turns that skip into a failure that shows the reason and the stderr
+  of the probe. The ubuntu node 22 CI cell sets it, because node 20 and 22 are the required checks of the
+  branch ruleset and node 24 is not, so every pull request and every push to `main` carries a WSL run. Ubuntu
+  24.04 blocks unprivileged user namespaces through `kernel.apparmor_restrict_unprivileged_userns=1`
+  (actions/runner-images#10443); the CI step sets it to 0 with `sudo` when the key exists and says so when
+  it does not. `ubuntu-latest` is ubuntu-26.04 since the October–November 2026 migration, and that image
+  restricts them too. In the first CI run of the cases (2026-12-30), the key existed there and the step set
+  it, and the ten cases ran in the ubuntu node 22 cell; in the node 20 and node 24 cells, which skip the step
+  on the same image, the namespace probe failed and the ten cases skipped (12 skipped in
+  `script-install.test.ts` against 2).
+- Measured on Linux (kernel 6.8, AppArmor restriction off): the ten cases take about 1.2 s. Each of these
+  script mutations, applied alone, failed at least one case: the closing uninstall line without `--wsl`; no
+  `wslpath` check; the PATH rebuild keeping the `/mnt/` folders; no `MZ` check; no destination check; the
+  uninstall hint naming a bare `claude`; no `claude mcp remove`; the Windows `rsct-mcp` never noticed; an
+  osrelease pattern that no longer matches. With the namespace probe forced to fail, the cases skip without
+  the variable and the control case fails with it.
+- What it is not: no Windows interop, no drvfs semantics on `/mnt`, no real `wslpath`, and no WSL1 or WSL2
+  difference. A run inside a real WSL is still a manual step.
 
 ## How to contribute new decisions
 
