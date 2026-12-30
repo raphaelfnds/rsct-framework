@@ -2,8 +2,12 @@ import { describe, it, expect } from 'vitest'
 
 import {
   classifyTaskHandler,
+  RECOMMENDED_PHASES,
   type ClassifyTaskOutput,
 } from '../../src/tools/classify-task.js'
+import { TIERS_BYPASSING_CEREMONY } from '../../src/tools/phase-code-start.js'
+
+const STANDARD_PHASES = ['research', 'spec', 'verification', 'code', 'test', 'review']
 
 describe('rsct_classify_task — heuristic per tier', () => {
   it('returns trivial for "fix typo" + short description', async () => {
@@ -35,10 +39,7 @@ describe('rsct_classify_task — heuristic per tier', () => {
         'rename across the codebase the getOrderTotal helper to computeOrderTotal',
     })) as ClassifyTaskOutput
     expect(r.tier).toBe('standard')
-    expect(r.recommended_phases).toContain('research')
-    expect(r.recommended_phases).toContain('spec')
-    expect(r.recommended_phases).toContain('code')
-    expect(r.recommended_phases).toContain('test')
+    expect(r.recommended_phases, 'mutation: verification dropped from the standard tier').toEqual(STANDARD_PHASES)
   })
 
   it('returns small for simple mutation verbs in a short description', async () => {
@@ -55,6 +56,9 @@ describe('rsct_classify_task — heuristic per tier', () => {
         'investigate the slow response time on the dashboard widget and propose alternatives carefully',
     })) as ClassifyTaskOutput
     expect(r.tier).toBe('standard')
+    expect(r.recommended_phases, 'mutation: verification dropped from the standard tier').toEqual(STANDARD_PHASES)
+    expect(r.reasoning, 'mutation: the default reasoning calls the V optional').toContain('rsct_phase_code_start refuses to start without a completed verification')
+    expect(r.reasoning).not.toContain('consider verification')
   })
 
   it('emits a tier-specific hint', async () => {
@@ -198,6 +202,9 @@ describe('rsct_classify_task — CAP-29 multi-concern + step-count', () => {
     expect(r.tier).toBe('standard')
     const concernSignal = r.signals.find((s) => s.startsWith('concerns:['))
     expect(concernSignal).toBeDefined()
+    expect(r.recommended_phases, 'mutation: verification dropped from the standard tier').toEqual(STANDARD_PHASES)
+    expect(r.reasoning, 'mutation: the two-concern reasoning calls the V optional').toContain('V phase required')
+    expect(r.reasoning).not.toContain('strongly advised')
   })
 
   it('upgrades to complex when 4+ numbered steps detected', async () => {
@@ -231,5 +238,24 @@ describe('rsct_classify_task — CAP-29 multi-concern + step-count', () => {
       task_description: 'fix typo in README',
     })) as ClassifyTaskOutput
     expect(r.tier).toBe('trivial')
+  })
+})
+
+describe('rsct_classify_task — the recommended phases match the verification gate', () => {
+  it('lists verification for exactly the tiers rsct_phase_code_start refuses without a completed V', () => {
+    const tiers = Object.keys(RECOMMENDED_PHASES)
+    expect(tiers.sort()).toEqual(['complex', 'small', 'standard', 'trivial'])
+    for (const tier of tiers as (keyof typeof RECOMMENDED_PHASES)[]) {
+      const listed = RECOMMENDED_PHASES[tier].includes('verification')
+      expect(listed, `mutation: ${tier} disagrees with the gate`).toBe(!TIERS_BYPASSING_CEREMONY.has(tier))
+    }
+  })
+
+  it('hands out a copy, so a caller that changes the list does not change the next answer', async () => {
+    const description = 'investigate the slow response time on the dashboard widget and propose alternatives carefully'
+    const first = (await classifyTaskHandler({ task_description: description })) as ClassifyTaskOutput
+    first.recommended_phases.pop()
+    const second = (await classifyTaskHandler({ task_description: description })) as ClassifyTaskOutput
+    expect(second.recommended_phases, 'mutation: the shared list handed out').toEqual(STANDARD_PHASES)
   })
 })

@@ -224,6 +224,14 @@ repository's `.rsct/` and are shared with the other RSCT projects there: the rep
 names them and the uninstall never removes them. The pre-setup git SHA recorded in
 `.rsct.json` is the backup — no separate backup files are created.
 
+With the enforcement state in scope, the guard scripts in `.rsct/scripts/` go last, and
+the uninstall ends by asking you to restart Claude Code: the session keeps running the
+guard entries it read when it started, so once their scripts are gone it refuses terminal
+commands, edits, Notion tools and, with the auditor on, Agent calls until the restart. The commit is then yours, in your own
+terminal, or the agent's after the restart. Teammates who pull the commit with a session
+open restart too. When a settings file cannot be read, or still registers a guard, the
+scripts stay and the report says how to finish by hand.
+
 **Consent gates.** Acts only on this repo. It removes the project-scope `.mcp.json`
 `rsct` entry by key (preserving any other servers) when present, and scrubs the
 matching approval — the `rsct` entry in `enabledMcpjsonServers` in

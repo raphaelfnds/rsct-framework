@@ -27,7 +27,7 @@ const A = {
   splice: 'Phase 4.6 marking the canonical section as removed in a kept .rsct.json',
   gitignore: 'Phase 4.4b excising the RSCT .gitignore block',
   protect: 'Phase 4.V.c protecting a kept audit log from git',
-  prune: 'Phase 4.7 pruning .rsct/ and .claude/ when nothing is left in them',
+  prune: 'Phase 4.8 removing .rsct/scripts/ and pruning .rsct/ and .claude/ when nothing is left in them',
   leftovers: 'Phase 1.1 listing what an earlier RSCT install left here (read-only)',
   scan: 'Phase 1.3 scanning CLAUDE.md for RSCT text (read-only)',
   shared: 'Phase 1.6 locating the RSCT state this project shares with its repository (read-only)',
@@ -558,7 +558,7 @@ describe.skipIf(!READY)('a kept audit log stays out of git after the .gitignore 
   })
 })
 
-describe.skipIf(!READY)('Phase 4.7 prunes only what is empty', () => {
+describe.skipIf(!READY)('Phase 4.8 prunes only what is empty', () => {
   it('removes the RSCT ignore file when it is the last file, then .rsct/ and an empty .claude/', () => {
     const dir = chainDir()
     put(dir, '.rsct/.gitignore', SHARED_STATE_IGNORE)

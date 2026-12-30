@@ -374,7 +374,7 @@ describe.skipIf(!BASH || !NODE)('the uninstall removes the auditor subagent mode
   const CLASSIFY = 'CHECKPOINT: Phase 1.10 classifying the rsct-auditor definition and hooks (read-only)'
   const SCRUB = 'CHECKPOINT: Phase 4.V.a1 executing canonical structured-merge PreToolUse guard scrub'
   const REMOVE = 'CHECKPOINT: Phase 4.V.a4 removing the rsct-auditor definition (#166)'
-  const PRUNE = 'CHECKPOINT: Phase 4.7 pruning .rsct/ and .claude/ when nothing is left in them'
+  const PRUNE = 'CHECKPOINT: Phase 4.8 removing .rsct/scripts/ and pruning .rsct/ and .claude/ when nothing is left in them'
 
   it('classifies the definition and counts the auditor entries without changing anything', () => {
     const settings = JSON.stringify({ hooks: { PreToolUse: [entryOf(AUDITOR_AGENT_HOOK)], SubagentStart: [entryOf(AUDITOR_START_HOOK)] } })
@@ -435,7 +435,9 @@ describe('the setup asks the auditor question once, in its place (#166)', () => 
     expect(question, 'mutation: the question removed').toBeGreaterThan(0)
     expect(question, 'mutation: the question moved before the broken link notice').toBeGreaterThan(phase3.indexOf('🔧 UNIVERSE LINK BROKEN'))
     expect(question, 'mutation: the question moved after the plan').toBeLessThan(phase3.indexOf('\nPlan:\n'))
-    expect(question, 'mutation: the question moved between the universe offer and its block').toBeGreaterThan(phase3.indexOf('CHECKPOINT: Phase 3 recording create-universe decline'))
+    const offerEnd = phase3.indexOf('  - On NO → proceed unlinked (mono path)')
+    expect(offerEnd, 'the last part of the universe offer is where the test looks for it').toBeGreaterThan(0)
+    expect(question, 'mutation: the question moved inside the universe offer').toBeGreaterThan(offerEnd)
   })
 
   it('says, before the condition that opens Phase 1.10, that the switch block runs on every setup', () => {

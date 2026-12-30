@@ -770,7 +770,7 @@ describe.skipIf(!BASH)('block: topology persistence (01-setup 4.10 — T2)', () 
   }, 60_000)
 })
 
-const DECLINE_ANCHOR = 'CHECKPOINT: Phase 3 recording create-universe decline'
+const DECLINE_ANCHOR = 'CHECKPOINT: Phase 4.6d recording the create-universe decline'
 const RSCT_WITH_INSTALL =
   JSON.stringify(
     {
@@ -782,36 +782,85 @@ const RSCT_WITH_INSTALL =
     2,
   ) + '\n'
 
-describe.skipIf(!BASH || !NODE)('block: create-universe decline ask-once (01-setup Phase 3)', () => {
+describe.skipIf(!BASH || !NODE)('block: create-universe decline ask-once (01-setup 4.6d, #199)', () => {
+  const declined = (seed: string | null, runs = 1, answer = 'CREATE_UNIVERSE_ANSWER=no'): RunBlockResult =>
+    run({ promptBasename: '01-setup.md', anchor: DECLINE_ANCHOR, preamble: `exec 2>&1\n${answer}`, ...(seed === null ? {} : { seedFiles: { '.rsct.json': seed } }), runs })
+
   it('injects install.create_universe_declined_at; file stays valid JSON; siblings preserved', () => {
-    const r = run({ promptBasename: '01-setup.md', anchor: DECLINE_ANCHOR, seedFiles: { '.rsct.json': RSCT_WITH_INSTALL } })
+    const r = declined(RSCT_WITH_INSTALL)
     const o = JSON.parse(readIn(r, '.rsct.json'))
     expect(typeof o.install.create_universe_declined_at).toBe('string')
     expect(o.install.create_universe_declined_at.length).toBeGreaterThan(0)
     expect(o.install.applied_at).toBe('2026-01-01T00:00:00Z')
     expect(o.app.name).toBe('sample')
+    expect(r.out).toContain('create-universe decline recorded at')
   }, 60_000)
 
   it('idempotent — re-run does not add a second flag', () => {
-    const r = run({ promptBasename: '01-setup.md', anchor: DECLINE_ANCHOR, seedFiles: { '.rsct.json': RSCT_WITH_INSTALL }, runs: 2 })
+    const r = declined(RSCT_WITH_INSTALL, 2)
     const txt = readIn(r, '.rsct.json')
-    expect((txt.match(/create_universe_declined_at/g) ?? []).length).toBe(1)
+    expect((txt.match(/create_universe_declined_at/g) ?? []).length, 'mutation: the second run adds the key again').toBe(1)
     expect(() => JSON.parse(txt)).not.toThrow()
+    expect(r.out).toContain('create-universe decline: already in .rsct.json, kept')
   }, 60_000)
 
   it('empty install {} → no trailing comma, valid JSON', () => {
     const empty = JSON.stringify({ rsct_version: '1.0.0', app: { name: 's', org: 'o' }, install: {} }) + '\n'
-    const r = run({ promptBasename: '01-setup.md', anchor: DECLINE_ANCHOR, seedFiles: { '.rsct.json': empty } })
-    const o = JSON.parse(readIn(r, '.rsct.json'))
+    const o = JSON.parse(readIn(declined(empty), '.rsct.json'))
     expect(typeof o.install.create_universe_declined_at).toBe('string')
   }, 60_000)
 
-  it('CRLF .rsct.json → flag added, still valid JSON', () => {
-    const crlf = RSCT_WITH_INSTALL.replace(/\n/g, '\r\n')
-    const r = run({ promptBasename: '01-setup.md', anchor: DECLINE_ANCHOR, seedFiles: { '.rsct.json': crlf } })
-    expect(() => JSON.parse(readIn(r, '.rsct.json'))).not.toThrow()
-    expect(readIn(r, '.rsct.json')).toContain('create_universe_declined_at')
+  it('keeps CRLF and drops a BOM, so the server can read the file', () => {
+    const crlf = readIn(declined(RSCT_WITH_INSTALL.replace(/\n/g, '\r\n')), '.rsct.json')
+    expect(crlf).toContain('create_universe_declined_at')
+    expect(crlf.replace(/\r\n/g, ''), 'mutation: CRLF not kept').not.toContain('\n')
+    const bom = readIn(declined(`${String.fromCharCode(0xfeff)}${RSCT_WITH_INSTALL}`), '.rsct.json')
+    expect(bom.charCodeAt(0), 'mutation: the BOM written back').not.toBe(0xfeff)
+    const read = parseRsctConfigText(bom)
+    expect(read.ok, 'mutation: the server cannot parse the file the block wrote').toBe(true)
+    expect(bom).toContain('create_universe_declined_at')
   }, 60_000)
+
+  it('writes nothing without a NO', () => {
+    for (const answer of ['', 'CREATE_UNIVERSE_ANSWER=', 'CREATE_UNIVERSE_ANSWER=yes', 'CREATE_UNIVERSE_ANSWER=maybe']) {
+      const r = declined(RSCT_WITH_INSTALL, 1, answer)
+      expect(readIn(r, '.rsct.json'), `mutation: ${JSON.stringify(answer)} taken as a decline`).toBe(RSCT_WITH_INSTALL)
+      expect(r.out).toContain('create-universe decline: no answer to record')
+    }
+  }, 60_000)
+
+  it('says so, and creates nothing, when .rsct.json is not there', () => {
+    const r = declined(null)
+    expect(r.exit).toBe(0)
+    expect(r.out, 'mutation: the missing file passed in silence').toContain('create-universe decline not recorded — .rsct.json not found, so the offer comes back on the next run')
+    expect(existsSync(resolve(r.dir, '.rsct.json'))).toBe(false)
+  }, 60_000)
+
+  it('leaves a file that is not a JSON object, or has no install object, untouched and says how to record it by hand', () => {
+    const noInstall = JSON.stringify({ rsct_version: '1.0.0' }) + '\n'
+    for (const [bad, warning] of [['{ "rsct_version": "1.0.0", \n', 'is not valid JSON'], ['[]\n', 'is not a JSON object'], ['null\n', 'is not a JSON object'], [noInstall, 'has no install object']] satisfies Array<[string, string]>) {
+      const r = declined(bad)
+      expect(readIn(r, '.rsct.json'), `mutation: ${JSON.stringify(bad)} changed`).toBe(bad)
+      expect(r.out).toContain(`.rsct.json ${warning} — create-universe decline not recorded`)
+      expect(r.out, `mutation: node failed on ${JSON.stringify(bad)} instead of warning`).not.toMatch(/TypeError|at \[eval\]/)
+      expect(r.out).toContain('add "create_universe_declined_at" to the install block of .rsct.json by hand')
+    }
+  }, 60_000)
+
+  it('runs after Phase 4.4 has written .rsct.json, never in Phase 3', () => {
+    const setup = readFileSync(join(ROOT, 'prompts', '01-setup.md'), 'utf8').replace(/\r/g, '')
+    const block = setup.indexOf(DECLINE_ANCHOR)
+    const render = setup.indexOf('CHECKPOINT: Phase 4.4 executing canonical .rsct.json CREATE render')
+    const auditor = setup.indexOf('CHECKPOINT: Phase 4.6c recording the auditor answer')
+    expect(render).toBeGreaterThan(0)
+    expect(auditor).toBeGreaterThan(0)
+    expect(block, 'mutation: the block runs before .rsct.json exists on a first setup').toBeGreaterThan(render)
+    expect(block).toBeGreaterThan(auditor)
+    const phase3 = setup.slice(setup.indexOf('## Phase 3 — Discovery report'), setup.indexOf('## Phase 4 — Execution'))
+    expect(phase3.length).toBeGreaterThan(0)
+    expect(phase3, 'mutation: the decline recorded in Phase 3 again').not.toContain('recording the create-universe decline')
+    expect(phase3).toContain('store `CREATE_UNIVERSE_ANSWER=no`, and Phase 4.6d text-splices')
+  })
 })
 
 const CONTRACT_ANCHOR = 'CHECKPOINT: Phase 4.11 executing contract additive-splice'
@@ -1883,4 +1932,56 @@ describe.skipIf(!BASH)('block: uninstall removes REVIEW sweep reports only (03-u
     })
     expect(existsSync(join(r.dir, '.rsct', 'reports'))).toBe(false)
   }, 60_000)
+})
+
+const LEAK_ANCHOR = 'CHECKPOINT: Phase 5 scanning the diff and the new files for leaks'
+const stamped = (body: string): string => `#!/usr/bin/env node\n// rsct-mcp v=9.9.9 — installed by /rsct-setup\n${body}`
+
+describe.skipIf(!BASH || !NODE)('block: leak review (01-setup Phase 5, step 4, #199)', () => {
+  const scan = (seedFiles: Record<string, string>): RunBlockResult =>
+    run({ promptBasename: '01-setup.md', anchor: LEAK_ANCHOR, preamble: "git init -q\nprintf '%s\\n' .rsct_runner.sh >> .git/info/exclude", seedFiles })
+
+  it('skips a stamped script and still reads the files of the developer', () => {
+    const r = scan({ '.rsct/scripts/terminal-guard.js': stamped('const token = 1\n'), 'notes.txt': 'password=x\n' })
+    expect(r.exit).toBe(0)
+    expect(r.out, 'mutation: the stamped script is read').not.toContain('terminal-guard.js')
+    expect(r.out).toContain('notes.txt:1:password=x')
+    expect(r.out).toContain('leak review: 1 matched line(s)')
+  }, 60_000)
+
+  it('reads a script under .rsct/scripts without the stamp, or with only part of it', () => {
+    const r = scan({
+      '.rsct/scripts/x.js': '#!/usr/bin/env node\nconst secret = 1\n',
+      '.rsct/scripts/y.js': '#!/usr/bin/env node\n// rsct-mcp v=9.9.9\nconst token = 2\n',
+    })
+    expect(r.out, 'mutation: a script skipped by its path alone').toContain('.rsct/scripts/x.js:2:const secret = 1')
+    expect(r.out, 'mutation: a script skipped on the start of the stamp').toContain('.rsct/scripts/y.js:3:const token = 2')
+  }, 60_000)
+
+  it('reads a stamped file outside .rsct/scripts', () => {
+    const r = scan({ 'src/copy.js': stamped('const token = 3\n') })
+    expect(r.out, 'mutation: a file skipped by the stamp alone').toContain('src/copy.js:3:const token = 3')
+  }, 60_000)
+
+  it('skips a stamped script saved with CRLF line endings', () => {
+    const r = scan({ '.rsct/scripts/edit-scope-guard.js': stamped('const token = 4\n').replace(/\n/g, '\r\n') })
+    expect(r.out, 'mutation: the CR left on the stamp line').not.toContain('edit-scope-guard.js')
+    expect(r.out).toContain('leak review: 0 matched line(s)')
+  }, 60_000)
+
+  it('ends with status 0 and a count of zero when nothing matches', () => {
+    const r = scan({ 'readme.txt': 'hello\n' })
+    expect(r.exit, 'mutation: the last grep of a clean scan decides the status').toBe(0)
+    expect(r.out).toContain('leak review: 0 matched line(s)')
+  }, 60_000)
+})
+
+describe('setup Phase 4.V runs its steps in the order of their names (#199)', () => {
+  it('puts 4.V.c2 right after 4.V.c, before the guards', () => {
+    const setup = readFileSync(join(ROOT, 'prompts', '01-setup.md'), 'utf8').replace(/\r/g, '')
+    const ids = ['a', 'b', 'c', 'c2', 'd', 'e', 'e2', 'e3', 'f']
+    const at = ids.map((id) => setup.indexOf(`\n**4.V.${id} — `))
+    ids.forEach((id, i) => expect(at[i], `4.V.${id} not found`).toBeGreaterThan(0))
+    expect([...at].sort((x, y) => x - y), 'mutation: a 4.V section out of the order of its name').toEqual(at)
+  })
 })

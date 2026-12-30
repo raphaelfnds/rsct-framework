@@ -136,7 +136,7 @@ describe('the lists the uninstall shares with setup and the server agree', () =>
   it('the ignore file the uninstall writes and removes has the bytes the server writes', () => {
     const shell = ['audit.log', 'approvals-seen.json', 'approvals-seen.json.tmp', 'reports/', '.gitignore']
     const protect = loadPromptBlocks(ROOT).find((b) => b.source === '03-uninstall.md' && b.code.includes('CHECKPOINT: Phase 4.V.c protecting a kept audit log from git'))!
-    const prune = loadPromptBlocks(ROOT).find((b) => b.source === '03-uninstall.md' && b.code.includes('CHECKPOINT: Phase 4.7 pruning'))!
+    const prune = loadPromptBlocks(ROOT).find((b) => b.source === '03-uninstall.md' && b.code.includes('CHECKPOINT: Phase 4.8 removing .rsct/scripts/ and pruning'))!
     const listed = `printf '%s\\n' ${shell.join(' ')}`
     expect(protect.code).toContain(listed)
     expect(prune.code).toContain(listed)

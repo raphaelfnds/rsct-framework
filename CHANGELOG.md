@@ -34,6 +34,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   simulated WSL: a Linux namespace without root with a WSL kernel release, a `wslpath` stub and an empty C: drive.
   The scripts do not change. The ubuntu node 22 CI cell requires the simulation; elsewhere the cases skip when the
   namespace cannot open. Each CI job is now capped at 60 minutes (#78).
+- **A guard refuses when `node` is missing, also with a tool input larger than a pipe buffer** (#202, ADR-067).
+  Measured on Linux with Claude Code 2.1.358: every guard refused the call without `node` on the PATH of the hooks,
+  with an input of 200,000 characters, and the terminal guard refused with the script missing. The hook line does
+  not change.
+
+### Fixed
+
+- **`rsct_classify_task` lists the verification phase for a standard task** (#198). It recommended
+  `research, spec, code, test, review`, while `rsct_phase_code_start` refuses to start the code of a standard task
+  without a completed verification for the same `spec_ref`. The list now carries `verification`, the reasoning says
+  the V is required, and a test ties the list to the tiers the gate lets through.
+- **The uninstall removes the guard scripts last, and asks for a restart** (#197, ADR-068). It deleted
+  `.rsct/scripts/` right after taking the guard entries out of the settings files, then kept running terminal
+  steps. A Claude Code session keeps the hooks it read when it started, so the rest of the run was refused, and a
+  guard entry left in a settings file that did not parse came back without its script once the file was fixed. The
+  scripts now go in the last terminal step, and stay while a settings file cannot be read or still registers a
+  guard: the report names such a file before the OK and says how to finish by hand. The review of the diff runs
+  before that step, the commit is the developer's (or the agent's after a restart), and the report asks for a
+  restart and tells teammates to restart after they pull. The scrub also removes a guard entry under any event or
+  written with backslashes.
+- **Setup records a declined universe offer once `.rsct.json` exists** (#199). On a first setup the decline was
+  written before the file was created, so it was lost and the offer came back on the next run. Phase 4.6d records
+  it, as 4.6b and 4.6c record their answers.
+- **The setup leak review skips the hook scripts setup stamped** (#199). Phase 5 scanned every new file, and the
+  copied guard scripts matched in many lines; a script whose second line is the setup stamp is skipped. The review
+  is now a block the lint and the tests check, and it ends with the number of matched lines.
+- **Setup runs 4.V.c2 right after 4.V.c** (#199), so Phase 4.V follows the order of its names.
 
 ## [2.33.1] - 2026-12-28
 
