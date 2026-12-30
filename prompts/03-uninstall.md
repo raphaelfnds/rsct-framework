@@ -656,6 +656,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `.claude/agents/rsct-auditor.md` | `01-setup.md: Phase 4.V.e3 installing or removing the auditor subagent mode (#166)` | `remove when RSCT's; kept when edited, not RSCT's or a link` | `Phase 4.V.a4 removing the rsct-auditor definition (#166)` | `bash/auditor-subagent-install.test.ts` | `rsct-auditor definition` |
 | `rsct` entry in `.mcp.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a2 scrubbing project-scope rsct from .mcp.json` | `bash/block-smoke.test.ts` | `rsct server entry in .mcp.json` |
 | `rsct` approval in `.claude/settings.local.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a3 scrubbing the project MCP approval` | `bash/block-smoke.test.ts` | `rsct approval in .claude/settings.local.json` |
+| `read-only` | `01-setup.md: Phase 5 scanning the diff and the new files for leaks (read-only)` | `read-only` | `none` | `bash/block-smoke.test.ts` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.1 executing canonical discovery probe (remote/org/app/universe identity)` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.2 executing canonical universe local-path probe` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.3 executing canonical CLAUDE.md section detection` | `read-only` | `none` | `none` | `-` |

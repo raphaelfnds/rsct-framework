@@ -1933,3 +1933,45 @@ describe.skipIf(!BASH)('block: uninstall removes REVIEW sweep reports only (03-u
     expect(existsSync(join(r.dir, '.rsct', 'reports'))).toBe(false)
   }, 60_000)
 })
+
+const LEAK_ANCHOR = 'CHECKPOINT: Phase 5 scanning the diff and the new files for leaks'
+const stamped = (body: string): string => `#!/usr/bin/env node\n// rsct-mcp v=9.9.9 — installed by /rsct-setup\n${body}`
+
+describe.skipIf(!BASH || !NODE)('block: leak review (01-setup Phase 5, step 4, #199)', () => {
+  const scan = (seedFiles: Record<string, string>): RunBlockResult =>
+    run({ promptBasename: '01-setup.md', anchor: LEAK_ANCHOR, preamble: "git init -q\nprintf '%s\\n' .rsct_runner.sh >> .git/info/exclude", seedFiles })
+
+  it('skips a stamped script and still reads the files of the developer', () => {
+    const r = scan({ '.rsct/scripts/terminal-guard.js': stamped('const token = 1\n'), 'notes.txt': 'password=x\n' })
+    expect(r.exit).toBe(0)
+    expect(r.out, 'mutation: the stamped script is read').not.toContain('terminal-guard.js')
+    expect(r.out).toContain('notes.txt:1:password=x')
+    expect(r.out).toContain('leak review: 1 matched line(s)')
+  }, 60_000)
+
+  it('reads a script under .rsct/scripts without the stamp, or with only part of it', () => {
+    const r = scan({
+      '.rsct/scripts/x.js': '#!/usr/bin/env node\nconst secret = 1\n',
+      '.rsct/scripts/y.js': '#!/usr/bin/env node\n// rsct-mcp v=9.9.9\nconst token = 2\n',
+    })
+    expect(r.out, 'mutation: a script skipped by its path alone').toContain('.rsct/scripts/x.js:2:const secret = 1')
+    expect(r.out, 'mutation: a script skipped on the start of the stamp').toContain('.rsct/scripts/y.js:3:const token = 2')
+  }, 60_000)
+
+  it('reads a stamped file outside .rsct/scripts', () => {
+    const r = scan({ 'src/copy.js': stamped('const token = 3\n') })
+    expect(r.out, 'mutation: a file skipped by the stamp alone').toContain('src/copy.js:3:const token = 3')
+  }, 60_000)
+
+  it('skips a stamped script saved with CRLF line endings', () => {
+    const r = scan({ '.rsct/scripts/edit-scope-guard.js': stamped('const token = 4\n').replace(/\n/g, '\r\n') })
+    expect(r.out, 'mutation: the CR left on the stamp line').not.toContain('edit-scope-guard.js')
+    expect(r.out).toContain('leak review: 0 matched line(s)')
+  }, 60_000)
+
+  it('ends with status 0 and a count of zero when nothing matches', () => {
+    const r = scan({ 'readme.txt': 'hello\n' })
+    expect(r.exit, 'mutation: the last grep of a clean scan decides the status').toBe(0)
+    expect(r.out).toContain('leak review: 0 matched line(s)')
+  }, 60_000)
+})

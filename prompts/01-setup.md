@@ -5626,32 +5626,42 @@ session boot.
      bare `rsct_status` may resolve the wrong root / `rsct_installed: false`.
      Pass `project_root` **explicitly** (the absolute project path) to this
      `rsct_status` call until Claude Code is restarted and the server reloads.
-4. Run leak review — **tracked diff AND untracked new files**:
-   ```bash
-   # C3 (field-report): `git diff` alone does NOT see the files setup just
-   # CREATED (documentation/, .rsct.json, memory entries, the sanitizer) —
-   # they are untracked until `git add`. Scan both. The definitive gate is
-   # still rsct_request_commit's INV-6 (staged diff) at commit time; this is
-   # the pre-commit human review. `-iE` is portable (the `-i`+`-F` combo
-   # SIGABRTs on Git Bash grep 3.0 — see CLAUDE.md anti-pattern #7 — but `-iE`
-   # is fine). `grep -I` skips binaries; trailing /dev/null forces filenames.
-   LEAK_RE="password|secret|token|api[_.]key|jwt|cpf|/home/[a-zA-Z]|C:\\\\Users\\\\"
-   git diff 2>/dev/null | grep -iE "$LEAK_RE"
-   while IFS= read -r f; do
-     [ -f "$f" ] || continue
-     # #3 (field-report): skip framework-GENERATED artifacts from this HUMAN
-     # review — their content is canonical template text (the §E/§H rules
-     # literally name "secret/token/jwt/cpf") or, for .rsct.json, the
-     # secrets_extra_patterns var NAMES by design — so they are noise, not real
-     # leaks. The definitive gate (rsct_request_commit's INV-6 on the staged
-     # diff) still scans everything; dev-authored files are NOT skipped here.
-     case "$f" in
-       .rsct.json) continue ;;
-     esac
-     head -n 1 "$f" 2>/dev/null | grep -q 'RSCT-GENERATED' && continue
-     grep -IinE "$LEAK_RE" "$f" /dev/null
-   done < <(git ls-files --others --exclude-standard 2>/dev/null)
-   ```
+4. Run leak review — **tracked diff AND untracked new files**. `git diff` alone does not see
+   the files setup just created (`documentation/`, `.rsct.json`, memory entries, the scripts):
+   they are untracked until `git add`, so the block below scans both. It is the human review
+   before the commit; the gate is `rsct_request_commit`'s INV-6 on the staged diff, which scans
+   everything. Skipped here, as framework text that names secrets by design: `.rsct.json` (the
+   `secrets_extra_patterns` names), a file whose first line carries `RSCT-GENERATED` (the §E/§H
+   rules name secret, token, jwt and cpf), and a `.rsct/scripts/*.js` file whose line 2 is the
+   stamp `// rsct-mcp v=<version> — installed by /rsct-setup` (Phase 4.V.b). Every other file
+   is scanned, the developer's included. `grep -I` skips binary files and the trailing
+   `/dev/null` makes `grep` print the file name. The block ends with the count of matched lines.
+
+```bash
+echo "  CHECKPOINT: Phase 5 scanning the diff and the new files for leaks (read-only)"
+LEAK_RE="password|secret|token|api[_.]key|jwt|cpf|/home/[a-zA-Z]|C:\\\\Users\\\\"
+LEAK_HITS=$(git diff 2>/dev/null | grep -ciE "$LEAK_RE")
+git diff 2>/dev/null | grep -iE "$LEAK_RE"
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  case "$f" in
+    .rsct.json) continue ;;
+  esac
+  head -n 1 "$f" 2>/dev/null | grep -q 'RSCT-GENERATED' && continue
+  case "$f" in
+    .rsct/scripts/*.js)
+      case "$(sed -n 2p "$f" 2>/dev/null | tr -d '\r')" in
+        "// rsct-mcp v="*" — installed by /rsct-setup") continue ;;
+      esac ;;
+  esac
+  LEAK_N=$(grep -IciE "$LEAK_RE" "$f" 2>/dev/null)
+  [ "${LEAK_N:-0}" -gt 0 ] || continue
+  grep -IinE "$LEAK_RE" "$f" /dev/null
+  LEAK_HITS=$((${LEAK_HITS:-0} + LEAK_N))
+done < <(git ls-files --others --exclude-standard 2>/dev/null)
+echo "  leak review: ${LEAK_HITS:-0} matched line(s) — read each one above before the commit"
+```
+
 5. Suggest commit message (subject line only, aim for < 72 chars — this is a subject-length rule; separately, `rsct_request_commit` caps the WHOLE message it is given, subject and trailers included, at `commit_message_max_lines` non-empty lines, 15 by default):
    ```
    chore: apply RSCT v1.0.0 [migrated: §X §Y] [added: §Z] + docs
