@@ -8671,6 +8671,29 @@ those files. Keyed by module and symbol; restatements of what the code says were
   the 12, so a file that becomes readable or unreadable changes the list on purpose. Measured: symbols left
   unknown 113 → 111, and "withheld a verdict" 47 → 45 symbols. A workaround in the engine is not done.
 
+### `.github/workflows/ci.yml` (migrated in the #78 REVIEW)
+
+- `npm run typecheck` runs before the build. vitest transpiles without checking types and `tsup` builds with
+  `dts: false`, so neither `npm test` nor the build catches a call site missed by a signature change: it runs
+  and returns the wrong shape. Before the build, a type error fails the cell early.
+- `verify:dist` runs in one cell, ubuntu node 22, for cost, not for correctness: the bundle is
+  byte-reproducible across OSes, as CONTRIBUTING describes under "The `rsct-mcp` binary ships prebuilt", and
+  the other eight cells would repeat the same build. That was recorded in 2.5.0 (#34) for three bundles built
+  on Windows; `dist/` holds eight bundles today, all tracked `100755`, plus the auditor's `.md`. Two causes
+  of a failure on an identical build are documented: a CRLF file in tracked `src/`, which the `eol=lf` of
+  `.gitattributes` keeps out unless bypassed, and a bundle whose index mode is not `100755` (CONTRIBUTING).
+- `RSCT_REQUIRE_BASH=1` on `npm test` makes the bash lint's `bash -n` gate fail instead of skipping when a
+  runner has no usable bash; all three runner images ship one (Git Bash on Windows). Other bash suites read
+  it too (`block-smoke`, `section-reconcile`, `setup-claude-md`, `block-harness`), some to require `node`.
+- `timeout-minutes: 60` per job, against the default of 360: twice the slowest cell of the 40 runs measured
+  in the #78 research (29.0 min, Windows node 20; medians about 21–22 min on Windows, 8.5 on macOS, 3 on
+  Ubuntu). It is checked again before 2.34.0. A macOS job cancelled after exactly 15 minutes with no step run
+  ("The job was not acquired by Runner of type hosted even after multiple attempts") failed in the queue,
+  not on this timeout; re-running the cancelled jobs is the answer.
+- `matrix.include` with `wsl_sim: '1'` adds the key to the existing ubuntu node 22 cell, with no new cell and
+  no new check name, and the other cells get an empty `RSCT_REQUIRE_WSL_SIM`. Why that cell: the next
+  section.
+
 ### The simulated WSL in `tests/bash/script-install.test.ts` (#145)
 
 - CI has no WSL and GitHub-hosted runners offer no WSL2, so the `--wsl` path runs inside a Linux namespace
