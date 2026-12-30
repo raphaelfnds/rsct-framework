@@ -76593,7 +76593,7 @@ function classify(description) {
     return {
       tier: "standard",
       signals,
-      reasoning: `Two technical concerns detected (${Array.from(concerns).sort().join(", ")}). Treat as standard \u2014 full cycle recommended; V phase strongly advised.`
+      reasoning: `Two technical concerns detected (${Array.from(concerns).sort().join(", ")}). Treat as standard \u2014 full R\u2192S\u2192V\u2192C\u2192T\u2192REVIEW cycle; V phase required.`
     };
   }
   if (mutationHits.length > 0 && wordCount <= 20 && concerns.size <= 1) {
@@ -76606,14 +76606,14 @@ function classify(description) {
   return {
     tier: "standard",
     signals,
-    reasoning: `Defaulting to standard \u2014 no architecture / multi-file / trivial signals matched the description (${wordCount} words). Full R\u2192S\u2192C\u2192T\u2192REVIEW cycle recommended; consider verification phase if the change touches code with many importers.`
+    reasoning: `Defaulting to standard \u2014 no architecture / multi-file / trivial signals matched the description (${wordCount} words). Full R\u2192S\u2192V\u2192C\u2192T\u2192REVIEW cycle; rsct_phase_code_start refuses to start without a completed verification for the spec_ref.`
   };
 }
 async function classifyTaskHandler(rawInput) {
   const input = classifyTaskInputSchema.parse(rawInput ?? {});
   const resolution = resolveProjectRoot(input.project_root);
   const { tier, signals, reasoning } = classify(input.task_description);
-  const recommended = RECOMMENDED_PHASES[tier];
+  const recommended = [...RECOMMENDED_PHASES[tier]];
   const stampHints = [];
   if (resolution.rsct_installed) {
     const stamp3 = stampClassifyVerdict(resolution.root, {
@@ -76976,7 +76976,7 @@ var init_classify_task = __esm({
     RECOMMENDED_PHASES = {
       trivial: ["review"],
       small: ["spec", "code", "test", "review"],
-      standard: ["research", "spec", "code", "test", "review"],
+      standard: ["research", "spec", "verification", "code", "test", "review"],
       complex: ["research", "spec", "verification", "code", "test", "review"]
     };
   }
