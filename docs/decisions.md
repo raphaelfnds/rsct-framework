@@ -8671,6 +8671,40 @@ those files. Keyed by module and symbol; restatements of what the code says were
   the 12, so a file that becomes readable or unreadable changes the list on purpose. Measured: symbols left
   unknown 113 → 111, and "withheld a verdict" 47 → 45 symbols. A workaround in the engine is not done.
 
+### The simulated WSL in `tests/bash/script-install.test.ts` (#145)
+
+- CI has no WSL and GitHub-hosted runners offer no WSL2, so the `--wsl` path runs inside a Linux namespace
+  without root that looks like WSL to the scripts, which do not change. `unshare -r -m --propagation private`
+  opens it. Inside, a file holding a WSL2 kernel release is bound over `/proc/sys/kernel/osrelease`; a
+  read-only overlay lays a folder holding a `wslpath` stub over `/usr/bin` (`RSCT_WSLPATH` is fixed at
+  `/usr/bin/wslpath`, and a bind mount needs a target that exists); a tmpfs on `/mnt` is an empty C: drive,
+  with `/mnt/c/Users/u/bin` for the programs a case puts on the Windows side. `unshare --map-user --map-group`
+  then gives the run the caller's own ids back, because as uid 0 npm and the scripts take other paths, and
+  `env -i` runs the script with a fixed environment and `PATH`. After the run, still inside, it counts what
+  appeared under `/mnt/c` outside that bin folder; every case expects nothing.
+- The `wslpath` stub answers `-w` the way the scripts read it (`rsct_wslpath_side`): `/mnt/<letter>/…`
+  becomes `<LETTER>:\…`, any other absolute path `\\wsl.localhost\Ubuntu\…`, anything else exits 1. A
+  Windows program is modelled by its place under `/mnt/` or by an `MZ` header on the Linux side, the two
+  things `rsct_tool_is_windows` checks. The `npm` stub of the companion cases also answers `npm prefix -g`
+  with `npm_config_prefix`, because the `--wsl` destination check reads it.
+- The cases skip outside Linux, inside a real WSL (where the refusal tests run instead), when the repository
+  or the temporary folder is under `/mnt/` (the tmpfs would hide them), and when the namespace does not open.
+  `RSCT_REQUIRE_WSL_SIM=1` (exactly `1`) turns that skip into a failure that shows the reason and the stderr
+  of the probe. The ubuntu node 22 CI cell sets it, because node 20 and 22 are the required checks of the
+  branch ruleset and node 24 is not, so every pull request and every push to `main` carries a WSL run. Ubuntu
+  24.04 blocks unprivileged user namespaces through `kernel.apparmor_restrict_unprivileged_userns=1`
+  (actions/runner-images#10443); the CI step sets it to 0 with `sudo` when the key exists and says so when
+  it does not. `ubuntu-latest` is ubuntu-26.04 since the October–November 2026 migration; whether that image
+  restricts them was not measured before the first CI run of the cases.
+- Measured on Linux (kernel 6.8, AppArmor restriction off): the ten cases take about 1.2 s. Each of these
+  script mutations, applied alone, failed at least one case: the closing uninstall line without `--wsl`; no
+  `wslpath` check; the PATH rebuild keeping the `/mnt/` folders; no `MZ` check; no destination check; the
+  uninstall hint naming a bare `claude`; no `claude mcp remove`; the Windows `rsct-mcp` never noticed; an
+  osrelease pattern that no longer matches. With the namespace probe forced to fail, the cases skip without
+  the variable and the control case fails with it.
+- What it is not: no Windows interop, no drvfs semantics on `/mnt`, no real `wslpath`, and no WSL1 or WSL2
+  difference. A run inside a real WSL is still a manual step.
+
 ## How to contribute new decisions
 
 - Firm premise: append under "Firm premises", sequential numbering.

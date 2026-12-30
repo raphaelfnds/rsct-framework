@@ -2459,7 +2459,10 @@ npm run verify:dist # rebuild and fail if the tracked dist/ is out of date
 Unit tests live in [`tests/unit/`](./tests/unit/), cross-file suites in
 [`tests/integration/`](./tests/integration/), and the prompt-block smoke tests in
 [`tests/bash/`](./tests/bash/) (run with `RSCT_REQUIRE_BASH=1` so the `bash -n`
-gate fails instead of skipping). Fixtures live in
+gate fails instead of skipping). `tests/bash/script-install.test.ts` also runs the
+installer's `--wsl` path inside a simulated WSL wherever a Linux user namespace can
+open; `RSCT_REQUIRE_WSL_SIM=1`, set in the ubuntu node 22 CI cell, makes those cases
+fail instead of skipping. Fixtures live in
 [`tests/fixtures/`](./tests/fixtures/) — `sample-rsct/` is a fully populated rsct
 project; `no-rsct/` is the graceful-degradation control.
 
