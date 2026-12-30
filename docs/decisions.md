@@ -8717,8 +8717,11 @@ those files. Keyed by module and symbol; restatements of what the code says were
   branch ruleset and node 24 is not, so every pull request and every push to `main` carries a WSL run. Ubuntu
   24.04 blocks unprivileged user namespaces through `kernel.apparmor_restrict_unprivileged_userns=1`
   (actions/runner-images#10443); the CI step sets it to 0 with `sudo` when the key exists and says so when
-  it does not. `ubuntu-latest` is ubuntu-26.04 since the October–November 2026 migration; whether that image
-  restricts them was not measured before the first CI run of the cases.
+  it does not. `ubuntu-latest` is ubuntu-26.04 since the October–November 2026 migration, and that image
+  restricts them too. In the first CI run of the cases (2026-12-30), the key existed there and the step set
+  it, and the ten cases ran in the ubuntu node 22 cell; in the node 20 and node 24 cells, which skip the step
+  on the same image, the namespace probe failed and the ten cases skipped (12 skipped in
+  `script-install.test.ts` against 2).
 - Measured on Linux (kernel 6.8, AppArmor restriction off): the ten cases take about 1.2 s. Each of these
   script mutations, applied alone, failed at least one case: the closing uninstall line without `--wsl`; no
   `wslpath` check; the PATH rebuild keeping the `/mnt/` folders; no `MZ` check; no destination check; the
