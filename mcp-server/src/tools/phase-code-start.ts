@@ -34,7 +34,7 @@ import type { AuditorDeps } from '../lib/auditor-records.js'
 const TIER_VALUES = ['trivial', 'small', 'standard', 'complex'] as const
 type Tier = (typeof TIER_VALUES)[number]
 
-const TIERS_BYPASSING_CEREMONY: ReadonlySet<Tier> = new Set(['trivial', 'small'])
+export const TIERS_BYPASSING_CEREMONY: ReadonlySet<Tier> = new Set(['trivial', 'small'])
 
 export const phaseCodeStartInputSchema = z
   .object({
