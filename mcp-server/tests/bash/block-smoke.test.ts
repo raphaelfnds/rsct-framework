@@ -1975,3 +1975,13 @@ describe.skipIf(!BASH || !NODE)('block: leak review (01-setup Phase 5, step 4, #
     expect(r.out).toContain('leak review: 0 matched line(s)')
   }, 60_000)
 })
+
+describe('setup Phase 4.V runs its steps in the order of their names (#199)', () => {
+  it('puts 4.V.c2 right after 4.V.c, before the guards', () => {
+    const setup = readFileSync(join(ROOT, 'prompts', '01-setup.md'), 'utf8').replace(/\r/g, '')
+    const ids = ['a', 'b', 'c', 'c2', 'd', 'e', 'e2', 'e3', 'f']
+    const at = ids.map((id) => setup.indexOf(`\n**4.V.${id} — `))
+    ids.forEach((id, i) => expect(at[i], `4.V.${id} not found`).toBeGreaterThan(0))
+    expect([...at].sort((x, y) => x - y), 'mutation: a 4.V section out of the order of its name').toEqual(at)
+  })
+})

@@ -4624,6 +4624,208 @@ if [ -n "$SANITIZER_SRC" ]; then
 fi
 ```
 
+**4.V.c2 — Register project-scope MCP (committable `.mcp.json`) (CAP-48)**
+
+When the dev chose **[2] Project scope** at install time, `scripts/install.sh`
+wrote `project` to `$HOME/.rsct/mcp-scope`. This step materializes that choice
+as a committable `.mcp.json` in the project root, so the whole team shares the
+`rsct` MCP registration via git (each teammate still needs `rsct-mcp` on their
+PATH — i.e. they ran the installer). For `user` / `skip` / absent, this step is
+a no-op — a user-scope registration already resolves in every project.
+
+Gate on `[ -n "$SANITIZER_SRC" ]` (rsct-mcp available, from 4.V.a) AND the flag.
+
+> ▶ Run from a file (execution mandate, rule 6).
+
+```bash
+echo "  CHECKPOINT: Phase 4.V.c2 evaluating project-scope MCP registration"
+# Guard the read with [ -f ] first: a `< missing` redirect prints "No such
+# file" to the shell's stderr BEFORE the command's own `2>/dev/null` applies,
+# so the bare redirect would leak noise when no install flag exists (e.g. the
+# prompt was run without scripts/install.sh).
+MCP_SCOPE=""
+[ -f "$HOME/.rsct/mcp-scope" ] && MCP_SCOPE="$(tr -d '\r' < "$HOME/.rsct/mcp-scope" | head -1)"
+if [ -n "$SANITIZER_SRC" ] && [ "$MCP_SCOPE" = "project" ]; then
+  MCP_JSON="$(pwd)/.mcp.json"
+  # EXCEPTION: structured merge required. Like the .claude/settings.json hook
+  # block (4.V.c), the rsct entry must nest into mcpServers.<name>, so a text
+  # splice cannot guarantee correct shape across dev-customized .mcp.json files.
+  # The server NAME "rsct" IS the marker (JSON has no comments) — see the
+  # `.mcp.json` marker convention in Phase 4.4b.
+  #
+  # The entry uses `args: []` (the form `claude mcp add` writes) — NO hardcoded
+  # path and NO `${workspaceFolder}` placeholder. CAP-49: an earlier version
+  # wrote `args:["--project-root","${workspaceFolder}"]`, but Claude Code does
+  # NOT expand that placeholder — the server received it literally and resolved
+  # it against its cwd (C:\Windows on WSL-from-Windows), reporting
+  # rsct_installed:false for EVERY user. With empty args the server auto-detects
+  # the root (cwd / CLAUDE_PROJECT_DIR), which is also what keeps the committed
+  # file portable for the team (no machine-specific path). Idempotent by key,
+  # and it MIGRATES a stale CAP-48 entry whose args still carry the placeholder.
+  node -e '
+    const fs = require("fs");
+    const target = process.argv[1];
+    let cfg = {};
+    if (fs.existsSync(target)) {
+      // #12: tolerate a UTF-8 BOM — see 4.V.c. This block exits 1 on a parse
+      // failure, so a BOM-prefixed .mcp.json aborted the install mid-run.
+      try {
+        var raw = fs.readFileSync(target, "utf8");
+        if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
+        cfg = JSON.parse(raw);
+      }
+      catch (e) { console.error("ERROR: " + target + " is malformed JSON — the developer fixes it in their own editor, then re-runs /rsct-setup."); process.exit(1); }
+    }
+    cfg.mcpServers = cfg.mcpServers || {};
+    const existing = cfg.mcpServers.rsct;
+    const argsArr = existing && Array.isArray(existing.args) ? existing.args : [];
+    const stale = argsArr.some(a => typeof a === "string" && (a.indexOf("${") !== -1 || a === "--project-root"));
+    if (existing && !stale) {
+      console.log("  .mcp.json already registers rsct (project scope) — no change.");
+    } else if (existing && stale) {
+      cfg.mcpServers.rsct = { ...existing, args: [] };
+      fs.writeFileSync(target, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+      console.log("  migrated .mcp.json: dropped the broken ${workspaceFolder} arg (CAP-49) — commit the change.");
+    } else {
+      cfg.mcpServers.rsct = { command: "rsct-mcp", args: [] };
+      fs.writeFileSync(target, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+      console.log("  registered rsct in .mcp.json (project scope) — commit it to share with your team.");
+    }
+  ' "$MCP_JSON"
+  # --- #73: approve the entry for THIS project --------------------------------
+  # A project .mcp.json does NOT spawn until the project has approved it —
+  # measured: `claude mcp list` reports "⏸ Pending approval" until then, and the
+  # server never runs. So the file written above is inert on its own, and the
+  # old "restart Claude Code → connected" promise skipped a step that does not
+  # exist anywhere in the docs.
+  #
+  # The approval lives in <project>/.claude/settings.local.json. That is the
+  # host's OWN location: measured, the host migrates any legacy
+  # `projects[...].enabledMcpjsonServers` out of ~/.claude.json INTO this file
+  # and then deletes the legacy key (migrateEnableAllProjectMcpServersToSettings).
+  # Writing the host's global config instead would therefore be undone at the
+  # next host boot, would re-run forever because the idempotency check stops
+  # matching, and would make the host materialise this very file inside the
+  # dev's repo anyway. Measured end to end with the real binary:
+  #     no approval                      -> rsct: rsct-mcp - ⏸ Pending approval
+  #     + enabledMcpjsonServers:["rsct"] -> rsct: rsct-mcp - ✔ Connected
+  #     second boot                      -> still Connected, file byte-identical
+  #
+  # EXCEPTION: structured merge required — same rationale as the
+  # .claude/settings.json hook block (4.V.c). The key nests under a JSON object
+  # the dev may already own, so a text splice cannot guarantee shape. This file
+  # is small, local and RSCT-adjacent — NOT the host's 70 KB global config.
+  #
+  # NARROW: only the "rsct" name, and never over an explicit refusal — the host
+  # checks disabledMcpjsonServers FIRST and it wins, so a dev who answered "no"
+  # here keeps that answer and is told why.
+  SETTINGS_LOCAL="$(pwd)/.claude/settings.local.json"
+  # B1 (field-report), same rule as :3602 and :3692: RELATIVE mkdir, because
+  # `mkdir -p` walking a UNC mount root (//wsl.localhost/...) is hostile while
+  # node reads and writes the absolute path fine. Guarded, so a failure stops
+  # here instead of surfacing as a confusing node error two lines down.
+  mkdir -p ".claude" || { echo "  ⚠ ERROR: cannot create .claude" >&2; exit 1; }
+  # `if node -e`, not a bare statement: the refusal arms below exit 1, and the
+  # follow-up notes must not tell the developer their teammates are all set when
+  # nothing was approved. (The notes are also the only stdout evidence a test
+  # has that this succeeded — the refusals go to stderr, as errors should.)
+  if node -e '
+    const fs = require("fs");
+    const target = process.argv[1];
+    let cfg = {};
+    if (fs.existsSync(target)) {
+      try {
+        var raw = fs.readFileSync(target, "utf8");
+        if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
+        cfg = raw.trim() ? JSON.parse(raw) : {};
+      }
+      catch (e) { console.error("ERROR: " + target + " is malformed JSON — the developer fixes it in their own editor, then re-runs /rsct-setup."); process.exit(1); }
+    }
+    // `null`, `[]`, `"x"` and `42` are all VALID JSON that survive the parse
+    // above. Without this guard: null threw a raw TypeError (aborting the phase
+    // with a stack trace instead of the friendly message), and the other three
+    // silently dropped the assignment in sloppy mode, wrote the primitive back
+    // unchanged, and printed "approved rsct for this project" for an approval
+    // that never landed — the report-success-for-nothing class this whole issue
+    // is about.
+    if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) {
+      console.error("ERROR: " + target + " is valid JSON but not an object — the developer fixes it in their own editor, then re-runs /rsct-setup.");
+      process.exit(1);
+    }
+    const disabled = Array.isArray(cfg.disabledMcpjsonServers) ? cfg.disabledMcpjsonServers : [];
+    if (disabled.indexOf("rsct") !== -1) {
+      console.log("  .claude/settings.local.json records that you REJECTED rsct here — left as is.");
+      console.log("    The rejection wins over any approval. Remove it from disabledMcpjsonServers to enable.");
+      process.exit(0);
+    }
+    const enabled = Array.isArray(cfg.enabledMcpjsonServers) ? cfg.enabledMcpjsonServers : [];
+    if (enabled.indexOf("rsct") !== -1) {
+      console.log("  .mcp.json already approved for this project — no change.");
+      process.exit(0);
+    }
+    cfg.enabledMcpjsonServers = enabled.concat(["rsct"]);
+    fs.writeFileSync(target, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+    // Post-mutation sanity check (CLAUDE.md regra-mae #3). This block is the one
+    // new WRITE that #73 adds, and it was also the only one not reading its own
+    // result back. A read-only .claude/, an EPERM, or a Windows AV lock would
+    // otherwise print success for a file that never changed.
+    // DELIBERATELY UNTESTED — provoking a write failure portably (read-only dir
+    // on three OSes, EPERM, an AV lock) is not something a fixture can do
+    // honestly, so no case turns red if these four lines are deleted. They are
+    // the only thing standing between a silent write failure and the installer
+    // telling the developer their project is approved when it is not.
+    const back = JSON.parse(fs.readFileSync(target, "utf8"));
+    if (!Array.isArray(back.enabledMcpjsonServers) || back.enabledMcpjsonServers.indexOf("rsct") === -1) {
+      console.error("ERROR: wrote " + target + " but rsct is not in enabledMcpjsonServers — inspect it manually.");
+      process.exit(1);
+    }
+    console.log("  approved rsct for this project (.claude/settings.local.json).");
+  ' "$SETTINGS_LOCAL"; then
+    echo "    Note: each teammate still needs rsct-mcp installed (binary on PATH),"
+    echo "    and each approves it once on their own machine — .claude/settings.local.json"
+    echo "    is per-developer and gitignored, so the approval never travels with the repo."
+  else
+    echo "    ⚠ rsct was NOT approved for this project — see the error above."
+    echo "      The committed .mcp.json is written, but the server will show as"
+    echo "      '⏸ Pending approval' until you fix that file or approve it in the IDE."
+  fi
+elif [ -n "$SANITIZER_SRC" ]; then
+  # CAP-50 (audit #3): scope is not 'project'. If a committed project .mcp.json
+  # already registers rsct (a teammate set it up, or this dev switched scope),
+  # do NOT touch it — it is shared via git; rewriting/removing it here would
+  # surprise the team or dirty the tree. Just inform. (A stale ${workspaceFolder}
+  # arg is harmless at runtime — the server sanitizes it, CAP-49 — and a
+  # project-scope re-run or /rsct-uninstall will migrate/remove it.)
+  MCP_JSON="$(pwd)/.mcp.json"
+  if [ -f "$MCP_JSON" ] && grep -q '"rsct"' "$MCP_JSON" 2>/dev/null; then
+    echo "  Phase 4.V.c2: MCP scope is '${MCP_SCOPE:-unset}', but this project has a committed"
+    echo "    .mcp.json registering rsct (project scope). Leaving it intact (shared via git)."
+    echo "    Run /rsct-uninstall to remove it, or re-run setup with project scope to refresh it."
+  else
+    echo "  Phase 4.V.c2: MCP scope is '${MCP_SCOPE:-unset}' (not project) — .mcp.json not written."
+  fi
+fi
+```
+
+The `.mcp.json` is meant to be **committed** (team sharing). The RSCT
+`.gitignore` block (Phase 4.4b) does NOT list `.mcp.json`, so it stays
+trackable. (The framework repo's own `.gitignore` ignores its dev `.mcp.json`,
+but that is the framework repo — not a target project.)
+
+The **approval** is the opposite: `.claude/settings.local.json` is per-developer
+and Phase 4.4b now gitignores it (with a backfill for blocks written before
+#73). Registration is shared via git; approving a server to run on your own
+machine is not a decision to share.
+
+**What this does NOT do (#73).** Approval happens *here*, when setup runs — so
+a project that was set up **before** the machine switched to project scope is
+corrected on its **next `/rsct-setup`**, not by the installer. In practice that
+run is required anyway: `.mcp.json` is only written when the marker reads
+`project` (the gate at the top of this phase), so a machine that was in `user`
+scope has no `.mcp.json` in any project to approve in the first place. The
+installer says so on screen and lists the projects that need it. Do not describe
+the switch as fully automatic for existing projects — it is not.
+
 **4.V.d — Install the PreToolUse edit-scope guard (plan-lifecycle-v2)**
 
 The `edit-scope-guard.js` script ships in the SAME `rsct-mcp`
@@ -5380,208 +5582,6 @@ else
   esac
 fi
 ```
-
-**4.V.c2 — Register project-scope MCP (committable `.mcp.json`) (CAP-48)**
-
-When the dev chose **[2] Project scope** at install time, `scripts/install.sh`
-wrote `project` to `$HOME/.rsct/mcp-scope`. This step materializes that choice
-as a committable `.mcp.json` in the project root, so the whole team shares the
-`rsct` MCP registration via git (each teammate still needs `rsct-mcp` on their
-PATH — i.e. they ran the installer). For `user` / `skip` / absent, this step is
-a no-op — a user-scope registration already resolves in every project.
-
-Gate on `[ -n "$SANITIZER_SRC" ]` (rsct-mcp available, from 4.V.a) AND the flag.
-
-> ▶ Run from a file (execution mandate, rule 6).
-
-```bash
-echo "  CHECKPOINT: Phase 4.V.c2 evaluating project-scope MCP registration"
-# Guard the read with [ -f ] first: a `< missing` redirect prints "No such
-# file" to the shell's stderr BEFORE the command's own `2>/dev/null` applies,
-# so the bare redirect would leak noise when no install flag exists (e.g. the
-# prompt was run without scripts/install.sh).
-MCP_SCOPE=""
-[ -f "$HOME/.rsct/mcp-scope" ] && MCP_SCOPE="$(tr -d '\r' < "$HOME/.rsct/mcp-scope" | head -1)"
-if [ -n "$SANITIZER_SRC" ] && [ "$MCP_SCOPE" = "project" ]; then
-  MCP_JSON="$(pwd)/.mcp.json"
-  # EXCEPTION: structured merge required. Like the .claude/settings.json hook
-  # block (4.V.c), the rsct entry must nest into mcpServers.<name>, so a text
-  # splice cannot guarantee correct shape across dev-customized .mcp.json files.
-  # The server NAME "rsct" IS the marker (JSON has no comments) — see the
-  # `.mcp.json` marker convention in Phase 4.4b.
-  #
-  # The entry uses `args: []` (the form `claude mcp add` writes) — NO hardcoded
-  # path and NO `${workspaceFolder}` placeholder. CAP-49: an earlier version
-  # wrote `args:["--project-root","${workspaceFolder}"]`, but Claude Code does
-  # NOT expand that placeholder — the server received it literally and resolved
-  # it against its cwd (C:\Windows on WSL-from-Windows), reporting
-  # rsct_installed:false for EVERY user. With empty args the server auto-detects
-  # the root (cwd / CLAUDE_PROJECT_DIR), which is also what keeps the committed
-  # file portable for the team (no machine-specific path). Idempotent by key,
-  # and it MIGRATES a stale CAP-48 entry whose args still carry the placeholder.
-  node -e '
-    const fs = require("fs");
-    const target = process.argv[1];
-    let cfg = {};
-    if (fs.existsSync(target)) {
-      // #12: tolerate a UTF-8 BOM — see 4.V.c. This block exits 1 on a parse
-      // failure, so a BOM-prefixed .mcp.json aborted the install mid-run.
-      try {
-        var raw = fs.readFileSync(target, "utf8");
-        if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
-        cfg = JSON.parse(raw);
-      }
-      catch (e) { console.error("ERROR: " + target + " is malformed JSON — the developer fixes it in their own editor, then re-runs /rsct-setup."); process.exit(1); }
-    }
-    cfg.mcpServers = cfg.mcpServers || {};
-    const existing = cfg.mcpServers.rsct;
-    const argsArr = existing && Array.isArray(existing.args) ? existing.args : [];
-    const stale = argsArr.some(a => typeof a === "string" && (a.indexOf("${") !== -1 || a === "--project-root"));
-    if (existing && !stale) {
-      console.log("  .mcp.json already registers rsct (project scope) — no change.");
-    } else if (existing && stale) {
-      cfg.mcpServers.rsct = { ...existing, args: [] };
-      fs.writeFileSync(target, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      console.log("  migrated .mcp.json: dropped the broken ${workspaceFolder} arg (CAP-49) — commit the change.");
-    } else {
-      cfg.mcpServers.rsct = { command: "rsct-mcp", args: [] };
-      fs.writeFileSync(target, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-      console.log("  registered rsct in .mcp.json (project scope) — commit it to share with your team.");
-    }
-  ' "$MCP_JSON"
-  # --- #73: approve the entry for THIS project --------------------------------
-  # A project .mcp.json does NOT spawn until the project has approved it —
-  # measured: `claude mcp list` reports "⏸ Pending approval" until then, and the
-  # server never runs. So the file written above is inert on its own, and the
-  # old "restart Claude Code → connected" promise skipped a step that does not
-  # exist anywhere in the docs.
-  #
-  # The approval lives in <project>/.claude/settings.local.json. That is the
-  # host's OWN location: measured, the host migrates any legacy
-  # `projects[...].enabledMcpjsonServers` out of ~/.claude.json INTO this file
-  # and then deletes the legacy key (migrateEnableAllProjectMcpServersToSettings).
-  # Writing the host's global config instead would therefore be undone at the
-  # next host boot, would re-run forever because the idempotency check stops
-  # matching, and would make the host materialise this very file inside the
-  # dev's repo anyway. Measured end to end with the real binary:
-  #     no approval                      -> rsct: rsct-mcp - ⏸ Pending approval
-  #     + enabledMcpjsonServers:["rsct"] -> rsct: rsct-mcp - ✔ Connected
-  #     second boot                      -> still Connected, file byte-identical
-  #
-  # EXCEPTION: structured merge required — same rationale as the
-  # .claude/settings.json hook block (4.V.c). The key nests under a JSON object
-  # the dev may already own, so a text splice cannot guarantee shape. This file
-  # is small, local and RSCT-adjacent — NOT the host's 70 KB global config.
-  #
-  # NARROW: only the "rsct" name, and never over an explicit refusal — the host
-  # checks disabledMcpjsonServers FIRST and it wins, so a dev who answered "no"
-  # here keeps that answer and is told why.
-  SETTINGS_LOCAL="$(pwd)/.claude/settings.local.json"
-  # B1 (field-report), same rule as :3602 and :3692: RELATIVE mkdir, because
-  # `mkdir -p` walking a UNC mount root (//wsl.localhost/...) is hostile while
-  # node reads and writes the absolute path fine. Guarded, so a failure stops
-  # here instead of surfacing as a confusing node error two lines down.
-  mkdir -p ".claude" || { echo "  ⚠ ERROR: cannot create .claude" >&2; exit 1; }
-  # `if node -e`, not a bare statement: the refusal arms below exit 1, and the
-  # follow-up notes must not tell the developer their teammates are all set when
-  # nothing was approved. (The notes are also the only stdout evidence a test
-  # has that this succeeded — the refusals go to stderr, as errors should.)
-  if node -e '
-    const fs = require("fs");
-    const target = process.argv[1];
-    let cfg = {};
-    if (fs.existsSync(target)) {
-      try {
-        var raw = fs.readFileSync(target, "utf8");
-        if (raw.charCodeAt(0) === 65279) raw = raw.slice(1);
-        cfg = raw.trim() ? JSON.parse(raw) : {};
-      }
-      catch (e) { console.error("ERROR: " + target + " is malformed JSON — the developer fixes it in their own editor, then re-runs /rsct-setup."); process.exit(1); }
-    }
-    // `null`, `[]`, `"x"` and `42` are all VALID JSON that survive the parse
-    // above. Without this guard: null threw a raw TypeError (aborting the phase
-    // with a stack trace instead of the friendly message), and the other three
-    // silently dropped the assignment in sloppy mode, wrote the primitive back
-    // unchanged, and printed "approved rsct for this project" for an approval
-    // that never landed — the report-success-for-nothing class this whole issue
-    // is about.
-    if (cfg === null || typeof cfg !== "object" || Array.isArray(cfg)) {
-      console.error("ERROR: " + target + " is valid JSON but not an object — the developer fixes it in their own editor, then re-runs /rsct-setup.");
-      process.exit(1);
-    }
-    const disabled = Array.isArray(cfg.disabledMcpjsonServers) ? cfg.disabledMcpjsonServers : [];
-    if (disabled.indexOf("rsct") !== -1) {
-      console.log("  .claude/settings.local.json records that you REJECTED rsct here — left as is.");
-      console.log("    The rejection wins over any approval. Remove it from disabledMcpjsonServers to enable.");
-      process.exit(0);
-    }
-    const enabled = Array.isArray(cfg.enabledMcpjsonServers) ? cfg.enabledMcpjsonServers : [];
-    if (enabled.indexOf("rsct") !== -1) {
-      console.log("  .mcp.json already approved for this project — no change.");
-      process.exit(0);
-    }
-    cfg.enabledMcpjsonServers = enabled.concat(["rsct"]);
-    fs.writeFileSync(target, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-    // Post-mutation sanity check (CLAUDE.md regra-mae #3). This block is the one
-    // new WRITE that #73 adds, and it was also the only one not reading its own
-    // result back. A read-only .claude/, an EPERM, or a Windows AV lock would
-    // otherwise print success for a file that never changed.
-    // DELIBERATELY UNTESTED — provoking a write failure portably (read-only dir
-    // on three OSes, EPERM, an AV lock) is not something a fixture can do
-    // honestly, so no case turns red if these four lines are deleted. They are
-    // the only thing standing between a silent write failure and the installer
-    // telling the developer their project is approved when it is not.
-    const back = JSON.parse(fs.readFileSync(target, "utf8"));
-    if (!Array.isArray(back.enabledMcpjsonServers) || back.enabledMcpjsonServers.indexOf("rsct") === -1) {
-      console.error("ERROR: wrote " + target + " but rsct is not in enabledMcpjsonServers — inspect it manually.");
-      process.exit(1);
-    }
-    console.log("  approved rsct for this project (.claude/settings.local.json).");
-  ' "$SETTINGS_LOCAL"; then
-    echo "    Note: each teammate still needs rsct-mcp installed (binary on PATH),"
-    echo "    and each approves it once on their own machine — .claude/settings.local.json"
-    echo "    is per-developer and gitignored, so the approval never travels with the repo."
-  else
-    echo "    ⚠ rsct was NOT approved for this project — see the error above."
-    echo "      The committed .mcp.json is written, but the server will show as"
-    echo "      '⏸ Pending approval' until you fix that file or approve it in the IDE."
-  fi
-elif [ -n "$SANITIZER_SRC" ]; then
-  # CAP-50 (audit #3): scope is not 'project'. If a committed project .mcp.json
-  # already registers rsct (a teammate set it up, or this dev switched scope),
-  # do NOT touch it — it is shared via git; rewriting/removing it here would
-  # surprise the team or dirty the tree. Just inform. (A stale ${workspaceFolder}
-  # arg is harmless at runtime — the server sanitizes it, CAP-49 — and a
-  # project-scope re-run or /rsct-uninstall will migrate/remove it.)
-  MCP_JSON="$(pwd)/.mcp.json"
-  if [ -f "$MCP_JSON" ] && grep -q '"rsct"' "$MCP_JSON" 2>/dev/null; then
-    echo "  Phase 4.V.c2: MCP scope is '${MCP_SCOPE:-unset}', but this project has a committed"
-    echo "    .mcp.json registering rsct (project scope). Leaving it intact (shared via git)."
-    echo "    Run /rsct-uninstall to remove it, or re-run setup with project scope to refresh it."
-  else
-    echo "  Phase 4.V.c2: MCP scope is '${MCP_SCOPE:-unset}' (not project) — .mcp.json not written."
-  fi
-fi
-```
-
-The `.mcp.json` is meant to be **committed** (team sharing). The RSCT
-`.gitignore` block (Phase 4.4b) does NOT list `.mcp.json`, so it stays
-trackable. (The framework repo's own `.gitignore` ignores its dev `.mcp.json`,
-but that is the framework repo — not a target project.)
-
-The **approval** is the opposite: `.claude/settings.local.json` is per-developer
-and Phase 4.4b now gitignores it (with a backfill for blocks written before
-#73). Registration is shared via git; approving a server to run on your own
-machine is not a decision to share.
-
-**What this does NOT do (#73).** Approval happens *here*, when setup runs — so
-a project that was set up **before** the machine switched to project scope is
-corrected on its **next `/rsct-setup`**, not by the installer. In practice that
-run is required anyway: `.mcp.json` is only written when the marker reads
-`project` (the gate at the top of this phase), so a machine that was in `user`
-scope has no `.mcp.json` in any project to approve in the first place. The
-installer says so on screen and lists the projects that need it. Do not describe
-the switch as fully automatic for existing projects — it is not.
 
 **4.V.f — Verify**
 
