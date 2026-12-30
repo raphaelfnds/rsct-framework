@@ -8599,13 +8599,21 @@ those files. Keyed by module and symbol; restatements of what the code says were
   which reads the mount table once per user region.
 - The parent of the run folder (the system temp folder) is the first entry of `GIT_CEILING_DIRECTORIES`.
   Measured on git 2.34.1: with the working directory equal to the ceiling itself, git still climbs and finds
-  the repository above; one level below, it stops. So the ceiling is never a test folder, not even the run
-  folder, which is `tmpdir()` on Windows and the working directory of the tests that use `tmpdir()` itself
-  (`governance-cli`, `test-git-isolation`, `dist-standalone`). It goes first because an empty entry in the
-  user's value turns off symlink resolution for the entries after it (`/var` → `/private/var` on macOS), the
-  order `governance-source.ts` also uses. The global setup refuses to start when
+  the repository above; one level below, it stops. That is the documented behaviour, not a defect of one
+  version: `man git` says the list "will not exclude the current working directory". So the ceiling is never
+  a test folder, not even the run folder, which is `tmpdir()` on Windows and the working directory of the
+  tests that use `tmpdir()` itself (`governance-cli`, `test-git-isolation`, `dist-standalone`). It goes first
+  because an empty entry in the user's value turns off symlink resolution for the entries after it (`/var` →
+  `/private/var` on macOS), the order `governance-source.ts` also uses. The global setup refuses to start when
   `git rev-parse --show-toplevel` answers from the run folder; measured with `TMPDIR` inside a scratch
   repository, the run folder as the ceiling makes it refuse.
+- Run without the global setup (`RSCT_TEST_RUN` unset), the setup file takes the system temp folder as its
+  base and puts first the parent of the folder `tmpdir()` then returns: the base on Linux and macOS, where
+  `tmpdir()` is the file's folder, and the parent of the base on Windows, where `tmpdir()` is the base itself.
+  Before this, the Windows path put the ceiling at `tmpdir()` and git climbed from it. `vitest.config.ts`
+  always declares the global setup, so the suite never takes this path. Both paths live in `enterFileFolder`
+  (`tests/sandbox.ts`), which takes the platform as an argument, so `sandbox.test.ts` checks the Windows
+  branch on every OS against a scratch repository.
 - Why a global setup and not only the per-file hook: vitest 4 runs each test file in its own process, and the
   setup file's `afterAll` does not run for a file whose tests are all skipped (`describe.skip`, only `it.skip`
   or `it.todo`), a file that fails to import, or a file whose own `afterAll` throws; `process.on('exit')`
