@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve, delimiter } from 'node:path'
 import { bashAvailable, repoRoot } from './lib/bash-lint.js'
 import { bashBin } from './lib/resolve-bash.js'
+import { overlayEnv } from './lib/env.js'
 
 const BASH = bashAvailable()
 
@@ -45,14 +46,6 @@ interface RunOpts {
   cwd?: string
   input?: string
   timeoutMs?: number
-}
-
-type Env = Record<string, string | undefined>
-
-function overlayEnv(base: Env, overrides: Env): Env {
-  const replaced = new Set(Object.keys(overrides).map((key) => key.toLowerCase()))
-  const kept = Object.entries(base).filter(([key]) => !replaced.has(key.toLowerCase()))
-  return { ...Object.fromEntries(kept), ...overrides }
 }
 
 const inheritedPath = () =>

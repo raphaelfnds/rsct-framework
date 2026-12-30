@@ -25,10 +25,12 @@ import {
   type LoadContextOutput,
 } from '../../src/tools/load-context.js'
 import { statusHandler, type StatusOutput } from '../../src/tools/status.js'
+import { fixtureCopy } from '../sandbox.js'
 
-const SAMPLE_RSCT = resolve(__dirname, '..', 'fixtures', 'sample-rsct')
-const NO_RSCT = resolve(__dirname, '..', 'fixtures', 'no-rsct')
-const RSCT_NO_BRANCH_KEY = resolve(__dirname, '..', 'fixtures', 'sample-rsct-universe')
+const FIXTURES = fixtureCopy()
+const SAMPLE_RSCT = resolve(FIXTURES, 'sample-rsct')
+const NO_RSCT = resolve(FIXTURES, 'no-rsct')
+const RSCT_NO_BRANCH_KEY = resolve(FIXTURES, 'sample-rsct-universe')
 
 describe('rsct_load_context', () => {
   it('returns a structured snapshot for an rsct project', async () => {

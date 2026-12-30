@@ -14,7 +14,7 @@ const ISSUES_SHOWN = 10
 export interface ImpactDoc {
   path: string
   name: string
-  globs: string[]
+  globs: string[];
   in_working_tree: boolean
   at_head: boolean
   working_unreadable: boolean

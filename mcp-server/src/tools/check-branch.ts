@@ -26,7 +26,7 @@ export const checkBranchInputSchema = z
 export type CheckBranchInput = z.infer<typeof checkBranchInputSchema>
 
 export interface CheckBranchOutput {
-  rsct_installed: boolean
+  rsct_installed: boolean;
   in_git_repo: boolean
   branch: string | null
   is_protected: boolean
@@ -85,7 +85,7 @@ export async function checkBranchHandler(rawInput: unknown): Promise<CheckBranch
 }
 
 interface HintInputs {
-  rsct_installed: boolean
+  rsct_installed: boolean;
   in_git_repo: boolean
   branch: string | null
   is_protected: boolean

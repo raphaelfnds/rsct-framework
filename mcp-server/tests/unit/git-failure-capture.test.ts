@@ -93,7 +93,8 @@ describe('a git read that fails keeps what git said', () => {
     expect(detail).toContain('…"')
     expect(detail).toContain('git ls-tree -r --name-only --full-tree …')
     expect(detail).toContain(said)
-    expect(detail.length).toBeLessThan(400)
+    expect(detail).toContain(`(in ${root})`)
+    expect(detail.split(root).join('').length, 'mutation: CAPTURED_MESSAGE_MAX raised from 200 to 250').toBeLessThan(300)
     expect(detail).not.toContain('TAIL-BEYOND-THE-CAP')
   })
 

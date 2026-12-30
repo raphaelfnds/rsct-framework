@@ -1,7 +1,7 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { resolveProjectRoot } from '../lib/project-root.js'
-import { readGitState, readWorktreeInfo, type WorktreeInfo } from '../lib/git.js'
+import { readGitState, readWorktreeInfo, type GitState, type WorktreeInfo } from '../lib/git.js'
 import { effectiveProtectedList } from '../lib/branch-protection.js'
 import {
   BOOTSTRAP_STALE_MS,
@@ -88,11 +88,11 @@ const MCP_VERSION = RSCT_MCP_VERSION
 
 export async function statusHandler(
   rawInput: unknown,
-  deps: { update?: UpdateOptions } = {},
+  deps: { update?: UpdateOptions; gitStateOverride?: GitState } = {},
 ): Promise<StatusOutput> {
   const input = statusInputSchema.parse(rawInput ?? {})
   const resolution = resolveProjectRoot(input.project_root)
-  const git = readGitState(resolution.root)
+  const git = deps.gitStateOverride ?? readGitState(resolution.root)
 
   const bootstrap: BootstrapRefresh | null = resolution.rsct_installed
     ? readThenStampBootstrap(resolution.root)
