@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll } from 'vitest'
 
-import { CHECKOUT, ceilingFor, describeChanges, guardMessage, guardedRoots, scrubEnv, snapshot } from './sandbox.js'
+import { CHECKOUT, describeChanges, enterFileFolder, guardMessage, guardedRoots, scrubEnv, snapshot } from './sandbox.js'
 
 process.env.RSCT_UPDATE_CHECK = 'off'
 
@@ -19,13 +19,7 @@ process.env.XDG_CONFIG_HOME = TEST_XDG_CONFIG_HOME
 
 scrubEnv(process.env)
 
-const run = process.env.RSCT_TEST_RUN
-const base = run ?? tmpdir()
-if (run === undefined) process.env.GIT_CEILING_DIRECTORIES = ceilingFor(base, process.env.GIT_CEILING_DIRECTORIES)
-const fileRoot = mkdtempSync(join(base, 't'))
-process.env.TMPDIR = fileRoot
-const nodeTemp = process.platform === 'win32' ? base : fileRoot
-for (const name of ['TEMP', 'TMP']) process.env[name] = nodeTemp
+const fileRoot = enterFileFolder(process.env, process.platform, tmpdir())
 
 function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string')

@@ -23,7 +23,7 @@ describe('vitest.config.ts — the run sandbox is wired in', () => {
     expect(config.test?.sequence?.hooks, 'mutation: sequence.hooks set, so the setup afterAll no longer runs last').toBeUndefined()
   })
 
-  it('runs this file inside its own folder of the run folder', () => {
+  it("gives this file its own TMPDIR in the run folder, TEMP and TMP for its platform, and the run folder's parent as the first ceiling", () => {
     const run = process.env.RSCT_TEST_RUN
     expect(run, 'mutation: the global setup never ran').toBeTruthy()
     expect(dirname(process.env.TMPDIR ?? ''), 'mutation: the per-file folder is not inside the run folder').toBe(run)
