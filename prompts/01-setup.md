@@ -568,33 +568,36 @@ rather than adding it.
    prose mention (`APP_KEY: a chave`) of the var name in docs.
 
 ### 1.9 — Universe local path
+Substitute `ORG_SLUG` from step 1.1 before running; the block strips a trailing
+`-<digits>` the way step 1.1 does (`acme-23` → `acme`).
+
 ```bash
 echo "  CHECKPOINT: Phase 1.9 executing canonical universe local-path probe"
-: "${ORG_SLUG:=[value from step 1.1]}"   # AI substitutes from 1.1; tests pre-set it
-# Strip a trailing -<digits> org suffix (e.g. "acme-23" → "acme"), mirroring
-# 02-canonical-source.md Phase 1.1, so an org-suffixed slug still discovers the
-# canonically-named universe (this is T1.d — Phase 1.9 previously probed only
-# "${ORG_SLUG}-universe" and missed e.g. "acme-universe" for org "acme-23").
+: "${ORG_SLUG:=[value from step 1.1]}"
 UNIVERSE_NAME=$(printf '%s' "$ORG_SLUG" | sed 's/-[0-9]*$//')
 for candidate in \
   "../${UNIVERSE_NAME}-universe" \
   "../${ORG_SLUG}-universe" \
   "../universe" \
   "$HOME/projetos/${UNIVERSE_NAME}-universe" \
+  "$HOME/projetos/${ORG_SLUG}-universe" \
   "$HOME/projects/${UNIVERSE_NAME}-universe" \
+  "$HOME/projects/${ORG_SLUG}-universe" \
   "$HOME/dev/${UNIVERSE_NAME}-universe" \
+  "$HOME/dev/${ORG_SLUG}-universe" \
   "$HOME/workspace/${UNIVERSE_NAME}-universe" \
-  "$HOME/projetos/${ORG_SLUG}-universe"; do
-  # Require the `.universe.json` marker (not just a dir) — mirrors the MCP
-  # `isUniverseDir`, so a same-named non-universe dir is not a false positive.
+  "$HOME/workspace/${ORG_SLUG}-universe"; do
   [ -d "$candidate" ] && [ -f "$candidate/.universe.json" ] && echo "FOUND: $candidate" && break
 done
 ```
 
-The inferred `${UNIVERSE_NAME}-universe` is probed FIRST (the canonical name wins),
-with `${ORG_SLUG}-universe` kept as a fallback for universes literally named with the
-org suffix. If a universe is FOUND here but the project is not yet linked to it (see
-Phase 1.10 / `canonical_source_added`), Phase 3 will OFFER to link it (T1.d).
+In `..` and in each folder under `$HOME`, the inferred `${UNIVERSE_NAME}-universe` comes
+before `${ORG_SLUG}-universe`, and `../universe` comes right after the two siblings: the
+order of `universeCandidates`, as rsct-mcp's resolver uses it when `.rsct.json` names no
+universe, and the same list as `02-canonical-source.md` Phase 1.2. A folder counts only
+when it holds `.universe.json`. If a universe is FOUND here but the project is not yet
+linked to it (see Phase 1.10 / `canonical_source_added`), Phase 3 will OFFER to link it
+(T1.d).
 
 ### 1.9b — Onboarding situation (orchestrator brain, DX-1)
 

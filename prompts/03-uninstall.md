@@ -620,7 +620,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 |---|---|---|---|---|---|
 | `read-only` | `01-setup.md: Phase 0 executing canonical universe-vs-app guard` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `01-setup.md: Phase 1.5 classifying the current CLAUDE.md (read-only)` | `read-only` | `none` | `bash/setup-claude-md.test.ts` | `-` |
-| `read-only` | `01-setup.md: Phase 1.9 executing canonical universe local-path probe` | `read-only` | `none` | `none` | `-` |
+| `read-only` | `01-setup.md: Phase 1.9 executing canonical universe local-path probe` | `read-only` | `none` | `bash/universe-probe.test.ts` | `-` |
 | `read-only` | `01-setup.md: Phase 1.10 reading the auditor switch (#166)` | `read-only` | `none` | `bash/auditor-switch.test.ts` | `-` |
 | `read-only` | `01-setup.md: Phase 3 resolving commit-message cap (ask-once, validated)` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `01-setup.md: Phase 3 resolving SQL dialect (ask-once, validated)` | `read-only` | `none` | `none` | `-` |
@@ -671,7 +671,7 @@ A file the server starts writing outside those two lists needs a row by hand.
 | `rsct` approval in `.claude/settings.local.json` | `01-setup.md: Phase 4.V.c2 evaluating project-scope MCP registration` | `remove` | `Phase 4.V.a3 scrubbing the project MCP approval` | `bash/block-smoke.test.ts` | `rsct approval in .claude/settings.local.json` |
 | `read-only` | `01-setup.md: Phase 5 scanning the diff and the new files for leaks (read-only)` | `read-only` | `none` | `bash/block-smoke.test.ts` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.1 executing canonical discovery probe (remote/org/app/universe identity)` | `read-only` | `none` | `none` | `-` |
-| `read-only` | `02-canonical-source.md: Phase 1.2 executing canonical universe local-path probe` | `read-only` | `none` | `none` | `-` |
+| `read-only` | `02-canonical-source.md: Phase 1.2 executing canonical universe local-path probe` | `read-only` | `none` | `bash/universe-probe.test.ts` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.3 executing canonical CLAUDE.md section detection` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.4 executing canonical remote-URL normalization` | `read-only` | `none` | `none` | `-` |
 | `read-only` | `02-canonical-source.md: Phase 1.5 executing canonical .rsct.json read-only inspection` | `read-only` | `none` | `none` | `-` |
