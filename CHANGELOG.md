@@ -12,6 +12,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The link step and setup look for a local universe where rsct-mcp does, in its order** (#173). The link step
+  (`02-canonical-source.md` Phase 1.2, run by `/rsct-universe` and by setup's link and create offers) took any
+  folder with the right name, even one without `.universe.json`, and then read its `CLAUDE.md` as the org's
+  protocol. It also missed the universe `04-init-universe.md` creates by default for an org whose name ends in
+  `-<digits>` (`~/projetos/acme-23-universe`), so creating a universe and linking it could end in "not found
+  locally". Setup's own probe (Phase 1.9) required the marker but looked in fewer places, in another order. Both
+  now probe the 11 places rsct-mcp's resolver probes when `.rsct.json` names no universe, in the same order, and
+  take only a folder that holds `.universe.json`. Two things you may notice: a folder with the right name and no
+  `.universe.json` now gives "not found" and the three options, where the link step used to stop in Phase 3.0, or
+  to link it when rsct-mcp was missing; and on a machine with two universes of the same org, both prompts now pick
+  the one rsct-mcp picks, so a `/rsct-setup` run on a linked project can ask about `universe.local` where it did
+  not before, or stop asking. The probe of `/rsct-universe` itself (`06-universe.md` Phase 1) did not change.
+
+### Measured — does the project memory fill the agent's context? (#195)
+
+Not answered yet, and nothing changes (ADR-069). In one real project, the 5 sessions whose `rsct_load_context`
+answers carried the project memory (2.32.0, memory on) never called `rsct_session_record` nor
+`rsct_memory_search`: no record was saved, so the two re-reads #195 suspects did not run. The numbers are counts,
+not weight or tokens, so they decide none of the results the issue lists. The next measurement needs sessions on
+2.33.0 or later, whose bootstrap names both tools, with records saved; #195 stays open.
+
 ## [2.33.2] - 2026-12-30
 
 ### Changed

@@ -78,23 +78,28 @@ Also check: `pom.xml` → `<artifactId>`, `package.json` → `name`, `README.md`
 **Store `ORG_SLUG`, `APP_NAME`, `UNIVERSE_NAME` — reuse in all subsequent steps.**
 
 ### 1.2 — Universe local path
-Use `ORG_SLUG` and `UNIVERSE_NAME` from step 1.1:
+Substitute `ORG_SLUG` from step 1.1 before running. The block derives `UNIVERSE_NAME`
+the way step 1.1 does, probes the candidates in the order rsct-mcp's resolver uses when
+`.rsct.json` names no universe (`universeCandidates`, the same list as `01-setup.md`
+Phase 1.9), and takes only a folder that holds `.universe.json`:
 
 ```bash
 echo "  CHECKPOINT: Phase 1.2 executing canonical universe local-path probe"
-# Values from step 1.1 — substitute before running
-ORG_SLUG="[from 1.1]"
-UNIVERSE_NAME="[from 1.1]"
-
+: "${ORG_SLUG:=[value from step 1.1]}"
+UNIVERSE_NAME=$(printf '%s' "$ORG_SLUG" | sed 's/-[0-9]*$//')
 for candidate in \
   "../${UNIVERSE_NAME}-universe" \
   "../${ORG_SLUG}-universe" \
   "../universe" \
   "$HOME/projetos/${UNIVERSE_NAME}-universe" \
+  "$HOME/projetos/${ORG_SLUG}-universe" \
   "$HOME/projects/${UNIVERSE_NAME}-universe" \
+  "$HOME/projects/${ORG_SLUG}-universe" \
   "$HOME/dev/${UNIVERSE_NAME}-universe" \
-  "$HOME/workspace/${UNIVERSE_NAME}-universe"; do
-  [ -d "$candidate" ] && echo "FOUND: $candidate" && break
+  "$HOME/dev/${ORG_SLUG}-universe" \
+  "$HOME/workspace/${UNIVERSE_NAME}-universe" \
+  "$HOME/workspace/${ORG_SLUG}-universe"; do
+  [ -d "$candidate" ] && [ -f "$candidate/.universe.json" ] && echo "FOUND: $candidate" && break
 done
 ```
 
@@ -197,13 +202,15 @@ Wait for explicit OK.
 
 **If universe not found locally**, offer 3 options to the developer:
 
-> "Universe `[UNIVERSE_NAME]-universe` not found locally. A universe is the shared
+> "Universe `[UNIVERSE_NAME]-universe` not found locally (nor `[ORG_SLUG]-universe`,
+> when the org name ends in `-<digits>`). A universe is the shared
 > source of governance + cross-repo contracts for your org — do you want one wired
 > to this project? Choose how:
 >
 > **1. Create it now (recommended for a new organization).**
 >    I will execute `prompts/04-init-universe.md` to bootstrap a skeleton
->    universe at `~/projects/[UNIVERSE_NAME]-universe/`. It creates governance
+>    universe in the folder it proposes, `~/projetos/[ORG_SLUG]-universe/` by
+>    default (you confirm the folder there). It creates governance
 >    document templates with TODOs, placeholder folders for applications
 >    and hosts, and a CLAUDE.md operational protocol. You fill the content
 >    over time.
