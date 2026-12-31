@@ -569,7 +569,8 @@ rather than adding it.
 
 ### 1.9 — Universe local path
 Substitute `ORG_SLUG` from step 1.1 before running; the block strips a trailing
-`-<digits>` the way step 1.1 does (`acme-23` → `acme`).
+`-<digits>` as `02-canonical-source.md` Phase 1.1 and rsct-mcp's `normalizeOrg` do
+(`acme-23` → `acme`).
 
 ```bash
 echo "  CHECKPOINT: Phase 1.9 executing canonical universe local-path probe"

@@ -79,9 +79,9 @@ Also check: `pom.xml` → `<artifactId>`, `package.json` → `name`, `README.md`
 
 ### 1.2 — Universe local path
 Substitute `ORG_SLUG` from step 1.1 before running. The block derives `UNIVERSE_NAME`
-the way step 1.1 does, probes the candidates in the order rsct-mcp's resolver uses
-(`universeCandidates`, the same list as `01-setup.md` Phase 1.9), and takes only a
-folder that holds `.universe.json`:
+the way step 1.1 does, probes the candidates in the order rsct-mcp's resolver uses when
+`.rsct.json` names no universe (`universeCandidates`, the same list as `01-setup.md`
+Phase 1.9), and takes only a folder that holds `.universe.json`:
 
 ```bash
 echo "  CHECKPOINT: Phase 1.2 executing canonical universe local-path probe"
