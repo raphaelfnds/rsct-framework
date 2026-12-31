@@ -6870,6 +6870,62 @@ Category E table and the manual fallback; `tests/bash/uninstall-scripts.test.ts`
 The ADR-064 limit on an auditor entry in an unreadable settings file narrows: 4.8 keeps the scripts while the file
 cannot be read.
 
+### ADR-069 — The project memory was measured in one project, and nothing changes yet (#195)
+
+**Status**: active. Records measured facts under ADR-059 and ADR-061; nothing changes.
+**Tags**: memory, measurement
+
+**Context**: #195 suspects that since 2.32.0 (#165) the project memory fills the agent's context: the last session
+record read again at every task, with no size cap, and up to seven always-whole files read whole after each search.
+It asks for a measurement before any change, and says what each result decides.
+MEASURED (2026-12-31, Linux; counts only, from the Claude Code transcripts of one real project with the memory on:
+10 main sessions from 2026-11-18 to 2026-12-30 in four folders of one repository, and 40 subagent transcripts; no
+content was kept):
+- `rsct_session_record`: 0 calls. `rsct_memory_search`: 0 calls. `rsct_load_context`: 258 distinct calls.
+- 54 `rsct_load_context` results carried `session_memory`, the first on 2026-12-28, in 5 sessions. All 54 carried
+  the hint that events are in no session record, with "Offer the developer rsct_session_record"; none carried "Read
+  it before you resume work", which needs a saved record (`sessionMemoryHints` in `tools/load-context.ts`).
+- The subagents called none of the three tools.
+- `.rsct/memory/` does not exist in the project's main folder, where the records of its linked worktrees go too; the
+  other three folders no longer exist.
+- An earlier count (2026-12-27, 9 sessions of the same project; shares of the bytes of tool results kept in the
+  transcripts, not tokens nor context): `Bash` 64.8%, `Read` 19.6%, the RSCT tools about 11%, `rsct_load_context`
+  1.5% (5 KB on average, 12 KB at most). The always-whole memory files were read whole 110 times (586 KB), none of
+  them after a search call.
+- In 2.32.0, the version the project ran, `rules/0-session-bootstrap.md` and
+  `memory-templates/feedback_session-bootstrap.md` named neither the search nor the record; both do since 2.33.0.
+  The description of `rsct_memory_search` already said to search "before you propose an approach" and to read the
+  always-whole files whole.
+
+INFERRED, not measured: the descriptions of the two memory tools may never have been in view, since an MCP tool
+loads on demand (ADR-067) and neither tool was called.
+
+**Decision**: nothing changes, and #195 stays open. The measurement decides none of the four results the issue
+lists: each speaks of weight or tokens, and these are counts. Items 1 and 2 of the issue did not run in the
+measured sessions: no record was saved, so none was read again, and no search was made. Measure again in sessions
+whose project `CLAUDE.md` shows the "Project memory" item of §0 (setup 2.33.0 or later; setup rewrites a rule
+section only when it proves the body is RSCT's, `01-setup.md` Phase 4.3b, so check that the item is there), with
+records saved. The issue's "Measure first" list applies then.
+
+**Direction**: unchanged. The agent reads nothing more and nothing less; no guard, gate or question changes.
+
+**Alternatives considered**:
+- The issue's option B now (the record handed over within the dialog's ceiling): it changes a path that did not run
+  once in the measured sessions, with nothing to compare it against.
+- Closing #195: the issue's own "Measure first" list is not done.
+
+**Not measured, by name**:
+- `/context` with the memory on and off, so the result "about the same with the memory on and off" cannot be read.
+- The size of a session record, its `### Events` lines and its reasons: no record exists.
+- Whole reads right after a search: no search was made. The cause of the 110 whole reads, whether the search
+  tool's description played a part, and the size of each always-whole file.
+- Reads of the `feedback_*` files (item 3 of the issue).
+- The split before and after 2.32.0 the issue asks for.
+- Whether the agent offered the record in chat: only tool calls were counted.
+- Another project, Windows, macOS and WSL.
+
+**Consequences**: no code. The next measurement needs sessions on 2.33.0 or later.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
