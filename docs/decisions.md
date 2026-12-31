@@ -6881,10 +6881,13 @@ It asks for a measurement before any change, and says what each result decides.
 MEASURED (2026-12-31, Linux; counts only, from the Claude Code transcripts of one real project with the memory on:
 10 main sessions from 2026-11-18 to 2026-12-30 in four folders of one repository, and 40 subagent transcripts; no
 content was kept):
+- The two memory tools exist since 2.32.0 (2026-12-20); the project's `.rsct.json` records 2.32.0, committed on
+  2026-12-23.
 - `rsct_session_record`: 0 calls. `rsct_memory_search`: 0 calls. `rsct_load_context`: 258 distinct calls.
-- 54 `rsct_load_context` results carried `session_memory`, the first on 2026-12-28, in 5 sessions. All 54 carried
-  the hint that events are in no session record, with "Offer the developer rsct_session_record"; none carried "Read
-  it before you resume work", which needs a saved record (`sessionMemoryHints` in `tools/load-context.ts`).
+- 54 `rsct_load_context` results carried `session_memory`, the first on 2026-12-28, in 5 sessions: in those the
+  two tools existed and were not called. All 54 carried the hint that events are in no session record, with "Offer
+  the developer rsct_session_record"; none carried "Read it before you resume work", which needs a saved record
+  (`sessionMemoryHints` in `tools/load-context.ts`).
 - The subagents called none of the three tools.
 - `.rsct/memory/` does not exist in the project's main folder, where the records of its linked worktrees go too; the
   other three folders no longer exist.
@@ -6892,8 +6895,8 @@ content was kept):
   transcripts, not tokens nor context): `Bash` 64.8%, `Read` 19.6%, the RSCT tools about 11%, `rsct_load_context`
   1.5% (5 KB on average, 12 KB at most). The always-whole memory files were read whole 110 times (586 KB), none of
   them after a search call.
-- In 2.32.0, the version the project ran, `rules/0-session-bootstrap.md` and
-  `memory-templates/feedback_session-bootstrap.md` named neither the search nor the record; both do since 2.33.0.
+- In 2.32.0, `rules/0-session-bootstrap.md` and `memory-templates/feedback_session-bootstrap.md` named neither the
+  search nor the record; both do since 2.33.0.
   The description of `rsct_memory_search` already said to search "before you propose an approach" and to read the
   always-whole files whole.
 
@@ -8482,7 +8485,8 @@ those files. Keyed by module and symbol; restatements of what the code says were
 - **The two bash probes copy that list (#173).** `01-setup.md` Phase 1.9 and
   `02-canonical-source.md` Phase 1.2 probe the 11 candidates the resolver builds when `.rsct.json`
   names no universe (basenames inferred, then raw; `includeOrgBlind` true), in its order. They take
-  a folder only when it holds `.universe.json`, as `isUniverseDir` does, and set the org with
+  a folder only when it holds a `.universe.json` file (`isUniverseDir` checks only that the name
+  exists), and set the org with
   `: "${ORG_SLUG:=…}"`, so a test can give it before the block. `tests/bash/universe-probe.test.ts`
   builds the candidates from `universeCandidates` and runs both blocks, so a change to the list or
   to either copy fails it. Both keep `../universe` on purpose, though pre-install discovery skips it

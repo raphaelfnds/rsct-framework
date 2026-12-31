@@ -29,11 +29,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Measured — does the project memory fill the agent's context? (#195)
 
-Not answered yet, and nothing changes (ADR-069). In one real project with the memory on, 10 sessions on 2.32.0
-never called `rsct_session_record` nor `rsct_memory_search`: no record was saved, so the two re-reads #195 suspects
-did not run, while `rsct_load_context` ran 258 times. The numbers are counts, not weight or tokens, so they decide
-none of the results the issue lists. The next measurement needs sessions on 2.33.0 or later, whose bootstrap names
-both tools, with records saved; #195 stays open.
+Not answered yet, and nothing changes (ADR-069). In one real project, the 5 sessions whose `rsct_load_context`
+answers carried the project memory (2.32.0, memory on) never called `rsct_session_record` nor
+`rsct_memory_search`: no record was saved, so the two re-reads #195 suspects did not run. The numbers are counts,
+not weight or tokens, so they decide none of the results the issue lists. The next measurement needs sessions on
+2.33.0 or later, whose bootstrap names both tools, with records saved; #195 stays open.
 
 ## [2.33.2] - 2026-12-30
 
