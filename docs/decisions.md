@@ -8418,12 +8418,21 @@ those files. Keyed by module and symbol; restatements of what the code says were
   diverges on a bare trailing dash). It neither trims nor lowercases: the resolver builds folder
   names from it and must keep the case; callers that need a case-insensitive match key fold
   themselves.
-- **Candidate order is load-bearing.** `universeCandidates` is the one list (same as
-  `02-canonical-source.md` Phase 1.2): siblings `../<base>-universe`, then the org-blind
-  `../universe`, then the `$HOME` folders. Appending `../universe` instead of placing it between
-  would flip a shipped precedence (a project with both `../universe` and
-  `$HOME/projetos/<org>-universe` resolves to the former). Pinned by a test, since nothing else in
-  the suite covers it.
+- **Candidate order is load-bearing.** `universeCandidates` is the one list: siblings
+  `../<base>-universe`, then the org-blind `../universe`, then each `$HOME` folder with every
+  basename. Appending `../universe` instead of placing it between would flip a shipped precedence
+  (a project with both `../universe` and `$HOME/projetos/<org>-universe` resolves to the former).
+  Pinned by a unit test.
+- **The two bash probes copy that list (#173).** `01-setup.md` Phase 1.9 and
+  `02-canonical-source.md` Phase 1.2 probe the 11 candidates the resolver builds when `.rsct.json`
+  names no universe (basenames inferred, then raw; `includeOrgBlind` true), in its order. They take
+  a folder only when it holds `.universe.json`, as `isUniverseDir` does, and set the org with
+  `: "${ORG_SLUG:=…}"`, so a test can give it before the block. `tests/bash/universe-probe.test.ts`
+  builds the candidates from `universeCandidates` and runs both blocks, so a change to the list or
+  to either copy fails it. Both keep `../universe` on purpose, though pre-install discovery skips it
+  (next item): they always did, `01-setup.md` routes its offers by the detector (Phase 1.9b), and
+  02 shows the path it found before the developer's OK. `/rsct-universe` has its own probe
+  (`06-universe.md` Phase 1), a different list that does not follow this one.
 - **Resolver and pre-install discovery share the list but differ on purpose** — do not make them
   symmetric: (1) `universe.local` bypasses the candidates in the resolver only (discovery has no
   config, and its branch is unreachable when `local` is set); (2) only the resolver has a
