@@ -656,7 +656,7 @@ describe('decideAgentHook — SendMessage while an auditor code is open', () => 
       clearAnchorCache()
       const out = decideAgentHook(message({ to: AGENT }), root, d())
       expect(refused(out), 'mutation: a git failure reads the records as another project and lets the message through').toBe(true)
-      expect(out.stderr).toContain('no record of this project names')
+      expect(out.stderr, 'mutation: the .git git could not read taken for a folder outside any repository').toContain(`a .git at ${root.replace(/\\/g, '/')} that git did not use`)
     } finally {
       chmodSync(join(root, '.git'), 0o755)
       clearAnchorCache()
@@ -713,7 +713,7 @@ describe('decideAgentHook — the markers in the project folder', () => {
     vi.stubEnv('GIT_DIR', join(root, '.git'))
     vi.stubEnv('GIT_WORK_TREE', root)
     clearAnchorCache()
-    expect(sameDirectory(anchorFor(inner).root, root), 'the hook anchors to the outer repository').toBe(true)
+    expect(anchorFor(inner), 'mutation: the hook anchors to the outer repository git named').toMatchObject({ status: 'unavailable', cause: 'unused_git' })
     const out = decideAgentHook(message({ to: AGENT }), inner, d())
     expect(refused(out), 'mutation: the hook lists only the anchor, so the message reaches the subagent').toBe(true)
     expect(out.stderr).toContain(waitingDir(inner))

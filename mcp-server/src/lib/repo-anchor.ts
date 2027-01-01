@@ -75,7 +75,7 @@ function resolution(projectRoot: string): Resolution {
 
 const NOT_A_REPOSITORY_DETAIL = 'not a git repository — no repository identity exists, so the shared anchors stay at the project root'
 
-const FAILURE_WORDS: Record<GitFailureCause, string> = {
+const FAILURE_WORDS: Record<Exclude<GitFailureCause, 'unused_git'>, string> = {
   git_failed: 'git failed',
   git_missing: 'git could not be started (is it installed and on the PATH?)',
   folder_missing: 'the folder does not exist',
@@ -84,15 +84,25 @@ const FAILURE_WORDS: Record<GitFailureCause, string> = {
   unexpected_answer: 'git answered in a form RSCT cannot read',
 }
 
-export function unconfirmedDetail(failure: GitFailure): string {
-  const said = failure.said === null ? '' : ` — git said: "${failure.said}"`
-  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said}`
+function failureWords(failure: GitFailure): string {
+  if (failure.cause !== 'unused_git') return FAILURE_WORDS[failure.cause]
+  const at = failure.at === undefined ? '' : ` at ${failure.at}`
+  return `a .git${at} that git did not use (git cannot read it, or it is not a repository)`
 }
 
-const SAFE_DIRECTORY_HINT = "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner."
+export function unconfirmedDetail(failure: GitFailure): string {
+  const said = failure.said === null ? '' : ` — git said: "${failure.said}"`
+  return `git could not confirm which repository this folder belongs to: ${failureWords(failure)}${said}`
+}
 
-export function trustHint(cause: GitFailureCause | null): string[] {
-  return cause === 'not_trusted' ? [SAFE_DIRECTORY_HINT] : []
+const FAILURE_HINTS: Partial<Record<GitFailureCause, string>> = {
+  not_trusted: "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner.",
+  unused_git: 'git passed over the .git named above: check whether that folder should be a repository and whether git can read it.',
+}
+
+export function failureHints(cause: GitFailureCause | null): string[] {
+  const hint = cause === null ? undefined : FAILURE_HINTS[cause]
+  return hint === undefined ? [] : [hint]
 }
 
 function unconfirmed(here: string, failure: GitFailure): RepositoryAnchor {
@@ -143,7 +153,7 @@ export function worktreeInfoFor(projectRoot: string): WorktreeInfo {
 export function unconfirmedHints(projectRoot: string): string[] {
   const anchor = anchorFor(projectRoot)
   if (anchor.status !== 'unavailable') return []
-  return [`⚠ ${anchor.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...trustHint(anchor.cause)]
+  return [`⚠ ${anchor.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...failureHints(anchor.cause)]
 }
 
 export function clearAnchorCache(): void {

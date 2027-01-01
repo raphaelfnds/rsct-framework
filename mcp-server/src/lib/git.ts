@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { runGitBuffer, runGitText, spawnGit } from './git-launch.js'
 import { canonicalPath, sameDirectory } from './canonical-path.js'
+import { checkNotARepoAnswer, checkRepoAnswer, type DiscoveryCheck, type Probe } from './git-discovery.js'
 
 export interface GitState {
   available: boolean
@@ -226,14 +227,14 @@ interface GitRead {
   code: string | null
 }
 
-function gitReadC(cwd: string, args: readonly string[], input?: string): GitRead {
+function gitReadC(cwd: string, args: readonly string[], input?: string, env?: NodeJS.ProcessEnv): GitRead {
   try {
     const stdout = runGitText(args, {
       cwd,
       input: input ?? '',
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: GIT_READ_TIMEOUT_MS,
-      env: { ...process.env, LC_ALL: 'C' },
+      env: env ?? { ...process.env, LC_ALL: 'C' },
       windowsHide: true,
       maxBuffer: GIT_READ_MAX_BUFFER,
     })
@@ -260,12 +261,12 @@ export function gitRepoStatus(projectRoot: string): GitRepoStatus {
   return notARepository(res) ? 'not_a_repo' : 'unknown'
 }
 
-export type GitFailureCause = 'git_failed' | 'git_missing' | 'folder_missing' | 'not_trusted' | 'no_work_tree' | 'unexpected_answer'
+export type GitFailureCause = 'git_failed' | 'git_missing' | 'folder_missing' | 'not_trusted' | 'no_work_tree' | 'unexpected_answer' | 'unused_git'
 
 export type RepositoryLayout =
   | { state: 'repo'; toplevel: string; gitDir: string; commonDir: string; isWorktree: boolean; name: string | null }
   | { state: 'not_a_repo' }
-  | { state: 'unknown'; cause: GitFailureCause; said: string | null }
+  | ({ state: 'unknown' } & GitFailure)
 
 const LAYOUT_ARGS: readonly string[] = ['rev-parse', '--is-inside-work-tree', '--git-dir', '--git-common-dir', '--show-toplevel']
 
@@ -289,6 +290,7 @@ function gitSaid(res: GitRead): string | null {
 export interface GitFailure {
   cause: GitFailureCause
   said: string | null
+  at?: string
 }
 
 function failureOf(res: GitRead): GitFailure {
@@ -301,22 +303,60 @@ function failedLayout(res: GitRead): RepositoryLayout {
   return { state: 'unknown', ...failureOf(res) }
 }
 
+const STOPS_AT_THE_FOLDER: readonly RegExp[] = [
+  /^fatal: detected dubious ownership in repository at /m,
+  /^fatal: invalid gitfile format: /m,
+  /^fatal: error opening '/m,
+  /^fatal: not a git repository: /m,
+  /^fatal: gitfile does not point to a valid repository: /m,
+  /^fatal: Expected git repo version /m,
+  /^fatal: unknown repository extension/m,
+]
+
+function envWithCeiling(ceiling: string | null): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name.toUpperCase() !== 'GIT_CEILING_DIRECTORIES' && name.toUpperCase() !== 'LC_ALL') env[name] = value
+  }
+  return { ...env, LC_ALL: 'C', ...(ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling }) }
+}
+
+function probeFolder(from: string, dir: string): Probe {
+  const up = dirname(dir)
+  const res = gitReadC(from, ['-C', dir, 'rev-parse', '--git-dir'], undefined, envWithCeiling(up === dir ? null : up))
+  if (res.ok) {
+    const lines = res.stdout.replace(/\r/g, '').replace(/\n$/, '').split('\n')
+    if (lines.length !== 1 || lines[0]!.length === 0) return { kind: 'failed', failure: { cause: 'unexpected_answer', said: null } }
+    return { kind: 'answered', gitDir: resolve(dir, lines[0]!) }
+  }
+  if (notARepository(res)) return { kind: 'skipped' }
+  if (res.status === 128 && STOPS_AT_THE_FOLDER.some((words) => words.test(res.stderr))) return { kind: 'stopped' }
+  return { kind: 'failed', failure: failureOf(res) }
+}
+
+function checkedLayout(check: DiscoveryCheck, layout: RepositoryLayout): RepositoryLayout {
+  return check.ok ? layout : { state: 'unknown', ...check.failure }
+}
+
 export function readRepositoryLayout(projectRoot: string): RepositoryLayout {
   if (!isDirectory(projectRoot)) return { state: 'unknown', cause: 'folder_missing', said: null }
   const res = gitReadC(projectRoot, LAYOUT_ARGS)
-  if (!res.ok) return notARepository(res) ? { state: 'not_a_repo' } : failedLayout(res)
+  const real = canonicalPath(projectRoot)
+  if (!res.ok) {
+    if (!notARepository(res)) return failedLayout(res)
+    return checkedLayout(checkNotARepoAnswer(real, res.stderr, (dir) => probeFolder(projectRoot, dir), process.env.GIT_CEILING_DIRECTORIES), { state: 'not_a_repo' })
+  }
   const unexpected: RepositoryLayout = { state: 'unknown', cause: 'unexpected_answer', said: null }
   const lines = res.stdout.replace(/\r/g, '').replace(/\n$/, '').split('\n')
   if (lines.length !== 4 || lines.some((line) => line.length === 0)) return unexpected
   if (lines[0] === 'false') return { state: 'unknown', cause: 'no_work_tree', said: null }
   if (lines[0] !== 'true') return unexpected
-  const real = canonicalPath(projectRoot)
   const gitDir = resolve(real, lines[1]!)
   const commonDir = resolve(real, lines[2]!)
   const toplevel = lines[3]!.replace(/\\/g, '/')
   if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected
   const isWorktree = !sameDirectory(gitDir, commonDir)
-  return { state: 'repo', toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null }
+  return checkedLayout(checkRepoAnswer(real, toplevel, gitDir), { state: 'repo', toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null })
 }
 
 export type MainWorktree = { ok: true; root: string } | ({ ok: false } & GitFailure)
