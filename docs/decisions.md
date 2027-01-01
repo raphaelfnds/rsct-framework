@@ -7068,6 +7068,13 @@ MEASURED (2027-01-01, Linux, git 2.34.1; a mount boundary in a tmpfs mounted in 
 - `lstatSync('<file>/.git', { throwIfNoEntry: false })` throws `ENOTDIR` (Node 26): the check counts it as an entry,
   as any error other than "does not exist".
 - One layout call costs about 1.65 ms.
+- On the GitHub runners (the CI of #213; Linux and macOS, a git newer than 2.34.1), git itself stops at a `.git` FIFO
+  met inside a repository: "fatal: not a regular file: '<path>/.git'", exit 128. RSCT then gives the refusal of git
+  with those words (`git_failed` on the server, `unavailable` with `GIT_SAID` in Phase 1.6, `unknown` in the setup
+  switch), not a `.git` passed over. The tests take the branch the git of the machine takes, and a git stand-in that
+  answers as 2.34.1 does keeps the FIFO case of the prompt copies running on every POSIX machine.
+- On the Windows runners the checkout sits on `D:` and the temporary folder on `C:`: `path.relative` between them is
+  absolute, so the test of a relative ceiling entry changes into its own temporary folder first.
 
 **Decision**:
 1. **Git's answer is checked against the `.git` on the way.** After an answer in a repository (top T, git folder G),
