@@ -710,17 +710,128 @@ and one `"enabled": true` turns it on. The block below reads it the same way, fo
 Phase 3 question and report; Phase 4.V.e3 reads it again before it changes anything.
 `AUDITOR_EFFECTIVE` is `on`, `off` or `unknown`, and `AUDITOR_SOURCE` names the files
 that turn it on, or what could not be read. `unknown` means a git, read or JSON failure
-on the way: nothing that depends on the auditor changes, and the report says why.
+on the way: nothing that depends on the auditor changes, and the report says why. A
+`.git` git passed over on the way (it cannot read it, or it is not a repository) is
+`unknown` too, with that folder named, because the server refuses there as well.
+
+> ▶ Run from a file (execution mandate, rule 6).
 
 ```bash
 echo "  CHECKPOINT: Phase 1.10 reading the auditor switch (#166)"
 AUDITOR_SWITCH=$(node -e '
+function gitPassedOver(here, answer, git) {
+  var fs = require("fs"), path = require("path");
+  var bs = String.fromCharCode(92), win = process.platform === "win32";
+  var real = function (p) { try { return fs.realpathSync.native(p); } catch (e) { return path.resolve(p); } };
+  var spelled = function (p) {
+    var s = path.resolve(p).split(bs).join("/");
+    while (s.length > 1 && s.charAt(s.length - 1) === "/" && s.charAt(s.length - 2) !== ":") s = s.slice(0, -1);
+    return win ? s.toLowerCase() : s;
+  };
+  var sameNode = function (a, b) {
+    try { var x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.ino !== BigInt(0) && x.dev === y.dev && x.ino === y.ino; } catch (e) { return false; }
+  };
+  var sameDir = function (a, b) { return spelled(real(a)) === spelled(real(b)); };
+  var same = function (a, b) { return sameDir(a, b) || sameNode(a, b); };
+  var entry = function (d) { try { fs.lstatSync(path.join(d, ".git")); return true; } catch (e) { return e.code !== "ENOENT"; } };
+  var gitfile = function (file, base) {
+    var text;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { return null; }
+    while (text.length > 0 && (text.charCodeAt(text.length - 1) === 10 || text.charCodeAt(text.length - 1) === 13)) text = text.slice(0, -1);
+    if (text.indexOf("gitdir: ") !== 0 || text.length === 8) return null;
+    var named = text.slice(8);
+    return path.isAbsolute(named) ? named : path.resolve(base, named);
+  };
+  var designates = function (d, gitDir) {
+    var e = path.join(d, ".git"), target = null;
+    try {
+      var seen = fs.lstatSync(e);
+      if (seen.isDirectory()) target = e;
+      else if (seen.isFile()) target = gitfile(e, d);
+      else {
+        var r = fs.realpathSync.native(e), t = fs.statSync(r);
+        target = t.isDirectory() ? r : t.isFile() ? gitfile(r, d) : null;
+      }
+    } catch (x) { target = null; }
+    return target !== null && same(target, gitDir);
+  };
+  var lines = function (text) { return text.split(String.fromCharCode(13)).join("").split(String.fromCharCode(10)); };
+  var starts = function (text, words) {
+    var all = lines(text);
+    for (var i = 0; i < all.length; i++) for (var j = 0; j < words.length; j++) if (all[i].indexOf(words[j]) === 0) return true;
+    return false;
+  };
+  var discovery = ["fatal: not a git repository (or any of the parent directories", "fatal: not a git repository (or any parent up to mount point"];
+  var stops = ["fatal: detected dubious ownership in repository at ", "fatal: invalid gitfile format: ", "fatal: error opening " + String.fromCharCode(39), "fatal: not a git repository: ", "fatal: gitfile does not point to a valid repository: ", "fatal: Expected git repo version ", "fatal: unknown repository extension"];
+  if (answer.state === "repo") {
+    for (var d = here; ; ) {
+      if (entry(d)) return designates(d, answer.gitDir) ? { state: "clear" } : { state: "found", at: d };
+      if (same(d, answer.top)) return { state: "clear" };
+      var up = path.dirname(d);
+      if (up === d) return { state: "failed", detail: "git answered in a form RSCT cannot read" };
+      d = up;
+    }
+  }
+  if (entry(here)) return { state: "found", at: here };
+  var mount = null, said = lines(answer.said), mp = "parent up to mount point ";
+  for (var k = 0; k < said.length; k++) {
+    if (said[k].indexOf("fatal: not a git repository (or any ") === 0 && said[k].indexOf(mp) >= 0) {
+      var from = said[k].indexOf(mp) + mp.length, end = said[k].lastIndexOf(")");
+      if (end > from) mount = said[k].slice(from, end);
+      break;
+    }
+  }
+  var ceilings = (process.env.GIT_CEILING_DIRECTORIES || "").split(path.delimiter);
+  var stopsBefore = function (dir) {
+    var between = [];
+    for (var b = path.dirname(here); ; b = path.dirname(b)) { between.push(b); if (b === dir || path.dirname(b) === b) break; }
+    for (var c = 0; c < ceilings.length; c++) {
+      var raw = ceilings[c];
+      if (raw === "" || !path.isAbsolute(raw)) continue;
+      var cut = raw;
+      while (cut.length > 0 && (cut.charAt(cut.length - 1) === "/" || cut.charAt(cut.length - 1) === bs)) cut = cut.slice(0, -1);
+      if (cut === "" || (cut.length === 2 && cut.charAt(1) === ":")) cut = raw;
+      for (var n = 0; n < between.length; n++) if (spelled(between[n]) === spelled(cut) || sameDir(between[n], cut)) return true;
+    }
+    return false;
+  };
+  var probeEnv = function (dir) {
+    var env = {}, up = path.dirname(dir);
+    for (var name in process.env) if (name.toUpperCase() !== "GIT_CEILING_DIRECTORIES" && name.toUpperCase() !== "LC_ALL" && name.toUpperCase() !== "LANGUAGE") env[name] = process.env[name];
+    env.LC_ALL = "C";
+    env.LANGUAGE = "";
+    if (up !== dir) env.GIT_CEILING_DIRECTORIES = up;
+    return env;
+  };
+  for (var dir = path.dirname(here); dir !== here; ) {
+    if (mount !== null && (spelled(dir) === spelled(mount) || sameDir(dir, mount))) return { state: "clear" };
+    if (entry(dir)) {
+      var seen = git(here, ["-C", dir, "rev-parse", "--git-dir"], probeEnv(dir));
+      if (seen.code === 0) {
+        var out = lines(seen.out);
+        if (out.length > 0 && out[out.length - 1] === "") out.pop();
+        if (out.length !== 1 || out[0] === "") return { state: "failed", detail: "git answered in a form RSCT cannot read" };
+        if (designates(dir, path.resolve(dir, out[0]))) return { state: "clear" };
+      } else if (seen.code === 128 && !starts(seen.err, discovery)) {
+        if (starts(seen.err, stops)) return { state: "clear" };
+        return { state: "failed", detail: "git could not look at the .git at " + dir, run: seen };
+      } else if (seen.code !== 128) {
+        return { state: "failed", detail: "git could not look at the .git at " + dir, run: seen };
+      }
+      return stopsBefore(dir) ? { state: "clear" } : { state: "found", at: dir };
+    }
+    var next = path.dirname(dir);
+    if (next === dir) return { state: "clear" };
+    dir = next;
+  }
+  return { state: "clear" };
+}
 function auditorSwitch(start) {
   var fs = require("fs"), path = require("path"), cp = require("child_process");
   var slash = String.fromCharCode(92);
   var env = Object.assign({}, process.env, { LC_ALL: "C", LANGUAGE: "" });
-  var git = function (cwd, args) {
-    var r = cp.spawnSync("git", args, { cwd: cwd, env: env, encoding: "utf8" });
+  var git = function (cwd, args, own) {
+    var r = cp.spawnSync("git", args, { cwd: cwd, env: own || env, encoding: "utf8" });
     return { code: r.error ? -1 : r.status, out: r.stdout || "", err: r.stderr || "" };
   };
   var unknown = function (detail) { return { state: "unknown", detail: detail }; };
@@ -733,6 +844,12 @@ function auditorSwitch(start) {
     }
     if (first.length > 200) line += "...";
     return line !== "" ? ": git said " + q + line + q : r.code === -1 ? ": git did not run" : "";
+  };
+  var passed = function (answer) {
+    var seen = gitPassedOver(dir, answer, git);
+    if (seen.state === "found") return unknown("a .git at " + seen.at.split(slash).join("/") + " that git did not use (git cannot read it, or it is not a repository)");
+    if (seen.state === "failed") return unknown(seen.detail + (seen.run ? said(seen.run) : ""));
+    return null;
   };
   var enabledIn = function (text) {
     var json;
@@ -750,9 +867,14 @@ function auditorSwitch(start) {
     if (errLines[k].indexOf("fatal: not a git repository (or any of the parent directories") === 0 || errLines[k].indexOf("fatal: not a git repository (or any parent up to mount point") === 0) outside = true;
   }
   if (inside.code === 0 && inside.out.trim() === "true") {
-    var shown = git(dir, ["rev-parse", "--show-toplevel"]);
+    var shown = git(dir, ["rev-parse", "--git-dir", "--show-toplevel"]);
     if (shown.code !== 0) return unknown("git could not name the top of the repository" + said(shown));
-    try { top = fs.realpathSync.native(shown.out.trim()); } catch (e) { return unknown(shown.out.trim() + " cannot be resolved"); }
+    var named = shown.out.split(String.fromCharCode(13)).join("").split(String.fromCharCode(10));
+    if (named.length > 0 && named[named.length - 1] === "") named.pop();
+    if (named.length !== 2 || named[0] === "" || named[1] === "") return unknown("git answered in a form RSCT cannot read");
+    var used = passed({ state: "repo", top: named[1], gitDir: path.resolve(dir, named[0]) });
+    if (used !== null) return used;
+    try { top = fs.realpathSync.native(named[1]); } catch (e) { return unknown(named[1] + " cannot be resolved"); }
     var verified = git(top, ["rev-parse", "--verify", "-q", "HEAD"]);
     if (verified.code !== 0 && verified.code !== 1) return unknown("git could not read HEAD" + said(verified));
     head = verified.code === 0;
@@ -760,6 +882,9 @@ function auditorSwitch(start) {
     return unknown("git found no work tree at " + dir);
   } else if (inside.code !== 128 || !outside) {
     return unknown("git could not tell whether " + dir + " is in a repository" + said(inside));
+  } else {
+    var alone = passed({ state: "not_a_repo", said: inside.err });
+    if (alone !== null) return alone;
   }
   var on = [];
   for (var at = dir; ; at = path.dirname(at)) {
@@ -5255,12 +5380,119 @@ goes on refusing calls for a missing script.
 ```bash
 echo "  CHECKPOINT: Phase 4.V.e3 installing or removing the auditor subagent mode (#166)"
 AUDITOR_SWITCH=$(node -e '
+function gitPassedOver(here, answer, git) {
+  var fs = require("fs"), path = require("path");
+  var bs = String.fromCharCode(92), win = process.platform === "win32";
+  var real = function (p) { try { return fs.realpathSync.native(p); } catch (e) { return path.resolve(p); } };
+  var spelled = function (p) {
+    var s = path.resolve(p).split(bs).join("/");
+    while (s.length > 1 && s.charAt(s.length - 1) === "/" && s.charAt(s.length - 2) !== ":") s = s.slice(0, -1);
+    return win ? s.toLowerCase() : s;
+  };
+  var sameNode = function (a, b) {
+    try { var x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.ino !== BigInt(0) && x.dev === y.dev && x.ino === y.ino; } catch (e) { return false; }
+  };
+  var sameDir = function (a, b) { return spelled(real(a)) === spelled(real(b)); };
+  var same = function (a, b) { return sameDir(a, b) || sameNode(a, b); };
+  var entry = function (d) { try { fs.lstatSync(path.join(d, ".git")); return true; } catch (e) { return e.code !== "ENOENT"; } };
+  var gitfile = function (file, base) {
+    var text;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { return null; }
+    while (text.length > 0 && (text.charCodeAt(text.length - 1) === 10 || text.charCodeAt(text.length - 1) === 13)) text = text.slice(0, -1);
+    if (text.indexOf("gitdir: ") !== 0 || text.length === 8) return null;
+    var named = text.slice(8);
+    return path.isAbsolute(named) ? named : path.resolve(base, named);
+  };
+  var designates = function (d, gitDir) {
+    var e = path.join(d, ".git"), target = null;
+    try {
+      var seen = fs.lstatSync(e);
+      if (seen.isDirectory()) target = e;
+      else if (seen.isFile()) target = gitfile(e, d);
+      else {
+        var r = fs.realpathSync.native(e), t = fs.statSync(r);
+        target = t.isDirectory() ? r : t.isFile() ? gitfile(r, d) : null;
+      }
+    } catch (x) { target = null; }
+    return target !== null && same(target, gitDir);
+  };
+  var lines = function (text) { return text.split(String.fromCharCode(13)).join("").split(String.fromCharCode(10)); };
+  var starts = function (text, words) {
+    var all = lines(text);
+    for (var i = 0; i < all.length; i++) for (var j = 0; j < words.length; j++) if (all[i].indexOf(words[j]) === 0) return true;
+    return false;
+  };
+  var discovery = ["fatal: not a git repository (or any of the parent directories", "fatal: not a git repository (or any parent up to mount point"];
+  var stops = ["fatal: detected dubious ownership in repository at ", "fatal: invalid gitfile format: ", "fatal: error opening " + String.fromCharCode(39), "fatal: not a git repository: ", "fatal: gitfile does not point to a valid repository: ", "fatal: Expected git repo version ", "fatal: unknown repository extension"];
+  if (answer.state === "repo") {
+    for (var d = here; ; ) {
+      if (entry(d)) return designates(d, answer.gitDir) ? { state: "clear" } : { state: "found", at: d };
+      if (same(d, answer.top)) return { state: "clear" };
+      var up = path.dirname(d);
+      if (up === d) return { state: "failed", detail: "git answered in a form RSCT cannot read" };
+      d = up;
+    }
+  }
+  if (entry(here)) return { state: "found", at: here };
+  var mount = null, said = lines(answer.said), mp = "parent up to mount point ";
+  for (var k = 0; k < said.length; k++) {
+    if (said[k].indexOf("fatal: not a git repository (or any ") === 0 && said[k].indexOf(mp) >= 0) {
+      var from = said[k].indexOf(mp) + mp.length, end = said[k].lastIndexOf(")");
+      if (end > from) mount = said[k].slice(from, end);
+      break;
+    }
+  }
+  var ceilings = (process.env.GIT_CEILING_DIRECTORIES || "").split(path.delimiter);
+  var stopsBefore = function (dir) {
+    var between = [];
+    for (var b = path.dirname(here); ; b = path.dirname(b)) { between.push(b); if (b === dir || path.dirname(b) === b) break; }
+    for (var c = 0; c < ceilings.length; c++) {
+      var raw = ceilings[c];
+      if (raw === "" || !path.isAbsolute(raw)) continue;
+      var cut = raw;
+      while (cut.length > 0 && (cut.charAt(cut.length - 1) === "/" || cut.charAt(cut.length - 1) === bs)) cut = cut.slice(0, -1);
+      if (cut === "" || (cut.length === 2 && cut.charAt(1) === ":")) cut = raw;
+      for (var n = 0; n < between.length; n++) if (spelled(between[n]) === spelled(cut) || sameDir(between[n], cut)) return true;
+    }
+    return false;
+  };
+  var probeEnv = function (dir) {
+    var env = {}, up = path.dirname(dir);
+    for (var name in process.env) if (name.toUpperCase() !== "GIT_CEILING_DIRECTORIES" && name.toUpperCase() !== "LC_ALL" && name.toUpperCase() !== "LANGUAGE") env[name] = process.env[name];
+    env.LC_ALL = "C";
+    env.LANGUAGE = "";
+    if (up !== dir) env.GIT_CEILING_DIRECTORIES = up;
+    return env;
+  };
+  for (var dir = path.dirname(here); dir !== here; ) {
+    if (mount !== null && (spelled(dir) === spelled(mount) || sameDir(dir, mount))) return { state: "clear" };
+    if (entry(dir)) {
+      var seen = git(here, ["-C", dir, "rev-parse", "--git-dir"], probeEnv(dir));
+      if (seen.code === 0) {
+        var out = lines(seen.out);
+        if (out.length > 0 && out[out.length - 1] === "") out.pop();
+        if (out.length !== 1 || out[0] === "") return { state: "failed", detail: "git answered in a form RSCT cannot read" };
+        if (designates(dir, path.resolve(dir, out[0]))) return { state: "clear" };
+      } else if (seen.code === 128 && !starts(seen.err, discovery)) {
+        if (starts(seen.err, stops)) return { state: "clear" };
+        return { state: "failed", detail: "git could not look at the .git at " + dir, run: seen };
+      } else if (seen.code !== 128) {
+        return { state: "failed", detail: "git could not look at the .git at " + dir, run: seen };
+      }
+      return stopsBefore(dir) ? { state: "clear" } : { state: "found", at: dir };
+    }
+    var next = path.dirname(dir);
+    if (next === dir) return { state: "clear" };
+    dir = next;
+  }
+  return { state: "clear" };
+}
 function auditorSwitch(start) {
   var fs = require("fs"), path = require("path"), cp = require("child_process");
   var slash = String.fromCharCode(92);
   var env = Object.assign({}, process.env, { LC_ALL: "C", LANGUAGE: "" });
-  var git = function (cwd, args) {
-    var r = cp.spawnSync("git", args, { cwd: cwd, env: env, encoding: "utf8" });
+  var git = function (cwd, args, own) {
+    var r = cp.spawnSync("git", args, { cwd: cwd, env: own || env, encoding: "utf8" });
     return { code: r.error ? -1 : r.status, out: r.stdout || "", err: r.stderr || "" };
   };
   var unknown = function (detail) { return { state: "unknown", detail: detail }; };
@@ -5273,6 +5505,12 @@ function auditorSwitch(start) {
     }
     if (first.length > 200) line += "...";
     return line !== "" ? ": git said " + q + line + q : r.code === -1 ? ": git did not run" : "";
+  };
+  var passed = function (answer) {
+    var seen = gitPassedOver(dir, answer, git);
+    if (seen.state === "found") return unknown("a .git at " + seen.at.split(slash).join("/") + " that git did not use (git cannot read it, or it is not a repository)");
+    if (seen.state === "failed") return unknown(seen.detail + (seen.run ? said(seen.run) : ""));
+    return null;
   };
   var enabledIn = function (text) {
     var json;
@@ -5290,9 +5528,14 @@ function auditorSwitch(start) {
     if (errLines[k].indexOf("fatal: not a git repository (or any of the parent directories") === 0 || errLines[k].indexOf("fatal: not a git repository (or any parent up to mount point") === 0) outside = true;
   }
   if (inside.code === 0 && inside.out.trim() === "true") {
-    var shown = git(dir, ["rev-parse", "--show-toplevel"]);
+    var shown = git(dir, ["rev-parse", "--git-dir", "--show-toplevel"]);
     if (shown.code !== 0) return unknown("git could not name the top of the repository" + said(shown));
-    try { top = fs.realpathSync.native(shown.out.trim()); } catch (e) { return unknown(shown.out.trim() + " cannot be resolved"); }
+    var named = shown.out.split(String.fromCharCode(13)).join("").split(String.fromCharCode(10));
+    if (named.length > 0 && named[named.length - 1] === "") named.pop();
+    if (named.length !== 2 || named[0] === "" || named[1] === "") return unknown("git answered in a form RSCT cannot read");
+    var used = passed({ state: "repo", top: named[1], gitDir: path.resolve(dir, named[0]) });
+    if (used !== null) return used;
+    try { top = fs.realpathSync.native(named[1]); } catch (e) { return unknown(named[1] + " cannot be resolved"); }
     var verified = git(top, ["rev-parse", "--verify", "-q", "HEAD"]);
     if (verified.code !== 0 && verified.code !== 1) return unknown("git could not read HEAD" + said(verified));
     head = verified.code === 0;
@@ -5300,6 +5543,9 @@ function auditorSwitch(start) {
     return unknown("git found no work tree at " + dir);
   } else if (inside.code !== 128 || !outside) {
     return unknown("git could not tell whether " + dir + " is in a repository" + said(inside));
+  } else {
+    var alone = passed({ state: "not_a_repo", said: inside.err });
+    if (alone !== null) return alone;
   }
   var on = [];
   for (var at = dir; ; at = path.dirname(at)) {
