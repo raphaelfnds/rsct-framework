@@ -3,6 +3,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 
 import { effectiveProtectedList } from '../lib/branch-protection.js'
 import { DEFAULT_SEARCH_CHARS, MAX_SEARCH_CHARS, searchMemory, type MemorySearch } from '../lib/memory-search.js'
+import { anchorFor } from '../lib/repo-anchor.js'
 import { memoryEnabled, resolveProjectRoot } from '../lib/project-root.js'
 
 const MIN_SEARCH_CHARS = 4_000
@@ -67,7 +68,9 @@ export async function memorySearchHandler(rawInput: unknown): Promise<MemorySear
     maxChars: input.max_chars,
     protectedBranches: effectiveProtectedList(config ?? undefined).list,
   })
-  return { status: found.results.length + found.left_out_total.pieces === 0 ? 'nothing_found' : 'found', ...found, notice: NOTICE, hints: hintsFor(found) }
+  const anchor = anchorFor(root)
+  const unconfirmed = anchor.status === 'unavailable' ? [`⚠ The session records were read from the project folder, not from the top of the repository, because ${anchor.detail}.`] : []
+  return { status: found.results.length + found.left_out_total.pieces === 0 ? 'nothing_found' : 'found', ...found, notice: NOTICE, hints: [...unconfirmed, ...hintsFor(found)] }
 }
 
 function hintsFor(found: MemorySearch): string[] {

@@ -150,12 +150,12 @@ export function recordText(facts: SessionFacts, agent: readonly string[], branch
   ].join('\n')
 }
 
-export type MemoryFolder = { ok: true; root: string } | { ok: false; reason: string }
+export type MemoryFolder = { ok: true; root: string } | { ok: false; kind: 'not_ignored' | 'anchor_unconfirmed'; reason: string }
 
 export function prepareMemoryFolder(projectRoot: string): MemoryFolder {
   const anchor = anchorFor(projectRoot)
-  if (anchor.status === 'not-applicable') return { ok: false, reason: 'this folder is not a git repository, so RSCT cannot confirm that git ignores the record' }
-  if (anchor.status === 'unavailable') return { ok: false, reason: 'git could not confirm the repository, so RSCT cannot confirm that git ignores the record' }
+  if (anchor.status === 'not-applicable') return { ok: false, kind: 'not_ignored', reason: 'this folder is not a git repository, so RSCT cannot confirm that git ignores the record' }
+  if (anchor.status === 'unavailable') return { ok: false, kind: 'anchor_unconfirmed', reason: `RSCT cannot tell where the record goes nor confirm that git ignores it, because ${anchor.detail}` }
   const folder = join(anchor.root, SESSION_MEMORY_DIR)
   try {
     mkdirSync(join(folder, 'sessions'), { recursive: true })
@@ -165,11 +165,11 @@ export function prepareMemoryFolder(projectRoot: string): MemoryFolder {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     }
   } catch (error) {
-    return { ok: false, reason: `${SESSION_MEMORY_DIR}/ could not be prepared: ${error instanceof Error ? error.message : String(error)}` }
+    return { ok: false, kind: 'not_ignored', reason: `${SESSION_MEMORY_DIR}/ could not be prepared: ${error instanceof Error ? error.message : String(error)}` }
   }
   const ignored = safeGitRead(anchor.root, ['check-ignore', '--', `${SESSION_MEMORY_DIR}/sessions/record.md`]) !== null
   if (ignored || safeGitRead(anchor.root, ['rev-parse', '--is-bare-repository']) === 'true') return { ok: true, root: anchor.root }
-  return { ok: false, reason: `git does not ignore ${SESSION_MEMORY_DIR}/sessions/, so the record could be committed by mistake; ${SESSION_MEMORY_DIR}/.gitignore must hold a line with *` }
+  return { ok: false, kind: 'not_ignored', reason: `git does not ignore ${SESSION_MEMORY_DIR}/sessions/, so the record could be committed by mistake; ${SESSION_MEMORY_DIR}/.gitignore must hold a line with *` }
 }
 
 export type SavedFile = { ok: true; path: string } | { ok: false; error: string }

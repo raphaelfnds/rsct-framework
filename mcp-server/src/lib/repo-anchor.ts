@@ -135,11 +135,6 @@ export function worktreeTopOf(projectRoot: string): WorktreeTop {
   return { state: r.state, top }
 }
 
-export function worktreeTop(projectRoot: string): string {
-  const t = worktreeTopOf(projectRoot)
-  return t.state === 'unknown' ? canonicalPath(projectRoot).replace(/\\/g, '/') : t.top
-}
-
 export function worktreeInfoFor(projectRoot: string): WorktreeInfo {
   const r = resolution(projectRoot)
   return worktreeInfoOf(r.state === 'repo' ? r.layout : r)

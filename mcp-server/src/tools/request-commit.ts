@@ -59,7 +59,7 @@ import {
 import {
   appendAuditEntry,
   auditFields,
-  resolveAuditPath,
+  readableAuditPath,
 } from '../lib/audit-log.js'
 import { evaluateInstallAdvisory } from '../lib/install-advisory.js'
 import {
@@ -353,6 +353,11 @@ function sameToken(a: PlanAuthorizationBlock | null, b: PlanAuthorizationBlock):
   )
 }
 
+function settingsBaseline(projectRoot: string, config: RsctConfig | undefined): ReturnType<typeof readBaselineFromLog> {
+  const path = readableAuditPath(projectRoot, config?.audit)
+  return path === null ? null : readBaselineFromLog(readTextOrNull(path) ?? '')
+}
+
 function settingsAtHead(projectRoot: string): HeadFile {
   const where = worktreeTopOf(projectRoot)
   if (where.state === 'unknown') return { state: 'failed', said: where.said }
@@ -444,7 +449,7 @@ export async function requestCommitHandler(
     if (stagedForDrift === null) return earlyReject('staged_paths_unreadable', STAGED_PATHS_UNREADABLE)
     const drift = evaluateSettingsDrift({
       currentHash: hashSettingsFile(projectRoot),
-      baseline: readBaselineFromLog(readTextOrNull(resolveAuditPath(projectRoot, config?.audit)) ?? ''),
+      baseline: settingsBaseline(projectRoot, config),
       staged: stagedForDrift.includes(SETTINGS_REL_PATH),
       currentText: readTextOrNull(join(projectRoot, '.claude', 'settings.json')),
       head: settingsAtHead(projectRoot),

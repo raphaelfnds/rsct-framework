@@ -31,7 +31,7 @@ export const sessionRecordInputSchema = z
   })
   .strict()
 
-export type SessionRecordStatus = 'disabled' | 'preview' | 'too_long' | 'secret_found' | 'not_ignored' | 'rejected' | 'write_failed' | 'saved'
+export type SessionRecordStatus = 'disabled' | 'preview' | 'too_long' | 'secret_found' | 'not_ignored' | 'anchor_unconfirmed' | 'rejected' | 'write_failed' | 'saved'
 
 export interface SessionRecordOutput {
   status: SessionRecordStatus
@@ -123,7 +123,7 @@ export async function sessionRecordHandler(rawInput: unknown, internal: SessionR
     }
   }
   const folder = prepareMemoryFolder(projectRoot)
-  if (!folder.ok) return { ...seen, status: 'not_ignored', reason: folder.reason, hints: ['Nothing was written. Tell the developer.'] }
+  if (!folder.ok) return { ...seen, status: folder.kind, reason: folder.reason, hints: ['Nothing was written. Tell the developer.'] }
 
   const gate = await gateRequest({
     toolName: 'rsct_session_record',
@@ -160,6 +160,7 @@ export async function sessionRecordHandler(rawInput: unknown, internal: SessionR
   if (!saved.ok) return { ...approved, status: 'write_failed', reason: saved.error, hints: ['The developer said Yes, but the file could not be written.'] }
 
   const used = recordApproval(gate.approval, { projectRoot, now, auditConfig: config?.audit })
+  const origin = auditOrigin(projectRoot)
   const audit = auditFields(
     appendAudit(
       projectRoot,
@@ -171,7 +172,7 @@ export async function sessionRecordHandler(rawInput: unknown, internal: SessionR
         head_sha: getHeadShaFull(projectRoot),
         since: facts.since,
         until: facts.until,
-        worktrees: [auditOrigin(projectRoot).worktree, ...facts.lost.map((one) => one.worktree)],
+        worktrees: [...(origin === null ? [] : [origin.worktree]), ...facts.lost.map((one) => one.worktree)],
         channel: gate.channel,
         fabrication_signals: gate.fabrication_signals,
       },

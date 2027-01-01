@@ -6,6 +6,7 @@ import { resolveProjectRoot } from '../lib/project-root.js'
 import { readPhaseState } from '../lib/phase-scope.js'
 import { listPlans, type PlanSummary } from '../lib/plan.js'
 import { evaluateMcpHealth } from '../lib/health.js'
+import { unconfirmedHints } from '../lib/repo-anchor.js'
 import { RSCT_MCP_VERSION } from '../lib/version.js'
 import {
   getInstallDriftNotice,
@@ -67,10 +68,13 @@ const DAY_MS = 86_400_000
 
 function explainHealth(faults: string[], historyAbsent: boolean): string {
   if (faults.length > 0) {
-    const commits = faults.includes('phase_state_corrupt')
-      ? 'rsct_request_commit refuses every commit until .rsct/phase-state.json is repaired or deleted.'
-      : 'Commits still work; they go through the per-action §C path.'
-    return `The RSCT mechanical layer has at least one genuine fault rather than a fresh-install condition: ${faults.join(', ')}. A corrupt config, a torn phase-state or a stale lock means a writer failed mid-write — worth looking at directly. ${commits}`
+    const commits = faults.includes('audit_history_unknown')
+      ? 'git could not confirm which repository this folder belongs to, so the audit history cannot be located, and commits, pushes, merges and rebases are refused until git answers.'
+      : faults.includes('phase_state_corrupt')
+        ? 'rsct_request_commit refuses every commit until .rsct/phase-state.json is repaired or deleted.'
+        : 'Commits still work; they go through the per-action §C path.'
+    const writers = faults.some((f) => f !== 'audit_history_unknown') ? ' A corrupt config, a torn phase-state or a stale lock means a writer failed mid-write — worth looking at directly.' : ''
+    return `The RSCT mechanical layer has at least one genuine fault rather than a fresh-install condition: ${faults.join(', ')}.${writers} ${commits}`
   }
   if (historyAbsent) {
     return 'No fault in the RSCT mechanical layer. This project has no audit history yet — expected on a fresh install; commits go through the per-action §C path.'
@@ -102,7 +106,7 @@ export async function auditHandler(
   const resolution = resolveProjectRoot(input.project_root)
   const now = deps.now ?? new Date()
 
-  const hints: string[] = []
+  const hints: string[] = [...unconfirmedHints(resolution.root)]
 
   let install_drift: AuditInstallDrift | null = null
   if (resolution.rsct_installed) {

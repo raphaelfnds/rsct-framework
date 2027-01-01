@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 
-import { decideAuditPath } from './audit-log.js'
+import { readableAuditPath } from './audit-log.js'
 import type { PlanAuthorizationBlock } from './phase-scope.js'
 import type { RsctAuditConfig } from './project-root.js'
 
@@ -18,8 +18,8 @@ export function isTokenMintRecorded(
 ): boolean {
   let minted = false
   try {
-    const path = decideAuditPath(projectRoot, auditConfig).path
-    if (!existsSync(path)) return false
+    const path = readableAuditPath(projectRoot, auditConfig)
+    if (path === null || !existsSync(path)) return false
     for (const line of readFileSync(path, 'utf8').split('\n')) {
       if (!line.includes(PLAN_AUTHORIZED_EVENT) && !line.includes(PLAN_REVOKED_EVENT)) continue
       let entry: Record<string, unknown>
