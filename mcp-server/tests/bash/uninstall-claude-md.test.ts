@@ -7,6 +7,7 @@ import { extractBlockByAnchor, nodeAvailable } from './lib/block-harness.js'
 import { bashBin } from './lib/resolve-bash.js'
 import { chainDir, cleanChains, runBlockIn, runBlocks, type BlockStep, type ChainStep } from './lib/chain-harness.js'
 import { SHARED_STATE_IGNORE, anchorFor, canonicalPath, clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { PASSED_OVER_CASES } from './lib/passed-over-cases.js'
 
 const ROOT = repoRoot(__dirname)
 const BASH = bashAvailable()
@@ -917,46 +918,15 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     return { status: status!, at, out }
   }
 
-  it('stops where the server stops for a .git git passed over, and names the same folder', () => {
-    const box = chainDir()
-    const outer = join(box, 'outer')
-    repo(outer)
-    commit(outer)
-    const inner = join(outer, 'inner')
-    mkdirSync(join(inner, '.git'), { recursive: true })
-    const inRepo = expectSameFolder(inner)
-    expect(inRepo.status, 'mutation: the answer of git not checked inside a repository').toBe('unavailable')
-    expect(inRepo.at).toBe(posix(inner))
-
-    const own = join(box, 'own')
-    repo(own)
-    commit(own)
-    const other = expectSameFolder(own, { GIT_DIR: posix(join(outer, '.git')) })
-    expect(other.status, 'mutation: a .git that names another repository than the one git used accepted').toBe('unavailable')
-    expect(other.at).toBe(posix(own))
-
-    const alone = join(box, 'alone')
-    mkdirSync(join(alone, '.git'), { recursive: true })
-    const here = expectSameFolder(alone)
-    expect(here.status, 'mutation: a .git in the project folder not looked at outside a repository').toBe('unavailable')
-    expect(here.at).toBe(posix(alone))
-
-    const parent = join(box, 'parent')
-    const child = join(parent, 'child')
-    mkdirSync(join(parent, '.git'), { recursive: true })
-    mkdirSync(child)
-    const above = expectSameFolder(child)
-    expect(above.status, 'mutation: the folders above not looked at outside a repository').toBe('unavailable')
-    expect(above.at).toBe(posix(parent))
-
-    expect(expectSameFolder(child, { GIT_CEILING_DIRECTORIES: posix(parent) }).status, 'mutation: a ceiling between the project and the .git ignored').toBe('not-applicable')
-    expect(expectSameFolder(child, { GIT_CEILING_DIRECTORIES: posix(box) }).status, 'mutation: a ceiling above the .git counted').toBe('unavailable')
-
-    const hidden = join(box, 'hidden')
-    repo(hidden)
-    commit(hidden)
-    mkdirSync(join(hidden, 'sub'))
-    expect(expectSameFolder(join(hidden, 'sub'), { GIT_CEILING_DIRECTORIES: posix(hidden) }).status).toBe('not-applicable')
+  it.each(PASSED_OVER_CASES.filter((c) => c.when).map((c) => [c.name, c] as const))('gives the server answer for %s, and names the same folder', (_name, c) => {
+    const fixture = c.build(chainDir())
+    try {
+      const shell = expectSameFolder(fixture.project, fixture.env)
+      expect(shell.at, `mutation: ${c.mutation}`).toBe(fixture.unusedAt)
+      if (fixture.unusedAt === null) expect(shell.status, `mutation: ${c.mutation}`).not.toBe('unavailable')
+    } finally {
+      fixture.restore?.()
+    }
   })
 
   it('looks at a .git above with git from that folder, and reads a refusal about it as git stopping there', () => {
@@ -977,6 +947,20 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     const passed = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${discovery}\ncd '${posix(join(empty, 'sub'))}' || exit 9` }).out.replace(/\r/g, '')
     expect(passed, 'mutation: git passing over the .git above read as git stopping there').toMatch(/^SHARED_STATE=unavailable$/m)
     expect(passed).toContain(`UNUSED_GIT ${posix(empty)}`)
+  })
+
+  it('stops at the mount point git names, without looking at the folder it names', () => {
+    const box = chainDir()
+    const x = join(box, 'x')
+    mkdirSync(join(x, '.git'), { recursive: true })
+    const mount = join(x, 'mount')
+    const here = join(mount, 'p')
+    mkdirSync(here, { recursive: true })
+    const fake = `git() { printf 'fatal: not a git repository (or any parent up to mount point %s)\\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\\n' '${posix(x)}' >&2; return 128; }`
+    expect(bashAnchor(here, fake).status, 'mutation: the folder git names as the mount point looked at').toBe('not-applicable')
+    mkdirSync(join(mount, '.git'))
+    const below = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${fake}\ncd '${posix(here)}' || exit 9` }).out.replace(/\r/g, '')
+    expect(below, 'mutation: the walk stops before the folders below the mount point').toContain(`UNUSED_GIT ${posix(mount)}`)
   })
 
   it.skipIf(process.platform === 'win32')('stops with the words of git when git cannot look at the .git above', () => {
