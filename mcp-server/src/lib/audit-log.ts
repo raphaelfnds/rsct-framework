@@ -1,7 +1,7 @@
 import { appendFileSync, copyFileSync, existsSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ensureParentDir } from './io-utils.js'
-import { anchorFor, canonicalPath, protectRelocatedState, sameDirectory, worktreeTop, type AnchorStatus } from './repo-anchor.js'
+import { anchorFor, canonicalPath, protectRelocatedState, sameDirectory, worktreeTopOf, type AnchorStatus } from './repo-anchor.js'
 import type { RsctAuditConfig } from './project-root.js'
 
 export interface AuditEntry {
@@ -140,9 +140,16 @@ export interface AuditOrigin {
   project: string
 }
 
-export function auditOrigin(projectRoot: string): AuditOrigin {
-  const worktree = worktreeTop(projectRoot)
+export function auditOrigin(projectRoot: string): AuditOrigin | null {
+  const where = worktreeTopOf(projectRoot)
+  if (where.state === 'unknown') return null
+  const worktree = where.top
   return { worktree, project: relative(worktree, canonicalPath(projectRoot)).replace(/\\/g, '/') || '.' }
+}
+
+export function readableAuditPath(projectRoot: string, config?: RsctAuditConfig): string | null {
+  const decision = decideAuditPath(projectRoot, config)
+  return decision.anchor === 'unavailable' ? null : decision.path
 }
 
 export function appendAuditEntry(
@@ -154,11 +161,13 @@ export function appendAuditEntry(
     return { ok: false, reason: 'disabled' }
   }
 
-  const path = resolveAuditPath(projectRoot, config)
+  const decision = decideAuditPath(projectRoot, config)
+  const path = decision.path
 
   try {
     ensureParentDir(path)
-    const stamped = { ...entry, ...(config?.stamp_origin === true && { origin: auditOrigin(projectRoot) }), ts: new Date().toISOString() }
+    const origin = config?.stamp_origin === true ? auditOrigin(projectRoot) : null
+    const stamped = { ...entry, ...(decision.anchor === 'unavailable' && { anchor_unconfirmed: true }), ...(origin !== null && { origin }), ts: new Date().toISOString() }
     const line = `${JSON.stringify(stamped)}\n`
     appendFileSync(path, line, { encoding: 'utf8' })
     protectRelocatedState(projectRoot)

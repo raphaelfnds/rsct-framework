@@ -1,5 +1,5 @@
-import { decideAuditPath } from './audit-log.js'
-import { protectRelocatedState } from './repo-anchor.js'
+import { decideAuditPath, type AuditPathDecision } from './audit-log.js'
+import { anchorFor, protectRelocatedState } from './repo-anchor.js'
 import {
   appendFileSync,
   existsSync,
@@ -240,7 +240,7 @@ export function sanitize(
     })
   }
 
-  const baselineHash = hashSettingsFile(projectRoot)
+  const baselineHash = anchorFor(projectRoot).status === 'unavailable' ? null : hashSettingsFile(projectRoot)
   if (baselineHash !== null) {
     audit({ event: 'settings.baseline', file: join(projectRoot, '.claude', 'settings.json'), hash: baselineHash })
   }
@@ -248,7 +248,7 @@ export function sanitize(
   return result
 }
 
-function resolveAuditLogPath(projectRoot: string): string {
+function resolveAuditLogPath(projectRoot: string): AuditPathDecision {
   let configured: string | undefined
   try {
     const raw = stripBom(readFileSync(join(projectRoot, '.rsct.json'), 'utf8'))
@@ -259,7 +259,6 @@ function resolveAuditLogPath(projectRoot: string): string {
   } catch {
   }
   return decideAuditPath(projectRoot, configured === undefined ? undefined : { path: configured })
-    .path
 }
 
 function defaultAuditWriter(
@@ -268,9 +267,10 @@ function defaultAuditWriter(
   now: Date,
 ): void {
   try {
-    const auditPath = resolveAuditLogPath(projectRoot)
+    const decision = resolveAuditLogPath(projectRoot)
+    const auditPath = decision.path
     mkdirSync(dirname(auditPath), { recursive: true })
-    const stamped = { ...entry, ts: now.toISOString() }
+    const stamped = { ...entry, ...(decision.anchor === 'unavailable' && { anchor_unconfirmed: true }), ts: now.toISOString() }
     appendFileSync(auditPath, JSON.stringify(stamped) + '\n', 'utf8')
     protectRelocatedState(projectRoot)
   } catch {

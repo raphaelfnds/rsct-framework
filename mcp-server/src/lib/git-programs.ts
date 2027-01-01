@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { decideAuditPath, type AuditEntry } from './audit-log.js'
+import { readableAuditPath, type AuditEntry } from './audit-log.js'
 import { DIALOG_LIST_SHOWN, writeListReport } from './gate-exceptions.js'
 import { dialogList, specLabel } from './dialog-text.js'
 import type { GitExecutor } from './git.js'
@@ -582,8 +582,8 @@ export function readGitPrograms(
 function readProgramsBaseline(projectRoot: string, auditConfig?: RsctAuditConfig): ProgramsBaseline | null {
   let raw: string
   try {
-    const path = decideAuditPath(projectRoot, auditConfig).path
-    if (!existsSync(path)) return null
+    const path = readableAuditPath(projectRoot, auditConfig)
+    if (path === null || !existsSync(path)) return null
     raw = readFileSync(path, 'utf8')
   } catch {
     return null

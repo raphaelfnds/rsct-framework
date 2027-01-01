@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 
-import { auditOrigin, resolveAuditPath } from './audit-log.js'
+import { auditOrigin, readableAuditPath } from './audit-log.js'
 import { AUDIT_PRUNED_EVENT, AUDIT_RETENTION_DAYS } from './audit-retention.js'
 import { DIALOG_UNCUT, specLabel } from './dialog-text.js'
 import { safeGitRead } from './git.js'
@@ -69,7 +69,8 @@ function text(value: unknown): string {
 function readLog(projectRoot: string, config: RsctConfig | null): LogLine[] | null {
   let raw: string
   try {
-    const path = resolveAuditPath(projectRoot, config?.audit)
+    const path = readableAuditPath(projectRoot, config?.audit)
+    if (path === null) return null
     if (!existsSync(path)) return []
     raw = readFileSync(path, 'utf8')
   } catch {
@@ -203,7 +204,7 @@ function counted(label: string, source: string, known: boolean, items: readonly 
 }
 
 export function readSessionFacts(projectRoot: string, config: RsctConfig | null, now: Date): { facts: SessionFacts; last: SavedRecord | null } {
-  const here = auditOrigin(projectRoot).worktree
+  const here = auditOrigin(projectRoot)?.worktree ?? ''
   const log = readLog(projectRoot, config)
   const entries = log ?? []
   const extra = compileExtraPatterns(config?.secrets_extra_patterns ?? []).compiled

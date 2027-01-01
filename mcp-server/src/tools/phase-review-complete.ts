@@ -64,7 +64,7 @@ import {
 } from '../lib/dead-code/review-gate.js'
 import { DEAD_CODE_KEPT_EVENT, PUBLIC_API_APPROVED_EVENT, deadCodeKeepKey, deriveAuditCeiling, publicApiApprovalKey } from '../lib/free-commit.js'
 import { validateDevApproval } from '../lib/dev-approval.js'
-import { inferRejectKind, type GateRejectKind } from '../lib/request-gate.js'
+import { type GateRejectKind } from '../lib/request-gate.js'
 import { approvePendingPhases, closeRunAlone } from '../lib/run-alone.js'
 import { gateDialogFooter } from '../lib/gate-dialog.js'
 import { markNoticesShown, pendingNotices, phaseLock, windowShown, type AuditorLockKind } from '../lib/auditor-locks.js'
@@ -632,7 +632,7 @@ export async function phaseReviewCompleteHandler(
     if (validation.status === 'rejected') {
       return reject({
         ...base,
-        rejectKind: inferRejectKind(validation.reason),
+        rejectKind: validation.reject_kind,
         reason: validation.reason,
         hints: [`Approval rejected before any dialog: ${validation.reason}`],
         comment_sweep: summary,

@@ -43,7 +43,7 @@ function put(path: string, text: string): string {
 }
 
 const deps = () => ({ home, now: NOW })
-const recordsFile = (root: string) => join(auditorStateDir(root), 'records.jsonl')
+const recordsFile = (root: string) => join(auditorStateDir(root)!, 'records.jsonl')
 
 beforeEach(() => {
   base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rsct-auditor-records-')))
@@ -63,10 +63,10 @@ describe('the signed auditor records', () => {
   it('appends a record that reads back as valid, behind a .gitignore that hides the whole folder', () => {
     const out = appendAuditorRecord(project, 'plan_frozen', 'feat-a', { plan_hash: 'x', tier: 'complex' }, deps())
     expect(out.ok).toBe(true)
-    expect(readFileSync(join(auditorStateDir(project), '.gitignore'), 'utf8'), 'mutation: no ignore file in the folder').toBe('*\n')
+    expect(readFileSync(join(auditorStateDir(project)!, '.gitignore'), 'utf8'), 'mutation: no ignore file in the folder').toBe('*\n')
     const read = readAuditorRecords(project, deps())
     expect(read.records).toHaveLength(1)
-    expect(read.records[0]).toMatchObject({ v: 1, type: 'plan_frozen', at: NOW.toISOString(), spec_slug: 'feat-a', plan_hash: 'x', tier: 'complex', project: projectIdentity(project) })
+    expect(read.records[0]).toMatchObject({ v: 1, type: 'plan_frozen', at: NOW.toISOString(), spec_slug: 'feat-a', plan_hash: 'x', tier: 'complex', project: projectIdentity(project)! })
     expect(read.invalid).toEqual([])
     expect(read.partial).toBe(false)
   })
@@ -82,9 +82,9 @@ describe('the signed auditor records', () => {
   })
 
   it('keeps a .gitignore the folder already has', () => {
-    put(join(auditorStateDir(project), '.gitignore'), 'mine\n')
+    put(join(auditorStateDir(project)!, '.gitignore'), 'mine\n')
     appendAuditorRecord(project, 'shown', null, {}, deps())
-    expect(readFileSync(join(auditorStateDir(project), '.gitignore'), 'utf8'), 'mutation: the ignore file overwritten').toBe('mine\n')
+    expect(readFileSync(join(auditorStateDir(project)!, '.gitignore'), 'utf8'), 'mutation: the ignore file overwritten').toBe('mine\n')
   })
 
   it('reads a changed field as a bad signature, the type included', () => {
@@ -135,10 +135,10 @@ describe('the signed auditor records', () => {
 
   it('refuses a field that belongs to the envelope, and a folder that is busy', () => {
     expect(appendAuditorRecord(project, 'shown', null, { sig: 'x' }, deps())).toEqual({ ok: false, reason: '"sig" belongs to the record envelope' })
-    put(join(auditorStateDir(project), 'records.lock'), '')
+    put(join(auditorStateDir(project)!, 'records.lock'), '')
     const busy = appendAuditorRecord(project, 'shown', null, {}, deps())
     expect(busy.ok, 'mutation: the lock not taken').toBe(false)
-    expect(busy, 'mutation: the lock file not named').toMatchObject({ reason: expect.stringContaining(join(auditorStateDir(project), 'records.lock')) })
+    expect(busy, 'mutation: the lock file not named').toMatchObject({ reason: expect.stringContaining(join(auditorStateDir(project)!, 'records.lock')) })
     expect(existsSync(recordsFile(project))).toBe(false)
   })
 
@@ -174,7 +174,7 @@ describe('the signed auditor records', () => {
     appendAuditorRecord(linked, 'shown', null, {}, deps())
     expect(existsSync(recordsFile(project)), 'mutation: records kept in the linked worktree').toBe(true)
     expect(existsSync(join(linked, '.rsct', 'auditor'))).toBe(false)
-    expect(projectIdentity(linked)).toBe(projectIdentity(project))
+    expect(projectIdentity(linked)!).toBe(projectIdentity(project)!)
     expect(readAuditorRecords(project, deps()).records).toHaveLength(1)
   })
 
@@ -237,7 +237,7 @@ describe('the frozen plan', () => {
     expect(readFrozenPlan(project, frozen.hash)).toMatchObject({ state: 'present', plan: { name: 'plan_feat.md', text: '# Plan\n' } })
     const record = readAuditorRecords(project, deps()).records[0]
     expect(record).toMatchObject({ type: 'plan_frozen', spec_slug: 'feat', plan_hash: frozen.hash, plan_slug: 'feat', tier: 'complex' })
-    const copy = join(auditorStateDir(project), 'plans', `${frozen.hash}.json`)
+    const copy = join(auditorStateDir(project)!, 'plans', `${frozen.hash}.json`)
     writeFileSync(copy, readFileSync(copy, 'utf8').replace('# Plan', '# Other'), 'utf8')
     expect(readFrozenPlan(project, frozen.hash), 'mutation: a changed copy trusted').toEqual({ state: 'mismatch' })
     expect(readFrozenPlan(project, '../x')).toEqual({ state: 'mismatch' })
@@ -262,7 +262,7 @@ describe('the records written and read with a given secret', () => {
     const secret = machineSecret()
     const out = appendAuditorRecordWith(secret, project, 'verdict', 's', { decision: 'approve' }, NOW)
     if (!out.ok) throw new Error(out.reason)
-    expect(out.record).toMatchObject({ v: 1, type: 'verdict', at: NOW.toISOString(), project: projectIdentity(project), secret_id: secret.id, spec_slug: 's', decision: 'approve' })
+    expect(out.record).toMatchObject({ v: 1, type: 'verdict', at: NOW.toISOString(), project: projectIdentity(project)!, secret_id: secret.id, spec_slug: 's', decision: 'approve' })
     const { sig, ...unsigned } = out.record
     const expected = createHmac('sha256', secret.secret).update(`rsct-auditor/verdict/v1\n${canonicalJson(unsigned)}`, 'utf8').digest('hex')
     expect(sig, 'mutation: the record signed another way than the default').toBe(expected)
@@ -330,7 +330,7 @@ describe('a records file that is not a regular file', () => {
 })
 
 describe('the mirror of the auditor records in the audit log', () => {
-  const auditLog = (root: string) => join(dirname(auditorStateDir(root)), 'audit.log')
+  const auditLog = (root: string) => join(dirname(auditorStateDir(root)!), 'audit.log')
 
   function entries(path: string = auditLog(project)): Array<Record<string, unknown>> {
     if (!existsSync(path)) return []
@@ -478,7 +478,7 @@ describe.skipIf(process.platform !== 'win32')('projectIdentity: two spellings of
   it('gives one identity for a drive path written with other slashes and case', () => {
     const given = join(dir, 'Gone', 'Tail')
     const other = `${dir[0]!.toLowerCase()}${dir.slice(1)}`.replace(/\\/g, '/') + '/GONE/TAIL'
-    expect(projectIdentity(other), 'mutation: case kept in the identity on Windows').toBe(projectIdentity(given))
+    expect(projectIdentity(other)!, 'mutation: case kept in the identity on Windows').toBe(projectIdentity(given)!)
   })
 
   const share = process.platform === 'win32' ? `\\\\localhost\\${tmpdir()[0]}$${tmpdir().slice(2)}` : ''
@@ -487,7 +487,7 @@ describe.skipIf(process.platform !== 'win32')('projectIdentity: two spellings of
     const given = join(unc, 'Gone', 'Tail')
     const other = `//LOCALHOST/${dir[0]!.toLowerCase()}$${dir.slice(2).replace(/\\/g, '/')}/GONE/TAIL`
     const started = Date.now()
-    expect(projectIdentity(other), 'mutation: case kept in the identity on Windows').toBe(projectIdentity(given))
+    expect(projectIdentity(other)!, 'mutation: case kept in the identity on Windows').toBe(projectIdentity(given)!)
     expect(Date.now() - started, 'the share answered slowly').toBeLessThan(15_000)
   }, 20_000)
 })

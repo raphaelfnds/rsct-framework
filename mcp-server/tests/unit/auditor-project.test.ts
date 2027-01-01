@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { auditorCommitChange, auditorCommitFacts, auditorLoosening, effectiveAuditor, readAuditorBlock } from '../../src/lib/auditor-project.js'
+import { defaultGitExecutor, type HeadFile } from '../../src/lib/git.js'
+import { checkAuditorDefinition } from '../../src/lib/auditor-subagent.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { judgeRsctConfigWrite } from '../../src/lib/settings-write-guard.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
@@ -56,7 +58,7 @@ describe('the auditor block of .rsct.json', () => {
 
   it('counts as on when the working copy or the last commit says on, and joins their tiers and flags', () => {
     put(join(project, '.rsct.json'), settings({ enabled: false, tiers: ['complex'] }))
-    const head = (text: string | null) => () => text
+    const head = (text: string | null) => () => (): HeadFile => (text === null ? { state: 'absent' } : { state: 'present', text })
     expect(effectiveAuditor(project, head(null)).enabled).toBe(false)
     const fromHead = effectiveAuditor(project, head(settings({ enabled: true, tiers: ['standard'], local_only: true })))
     expect(fromHead.enabled, 'mutation: the last commit ignored').toBe(true)
@@ -75,6 +77,47 @@ describe('the auditor block of .rsct.json', () => {
     commitAll(base)
     put(join(base, '.rsct.json'), settings())
     expect(effectiveAuditor(project).enabled, 'mutation: only the project folder read').toBe(true)
+  })
+})
+
+describe('the auditor while git cannot confirm the repository', () => {
+  function gitRefuses(): void {
+    clearAnchorCache()
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+  }
+
+  it('is taken as on, for every tier and with both flags, and says why in git words', () => {
+    initSweepRepo(project)
+    put(join(project, '.rsct.json'), settings({ enabled: false }))
+    commitAll(project)
+    gitRefuses()
+    const taken = effectiveAuditor(project)
+    expect(taken, 'mutation: a git failure reads the auditor off, or from the folder alone').toMatchObject({ enabled: true, tiers: ['trivial', 'small', 'standard', 'complex'], local_only: true, require_eval: true })
+    expect(taken.warnings).toHaveLength(1)
+    expect(taken.warnings[0]).toMatch(/git could not confirm which repository this folder belongs to: .*dubious ownership/)
+  })
+
+  it('is taken as on for a project folder that does not exist', () => {
+    const taken = effectiveAuditor(join(base, 'gone'))
+    expect(taken.enabled, 'mutation: a missing project folder read as a folder outside git').toBe(true)
+    expect(taken.warnings[0]).toContain('the folder does not exist')
+  })
+
+  it('is taken as on when git cannot read a .rsct.json at HEAD', () => {
+    put(join(project, '.rsct.json'), settings({ enabled: false }))
+    const failed = () => (): HeadFile => ({ state: 'failed', said: 'fatal: bad object HEAD' })
+    const taken = effectiveAuditor(project, failed)
+    expect(taken.enabled, 'mutation: a failed read at HEAD counted as no file').toBe(true)
+    expect(taken.warnings[0]).toContain('fatal: bad object HEAD')
+  })
+
+  it('fails the definition check and reads no commit change, in git words', () => {
+    initSweepRepo(project)
+    gitRefuses()
+    const definition = checkAuditorDefinition(project, join(base, 'home'))
+    expect(definition.ok).toBe(false)
+    if (!definition.ok) expect(definition.detail, 'mutation: only the project folder checked while git fails').toMatch(/dubious ownership/)
+    expect(auditorCommitChange(project, ['.rsct.json'], 'a'.repeat(40), 'b'.repeat(40), defaultGitExecutor, false), 'mutation: the change read with the folder as the top while git fails').toBeNull()
   })
 })
 

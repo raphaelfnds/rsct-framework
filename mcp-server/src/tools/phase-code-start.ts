@@ -980,10 +980,11 @@ export async function phaseCodeStartHandler(
       )
     }
     const home = runAloneHome(resolution.root)
-    if (home !== null) {
+    if (home.state === 'unknown') return rejectRunAlone('anchor_unconfirmed', `${home.reason}. Run alone was not started and no dialog was shown.`)
+    if (home.state === 'home') {
       return rejectRunAlone(
         'run_alone_not_at_root',
-        `Run alone is only available at the root of the repository or worktree (${home.replace(/\\/g, '/')}): the record must live where every commit and REVIEW of this repository reads it. Start it from that root.`,
+        `Run alone is only available at the root of the repository or worktree (${home.home.replace(/\\/g, '/')}): the record must live where every commit and REVIEW of this repository reads it. Start it from that root.`,
       )
     }
     if (currentRead.parse_error === undefined && !startWouldBeRefused(current, input.spec_ref, input.spec_slug)) {

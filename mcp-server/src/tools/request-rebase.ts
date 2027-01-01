@@ -14,6 +14,7 @@ import {
   gitSquash,
   branchRef,
   readGitState,
+  NO_GIT_STATE,
   type GitExecutor,
   type GitState,
 } from '../lib/git.js'
@@ -32,7 +33,7 @@ import {
   describeCrossCheck,
   crossCheckBlockedReason,
 } from '../lib/pre-merge-ack.js'
-import { gateDialogFooter, anchorHints } from '../lib/gate-dialog.js'
+import { gateDialogFooter, anchorHints, unconfirmedAnchorReason } from '../lib/gate-dialog.js'
 import { DIALOG_PATH_LIMIT, specLabel } from '../lib/dialog-text.js'
 import { evaluateInstallAdvisory } from '../lib/install-advisory.js'
 import { agentReasonLine, protectedBranchLine, secretFindingLines } from '../lib/gate-exceptions.js'
@@ -132,7 +133,7 @@ export interface RequestRebaseInternal {
 export const requestRebaseTool: Tool = {
   name: 'rsct_request_rebase',
   description:
-    "§C-gated rebase / squash — the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing — rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). ACCEPTANCE (auditor on): the rebase or squash of a protected branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
+    "§C-gated rebase / squash — the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). While git cannot confirm which repository the folder belongs to, every rebase and squash is refused first, before any other check and any dialog (anchor_unconfirmed). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing — rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). ACCEPTANCE (auditor on): the rebase or squash of a protected branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
   inputSchema: {
     type: 'object',
     properties: {
@@ -158,7 +159,8 @@ export async function requestRebaseHandler(
   const promptFn = internal.promptFn ?? promptYesNo
   const gitExecutor = internal.gitExecutor ?? defaultGitExecutor
   const now = internal.now ?? new Date()
-  const gitState = internal.gitStateOverride ?? readGitState(projectRoot)
+  const refused = unconfirmedAnchorReason(projectRoot, input.mode ?? 'rebase')
+  const gitState = internal.gitStateOverride ?? (refused === null ? readGitState(projectRoot) : NO_GIT_STATE)
   const currentBranch = gitState.branch
   const currentLabel = currentBranch ?? '<no-branch>'
   const mode = input.mode ?? 'rebase'
@@ -218,6 +220,7 @@ export async function requestRebaseHandler(
       hints: opts.hints ?? [reason],
     })
   }
+  if (refused !== null) return reject('anchor_unconfirmed', refused)
 
   const currentPlan = currentBranch ? findPlanByBranch(projectRoot, currentBranch) : null
   const progressOpen = branchPlansHaveOpenItems(projectRoot, [currentBranch, ...(mode === 'squash' ? [input.ref] : [])])

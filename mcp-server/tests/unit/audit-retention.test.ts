@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import {
   appendFileSync,
   chmodSync,
@@ -1429,13 +1430,16 @@ describe('lib/audit-retention — replacing the file without losing an entry (#9
   it('does not cut when git could not say where the repository is', () => {
     writeLog([OLD_ROUTINE, RECENT])
     const before = readFileSync(logPath())
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' })
     clearAnchorCache()
-    anchorFor(root, { worktreeInfo: () => ({ in_git_repo: true, is_worktree: false }) as never, gitRead: () => null })
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
     try {
-      expect(cut()).toMatchObject({ status: 'skipped', reason: 'anchor_unavailable' })
+      expect(anchorFor(root).cause, 'precondition: git refuses the folder').toBe('not_trusted')
+      expect(cut(), 'mutation: the refusal on an unconfirmed anchor dropped').toMatchObject({ status: 'skipped', reason: 'anchor_unavailable' })
       expect(previewRetention(root, undefined, NOW)).toBe(0)
       expect(readFileSync(logPath()).equals(before)).toBe(true)
     } finally {
+      vi.unstubAllEnvs()
       clearAnchorCache()
     }
   })

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { readPhaseState } from './phase-scope.js'
-import { resolveAuditPath } from './audit-log.js'
+import { readableAuditPath } from './audit-log.js'
 import type { RsctConfig } from './project-root.js'
 
 const LOCK_STALE_MS = 30_000
@@ -47,7 +47,11 @@ export function evaluateMcpHealth(
     }
   }
 
-  const auditPath = resolveAuditPath(projectRoot, opts.config?.audit)
+  const auditPath = readableAuditPath(projectRoot, opts.config?.audit)
+  if (auditPath === null) {
+    reasons.push('audit_history_unknown')
+    return { healthy: false, reasons }
+  }
   let historyOk = false
   try {
     if (existsSync(auditPath)) {

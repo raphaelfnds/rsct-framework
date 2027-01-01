@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, copyFileSync, cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 import { overlayEnv } from '../bash/lib/env.js'
+import { countingGit } from './counting-git.js'
 
 const DIST = resolve(__dirname, '..', '..', 'dist', 'index.js')
 
@@ -173,4 +174,40 @@ describe('dist dispatches notion-key before the server', () => {
     expect(r.stderr).toMatch(/rsct-mcp ready/)
     expect(r.stdout).toContain('"id":2')
   }, 30_000)
+})
+
+describe.skipIf(process.platform === 'win32')('dist resolves the repository once in each tool call while git fails', () => {
+  it('asks git for the layout once in a call, and again in the next call', () => {
+    if (!existsSync(DIST)) {
+      throw new Error(`dist/index.js not found at ${DIST} — run \`npm run build\` before this test`)
+    }
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rsct-scope-')))
+    try {
+      const git = countingGit(base)
+      const project = join(base, 'project')
+      mkdirSync(project)
+      expect(spawnSync('git', ['init', '-q', project]).status).toBe(0)
+      const env = overlayEnv(process.env, { PATH: git.path, RSCT_PROJECT_ROOT: project, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', HOME: base, USERPROFILE: base })
+      const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: project, env, encoding: 'utf8' })
+      expect(probe.status, 'the fixture itself: git did not refuse the repository').not.toBe(0)
+      const call = (id: number) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'rsct_request_commit', arguments: { message: 'x', dev_approval: 'a' } } })
+      const r = spawnSync('node', [DIST], { input: `${HANDSHAKE}${call(10)}\n${call(11)}\n`, cwd: project, env, encoding: 'utf8', timeout: 40_000 })
+      const replies = (r.stdout ?? '')
+        .trim()
+        .split('\n')
+        .map((line) => {
+          try {
+            return JSON.parse(line) as { id?: number; result?: { content?: Array<{ text?: string }> } }
+          } catch {
+            return null
+          }
+        })
+        .filter((m) => m !== null && (m.id === 10 || m.id === 11))
+      expect(replies, r.stderr).toHaveLength(2)
+      for (const reply of replies) expect(reply!.result?.content?.[0]?.text, 'the commit refused for another reason').toContain('anchor_unconfirmed')
+      expect(git.layoutCalls(), 'mutation: the call scope removed from server.ts (many reads each), or a failure kept for the process (one read for both)').toBe(2)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

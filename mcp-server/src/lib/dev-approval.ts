@@ -54,10 +54,13 @@ export type FabricationSignal =
   | 'scope_mismatch'
   | 'burst_pattern'
 
+export type ValidateRejectKind = 'schema' | 'expired' | 'reused' | 'anchor_unconfirmed'
+
 export type ValidateResult =
   | {
       status: 'rejected'
       reason: string
+      reject_kind: ValidateRejectKind
       fabrication_signals: FabricationSignal[]
     }
   | {
@@ -123,8 +126,8 @@ interface ApprovalsStore {
   entries: StoredEntry[]
 }
 
-function resolveStorePath(projectRoot: string): string {
-  return join(anchorFor(projectRoot).root, APPROVALS_STORE_RELATIVE)
+function storePathAt(root: string): string {
+  return join(root, APPROVALS_STORE_RELATIVE)
 }
 
 function consumedInAudit(
@@ -159,12 +162,11 @@ function consumedInAudit(
   return { thisApproval: false, anyEverRecorded }
 }
 
-function loadStore(projectRoot: string): {
+function loadStore(path: string): {
   store: ApprovalsStore
   corrupt: boolean
   absent: boolean
 } {
-  const path = resolveStorePath(projectRoot)
   if (!existsSync(path)) {
     return { store: { version: 1, entries: [] }, corrupt: false, absent: true }
   }
@@ -204,7 +206,7 @@ export function validateDevApproval(
     const reason = issue
       ? `dev_approval schema invalid at '${issue.path.join('.') || '(root)'}': ${issue.message}`
       : 'dev_approval schema invalid'
-    return { status: 'rejected', reason, fabrication_signals: [] }
+    return { status: 'rejected', reason, reject_kind: 'schema', fabrication_signals: [] }
   }
 
   const approval = parsed.data
@@ -218,6 +220,7 @@ export function validateDevApproval(
     return {
       status: 'rejected',
       reason: `dev_approval.timestamp is not a parseable date: ${approval.timestamp}`,
+      reject_kind: 'schema',
       fabrication_signals: [],
     }
   }
@@ -227,6 +230,7 @@ export function validateDevApproval(
     return {
       status: 'rejected',
       reason: `dev_approval.timestamp is older than ${skewSeconds}s skew tolerance (diff=${Math.round(diffMs / 1000)}s)`,
+      reject_kind: 'expired',
       fabrication_signals: [],
     }
   }
@@ -234,11 +238,22 @@ export function validateDevApproval(
     return {
       status: 'rejected',
       reason: `dev_approval.timestamp is more than ${skewSeconds}s in the future (diff=${Math.round(-diffMs / 1000)}s)`,
+      reject_kind: 'expired',
       fabrication_signals: [],
     }
   }
 
-  const { store, corrupt, absent } = loadStore(options.projectRoot)
+  const anchor = anchorFor(options.projectRoot)
+  if (anchor.status === 'unavailable') {
+    return {
+      status: 'rejected',
+      reason: `dev_approval cannot be checked against the approvals already used, because ${anchor.detail}`,
+      reject_kind: 'anchor_unconfirmed',
+      fabrication_signals: [],
+    }
+  }
+
+  const { store, corrupt, absent } = loadStore(storePathAt(anchor.root))
   const signals: FabricationSignal[] = []
   if (corrupt) signals.push('approvals_store_corrupt')
 
@@ -254,6 +269,7 @@ export function validateDevApproval(
     return {
       status: 'rejected',
       reason: `dev_approval reused (action_scope='${approval.action_scope}', timestamp='${approval.timestamp}')`,
+      reject_kind: 'reused',
       fabrication_signals: signals,
     }
   }
@@ -325,7 +341,9 @@ export function recordConsumedApproval(
   approval: DevApproval,
   options: RecordOptions,
 ): RecordResult {
-  const path = resolveStorePath(options.projectRoot)
+  const anchor = anchorFor(options.projectRoot)
+  const path = storePathAt(anchor.root)
+  if (anchor.status === 'unavailable') return { ok: false, path, error: `nothing was recorded, because ${anchor.detail}` }
   const now = options.now ?? new Date()
 
   try {
@@ -347,7 +365,7 @@ export function recordConsumedApproval(
 
   try {
     ensureParentDir(path)
-    const { store } = loadStore(options.projectRoot)
+    const { store } = loadStore(path)
     store.entries.push({
       action_scope: approval.action_scope,
       timestamp: approval.timestamp,

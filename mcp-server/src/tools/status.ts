@@ -1,7 +1,8 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { resolveProjectRoot } from '../lib/project-root.js'
-import { readGitState, readWorktreeInfo, type GitState, type WorktreeInfo } from '../lib/git.js'
+import { readGitState, type GitState, type WorktreeInfo } from '../lib/git.js'
+import { unconfirmedHints, worktreeInfoFor } from '../lib/repo-anchor.js'
 import { effectiveProtectedList } from '../lib/branch-protection.js'
 import {
   BOOTSTRAP_STALE_MS,
@@ -101,7 +102,8 @@ export async function statusHandler(
   const hints = buildStatusHints(resolution, git)
   if (bootstrap) hints.push(...bootstrapHints(bootstrap))
 
-  const worktree = readWorktreeInfo(resolution.root)
+  const worktree = worktreeInfoFor(resolution.root)
+  hints.push(...unconfirmedHints(resolution.root))
   if (worktree.is_worktree) {
     hints.push(
       `Running in a linked git worktree${worktree.name ? ` ('${worktree.name}')` : ''} — RSCT phase-state and any plan-authorization token are this worktree's own; the audit log and the anti-reuse store are shared with the main worktree and its other linked worktrees (they resolve at the repository).`,

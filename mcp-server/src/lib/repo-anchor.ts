@@ -1,7 +1,11 @@
-import { resolve, dirname, basename, join } from 'node:path'
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { readWorktreeInfo, safeGitRead } from './git.js'
+import { resolve, join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { readMainWorktree, readRepositoryLayout, worktreeInfoOf, type GitFailure, type GitFailureCause, type MainWorktree, type RepositoryLayout, type WorktreeInfo } from './git.js'
 import { DIALOG_PATH_LIMIT, specLabel } from './dialog-text.js'
+import { canonicalPath, sameDirectory } from './canonical-path.js'
+import { callMemo } from './call-scope.js'
+
+export { canonicalPath, sameDirectory }
 
 export const LOCAL_ANCHORS = ['phase-state.json', 'phase-state.lock', 'scripts'] as const
 
@@ -31,63 +35,119 @@ export interface RepositoryAnchor {
   root: string
   identity: string | null
   detail: string | null
-}
-
-export function canonicalPath(p: string): string {
-  let current = resolve(p)
-  const tail: string[] = []
-  for (;;) {
-    try {
-      const real = (realpathSync.native ?? realpathSync)(current)
-      return tail.length > 0 ? join(real, ...tail.reverse()) : real
-    } catch {
-      const parent = dirname(current)
-      if (parent === current) return resolve(p)
-      tail.push(basename(current))
-      current = parent
-    }
-  }
-}
-
-function comparable(p: string): string {
-  const abs = canonicalPath(p).replace(/\\/g, '/').replace(/\/+$/, '')
-  return process.platform === 'win32' ? abs.toLowerCase() : abs
-}
-
-export function sameDirectory(a: string, b: string): boolean {
-  return comparable(a) === comparable(b)
+  cause: GitFailureCause | null
 }
 
 export interface AnchorDeps {
-  gitRead?: (cwd: string, args: string[]) => string | null
-  worktreeInfo?: typeof readWorktreeInfo
+  readLayout?: (projectRoot: string) => RepositoryLayout
+  readMainWorktree?: (cwd: string) => MainWorktree
 }
 
-const anchorCache = new Map<string, RepositoryAnchor>()
+type Resolution =
+  | { state: 'repo'; layout: Extract<RepositoryLayout, { state: 'repo' }>; identity: string; main: MainWorktree }
+  | { state: 'not_a_repo' }
+  | ({ state: 'unknown' } & GitFailure)
 
-export function anchorFor(projectRoot: string, deps: AnchorDeps = {}): RepositoryAnchor {
-  const key = canonicalPath(projectRoot)
-  const hit = anchorCache.get(key)
-  if (hit) return hit
-  const computed = resolveRepositoryAnchor(projectRoot, deps)
-  anchorCache.set(key, computed)
-  return computed
+function resolveRaw(projectRoot: string, deps: AnchorDeps): Resolution {
+  const layout = (deps.readLayout ?? readRepositoryLayout)(projectRoot)
+  if (layout.state !== 'repo') return layout
+  const identity = layout.commonDir.replace(/\\/g, '/')
+  const main: MainWorktree = layout.isWorktree ? (deps.readMainWorktree ?? readMainWorktree)(projectRoot) : { ok: true, root: layout.toplevel }
+  return { state: 'repo', layout, identity, main }
 }
 
-const worktreeCache = new Map<string, string>()
+function settles(r: Resolution): boolean {
+  return r.state === 'not_a_repo' || (r.state === 'repo' && r.main.ok)
+}
 
-export function worktreeTop(projectRoot: string): string {
+const settled = new Map<string, Resolution>()
+const thisCall = callMemo<Resolution>()
+
+function resolution(projectRoot: string): Resolution {
   const key = canonicalPath(projectRoot)
-  const hit = worktreeCache.get(key)
-  if (hit !== undefined) return hit
-  const top = canonicalPath(readWorktreeInfo(projectRoot).toplevel ?? projectRoot).replace(/\\/g, '/')
-  worktreeCache.set(key, top)
-  return top
+  const mine = thisCall.get(key)
+  if (mine !== undefined) return mine
+  const answer = settled.get(key) ?? resolveRaw(projectRoot, {})
+  thisCall.set(key, answer)
+  if (settles(answer)) settled.set(key, answer)
+  return answer
+}
+
+const NOT_A_REPOSITORY_DETAIL = 'not a git repository — no repository identity exists, so the shared anchors stay at the project root'
+
+const FAILURE_WORDS: Record<GitFailureCause, string> = {
+  git_failed: 'git failed',
+  git_missing: 'git could not be started (is it installed and on the PATH?)',
+  folder_missing: 'the folder does not exist',
+  not_trusted: 'git refuses the folder because another user owns it',
+  no_work_tree: 'git found no work tree here (a bare repository, or a folder inside .git)',
+  unexpected_answer: 'git answered in a form RSCT cannot read',
+}
+
+export function unconfirmedDetail(failure: GitFailure): string {
+  const said = failure.said === null ? '' : ` — git said: "${failure.said}"`
+  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said}`
+}
+
+const SAFE_DIRECTORY_HINT = "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner."
+
+export function trustHint(cause: GitFailureCause | null): string[] {
+  return cause === 'not_trusted' ? [SAFE_DIRECTORY_HINT] : []
+}
+
+function unconfirmed(here: string, failure: GitFailure): RepositoryAnchor {
+  return { status: 'unavailable', root: here, identity: null, detail: unconfirmedDetail(failure), cause: failure.cause }
+}
+
+function anchorOf(projectRoot: string, r: Resolution): RepositoryAnchor {
+  const here = resolve(projectRoot)
+  if (r.state === 'not_a_repo') return { status: 'not-applicable', root: here, identity: null, detail: NOT_A_REPOSITORY_DETAIL, cause: null }
+  if (r.state === 'unknown') return unconfirmed(here, r)
+  if (!r.main.ok) return unconfirmed(here, r.main)
+  const root = canonicalPath(r.main.root)
+  if (sameDirectory(root, projectRoot)) return { status: 'same', root: here, identity: r.identity, detail: null, cause: null }
+  return {
+    status: 'relocated',
+    root,
+    identity: r.identity,
+    detail: `shared RSCT state resolves at ${root.replace(/\\/g, '/')}, the repository this action lands in — not at the declared project root`,
+    cause: null,
+  }
+}
+
+export function anchorFor(projectRoot: string): RepositoryAnchor {
+  return anchorOf(projectRoot, resolution(projectRoot))
+}
+
+export function resolveRepositoryAnchor(projectRoot: string, deps: AnchorDeps = {}): RepositoryAnchor {
+  return anchorOf(projectRoot, resolveRaw(projectRoot, deps))
+}
+
+export type WorktreeTop =
+  | { state: 'repo'; top: string }
+  | { state: 'not_a_repo'; top: string }
+  | ({ state: 'unknown' } & GitFailure)
+
+export function worktreeTopOf(projectRoot: string): WorktreeTop {
+  const r = resolution(projectRoot)
+  if (r.state === 'unknown') return r
+  const top = canonicalPath(r.state === 'repo' ? r.layout.toplevel : projectRoot).replace(/\\/g, '/')
+  return { state: r.state, top }
+}
+
+export function worktreeInfoFor(projectRoot: string): WorktreeInfo {
+  const r = resolution(projectRoot)
+  return worktreeInfoOf(r.state === 'repo' ? r.layout : r)
+}
+
+export function unconfirmedHints(projectRoot: string): string[] {
+  const anchor = anchorFor(projectRoot)
+  if (anchor.status !== 'unavailable') return []
+  return [`⚠ ${anchor.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...trustHint(anchor.cause)]
 }
 
 export function clearAnchorCache(): void {
-  anchorCache.clear()
-  worktreeCache.clear()
+  settled.clear()
 }
 
 export function repositoryDialogLine(projectRoot: string): string {
@@ -99,66 +159,4 @@ export function repositoryDialogLine(projectRoot: string): string {
   if (a.status === 'not-applicable') return `Folder: ${shown} (not a git repository)`
   if (a.status === 'unavailable') return `Folder: ${shown} (git could not confirm the repository)`
   return `Repository: ${shown}`
-}
-
-export function resolveRepositoryAnchor(
-  projectRoot: string,
-  deps: AnchorDeps = {},
-): RepositoryAnchor {
-  const gitRead = deps.gitRead ?? safeGitRead
-  const worktreeInfo = deps.worktreeInfo ?? readWorktreeInfo
-
-  const info = worktreeInfo(projectRoot)
-  if (!info.in_git_repo) {
-    return {
-      status: 'not-applicable',
-      root: resolve(projectRoot),
-      identity: null,
-      detail:
-        'not a git repository — no repository identity exists, so the shared anchors stay at the project root',
-    }
-  }
-
-  const commonRaw = gitRead(projectRoot, ['rev-parse', '--git-common-dir'])
-  if (commonRaw === null) {
-    return {
-      status: 'unavailable',
-      root: resolve(projectRoot),
-      identity: null,
-      detail:
-        'git could not report the repository identity (absent, unreadable, or an unsupported version) — anchors stay at the project root and the binding is not enforced',
-    }
-  }
-  const identity = resolve(projectRoot, commonRaw).replace(/\\/g, '/')
-
-  let anchorRoot: string | null
-  if (info.is_worktree) {
-    const first = gitRead(projectRoot, ['worktree', 'list', '--porcelain'])
-    const line = first?.split('\n')[0]?.trim() ?? ''
-    anchorRoot = line.startsWith('worktree ') ? line.slice('worktree '.length).trim() : null
-    if (anchorRoot === null || anchorRoot.length === 0) anchorRoot = dirname(identity)
-  } else {
-    anchorRoot = info.toplevel
-  }
-
-  if (anchorRoot === null || anchorRoot.length === 0) {
-    return {
-      status: 'unavailable',
-      root: resolve(projectRoot),
-      identity,
-      detail:
-        'git reported a repository but no usable working root — anchors stay at the project root and the binding is not enforced',
-    }
-  }
-
-  const resolved = canonicalPath(anchorRoot)
-  if (sameDirectory(resolved, projectRoot)) {
-    return { status: 'same', root: resolve(projectRoot), identity, detail: null }
-  }
-  return {
-    status: 'relocated',
-    root: resolved,
-    identity,
-    detail: `shared RSCT state resolves at ${resolved.replace(/\\/g, '/')}, the repository this action lands in — not at the declared project root`,
-  }
 }

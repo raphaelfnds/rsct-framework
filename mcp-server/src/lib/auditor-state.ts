@@ -1,6 +1,7 @@
 import {
   appendAuditorRecord,
   isolateAuditorRecords,
+  placeReason,
   projectIdentity,
   readAuditorRecords,
   restoreAuditorRecord,
@@ -32,7 +33,9 @@ export function loadAuditorState(projectRoot: string, deps: AuditorDeps = {}): A
     read = readAuditorRecords(projectRoot, deps)
   }
   if (read.unreadable !== null) return { records: [], rejections: [], unreadable: read.unreadable }
-  const rejections = readAnchoredRejections(projectIdentity(projectRoot), deps.home ?? auditorHome())
+  const project = projectIdentity(projectRoot)
+  if (project === null) return { records: [], rejections: [], unreadable: placeReason(projectRoot) }
+  const rejections = readAnchoredRejections(project, deps.home ?? auditorHome())
   const records = [...read.records]
   const known = new Set(records.map((r) => r.sig))
   for (const anchored of rejections) {

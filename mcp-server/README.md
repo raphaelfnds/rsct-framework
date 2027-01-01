@@ -206,7 +206,10 @@ to the REVIEW's own dialog, once nothing is pending, keeps the mode on: what is
 redone closes again with no dialog and is asked again before any commit. `rsct_request_commit`
 refuses (`run_alone_pending`), before any dialog and before a batch token is read,
 while a record exists at the named folder or at its repository root — also after a
-No — and a REVIEW named from a folder below that root is refused the same way. The
+No — and a REVIEW named from a folder below that root is refused the same way. When
+git cannot tell whether a record waits at that root (a linked worktree whose
+`git worktree list` fails), the code start and the REVIEW refuse with
+`anchor_unconfirmed`, with no dialog (ADR-070). The
 record ends when a REVIEW is approved with nothing pending, or with
 `rsct_phase_abandon` while a phase is active; abandon forces its dialog while
 phases are pending and names them first. `rsct_phase_status` reports the record
@@ -1100,10 +1103,13 @@ apply to them, and where no dialog channel exists they are refused
 (`rsct_plan_authorize`, below). Fabrication signals (INV-2.2) force the dialog as
 before.
 
-The approval itself can be refused with one of seven `reject_kind` values, the same on
+The approval itself can be refused with one of eight `reject_kind` values, the same on
 these four tools and on `rsct_plan_authorize`: `schema`, `reused`, `expired`,
-`dialog_no`, `dialog_failed`, `force_dialog_no_channel` and `no_channel`. The lists
-below name the other ones.
+`dialog_no`, `dialog_failed`, `force_dialog_no_channel`, `no_channel` and
+`anchor_unconfirmed`. The last one means git could not confirm which repository the
+project belongs to, so no approval can be checked against the ones already used; the
+four tools check it before anything else, with no dialog and one git call, and the
+reason carries git's own words (ADR-070). The lists below name the other ones.
 
 **Three of them require a `dev_approval` payload on every call** (INV-2
 anti-reuse): push, merge and rebase. `rsct_request_commit` is the exception — its
@@ -1423,10 +1429,10 @@ not known, never as none. The agent adds three lists, kept apart in the file and
 the agent; the reasons it gave for an abandoned phase or an exception go there too.
 
 - Input: `project_root?`, `tried_and_failed`, `developer_said?`, `still_to_do?`, `dev_approval?`. Leave `dev_approval` out to preview the facts; the `action_scope` starts with `session_record:`.
-- Output: `status: 'disabled' | 'preview' | 'too_long' | 'secret_found' | 'not_ignored' | 'rejected' | 'write_failed' | 'saved'`, `path`, `facts`, `since`, `reason`, `reject_kind`, `channel`, `fabrication_signals`, `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`.
+- Output: `status: 'disabled' | 'preview' | 'too_long' | 'secret_found' | 'not_ignored' | 'anchor_unconfirmed' | 'rejected' | 'write_failed' | 'saved'`, `path`, `facts`, `since`, `reason`, `reject_kind`, `channel`, `fabrication_signals`, `audit_path`, `audit_error`, `anti_replay_persisted`, `anti_replay_error`, `hints`.
 - The dialog is forced (`trust_allowed_for` does not apply). It shows the agent's lists in full, so they have to fit: text that does not is refused with the section to shorten (`too_long`). Each fact is one line, cut at 100 characters, and the dialog names the file in `.rsct/reports/` that lists everything behind them: the facts uncut, each event, each file not committed and each reason the agent gave. When the agent declares that nothing failed and the facts show otherwise, the dialog says so.
 - A credential in the agent's lists is refused before the dialog; in a commit subject, a file name or a reason it is hidden. An address with a login in it (`https://user:password@host`) counts as one.
-- `path` is absolute. The file goes to `.rsct/memory/sessions/` of the repository (the main worktree), which RSCT keeps out of git with its own `.rsct/memory/.gitignore`. If git does not confirm that it ignores the folder, nothing is written (`not_ignored`). RSCT never deletes a record.
+- `path` is absolute. The file goes to `.rsct/memory/sessions/` of the repository (the main worktree), which RSCT keeps out of git with its own `.rsct/memory/.gitignore`. If git does not confirm that it ignores the folder, nothing is written (`not_ignored`); while git cannot confirm which repository the project belongs to, nothing is written either (`anchor_unconfirmed`). RSCT never deletes a record.
 - RSCT does not see the conversation: a test that failed is in the record only if the agent tells it.
 
 #### `rsct_memory_search` (read-only, project memory, #165)
@@ -2151,6 +2157,7 @@ commits actually go:
 | **monorepo package with its own `.rsct.json`** | the repository root |
 | **project nested inside an unrelated repository** | that repository's root |
 | not a git repository | unchanged; the binding reports `not-applicable` |
+| **git cannot confirm the repository** (it fails, refuses a folder of another owner, is missing, or answers in a form RSCT cannot read) | the project folder, for writing only: each entry carries `"anchor_unconfirmed":true`, no reader takes the log, `rsct_audit` reports `audit_history_unknown`, and commits, pushes, merges and rebases are refused until git answers; the next call asks git again (ADR-070) |
 
 When it relocates, every §C dialog and the tool's `hints[]` say so — a relocation is
 never silent, and it is never a rejection. A configured `audit.path` that resolves

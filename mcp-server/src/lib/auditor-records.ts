@@ -58,15 +58,29 @@ export const AUDITOR_LOG_EVENTS: readonly string[] = AUDITOR_RECORD_TYPES.map((t
 
 const MIRRORED_FIELDS = ['role', 'artifact_hash', 'decision', 'level', 'mode', 'cause', 'from_level', 'to_level', 'what', 'code_sha256', 'agent_id', 'declared_by'] as const
 
-export function auditorStateDir(projectRoot: string): string {
-  return join(anchorFor(projectRoot).root, '.rsct', 'auditor')
-}
+export type AuditorPlace = { ok: true; root: string; dir: string; project: string } | { ok: false; reason: string }
 
-export function projectIdentity(projectRoot: string): string {
+export function auditorPlace(projectRoot: string): AuditorPlace {
   const anchor = anchorFor(projectRoot)
+  if (anchor.status === 'unavailable') return { ok: false, reason: `the auditor state cannot be located, because ${anchor.detail}` }
   const raw = canonicalPath(anchor.identity ?? projectRoot).replace(/\\/g, '/').replace(/\/+$/, '')
   const comparable = process.platform === 'win32' ? raw.toLowerCase() : raw
-  return createHash('sha256').update(comparable, 'utf8').digest('hex')
+  return { ok: true, root: anchor.root, dir: join(anchor.root, '.rsct', 'auditor'), project: createHash('sha256').update(comparable, 'utf8').digest('hex') }
+}
+
+export function placeReason(projectRoot: string): string {
+  const place = auditorPlace(projectRoot)
+  return place.ok ? 'the auditor state was located' : place.reason
+}
+
+export function auditorStateDir(projectRoot: string): string | null {
+  const place = auditorPlace(projectRoot)
+  return place.ok ? place.dir : null
+}
+
+export function projectIdentity(projectRoot: string): string | null {
+  const place = auditorPlace(projectRoot)
+  return place.ok ? place.project : null
 }
 
 export function canonicalJson(value: unknown): string {
@@ -91,7 +105,9 @@ export function makeFolder(dir: string): void {
 }
 
 export function ensureAuditorStateDir(projectRoot: string): string {
-  return ensureAuditorFolder(auditorStateDir(projectRoot))
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) throw new Error(place.reason)
+  return ensureAuditorFolder(place.dir)
 }
 
 export function ensureAuditorFolder(dir: string): string {
@@ -137,12 +153,12 @@ function completeLength(file: string): number | null {
   }
 }
 
-function signed(secret: MachineSecret, projectRoot: string, type: AuditorRecordType, specSlug: string | null, body: Record<string, unknown>, now: Date): AuditorRecord {
+function signed(secret: MachineSecret, project: string, type: AuditorRecordType, specSlug: string | null, body: Record<string, unknown>, now: Date): AuditorRecord {
   const unsigned: Record<string, unknown> = {
     v: 1,
     type,
     at: now.toISOString(),
-    project: projectIdentity(projectRoot),
+    project,
     secret_id: secret.id,
     spec_slug: specSlug,
     ...body,
@@ -191,13 +207,15 @@ export function appendAuditorRecordWith(
 ): { ok: true; record: AuditorRecord } | { ok: false; reason: string } {
   const clash = Object.keys(body).find((k) => (ENVELOPE as readonly string[]).includes(k))
   if (clash !== undefined) return { ok: false, reason: `"${clash}" belongs to the record envelope` }
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) return { ok: false, reason: place.reason }
   let dir: string
   try {
-    dir = ensureAuditorStateDir(projectRoot)
+    dir = ensureAuditorFolder(place.dir)
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) }
   }
-  const record = signed(secret, projectRoot, type, specSlug, body, now)
+  const record = signed(secret, place.project, type, specSlug, body, now)
   const written = appendLine(dir, record)
   if (!written.ok) return written
   mirrorToAuditLog(projectRoot, record)
@@ -219,6 +237,8 @@ export function appendAuditorRecord(
 }
 
 export function restoreAuditorRecord(projectRoot: string, record: AuditorRecord, deps: AuditorDeps = {}): { ok: true } | { ok: false; reason: string } {
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) return { ok: false, reason: place.reason }
   if (!verifyAuditorRecord(projectRoot, record, deps)) return { ok: false, reason: 'the record does not carry a valid signature of this machine for this repository' }
   let dir: string
   try {
@@ -274,9 +294,11 @@ function readLine(line: string, secret: MachineSecret, project: string): LineRea
 }
 
 export function verifyAuditorRecord(projectRoot: string, record: unknown, deps: AuditorDeps = {}): record is AuditorRecord {
+  const project = projectIdentity(projectRoot)
+  if (project === null) return false
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), deps.now ?? new Date())
   if (!secret.ok) return false
-  return readLine(canonicalJson(record), secret, projectIdentity(projectRoot)).kind === 'own'
+  return readLine(canonicalJson(record), secret, project).kind === 'own'
 }
 
 type FileRead = { kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'misplaced'; why: string } | { kind: 'failed'; why: string }
@@ -291,22 +313,26 @@ function readRecordsFile(path: string): FileRead {
 
 export function readAuditorRecords(projectRoot: string, deps: AuditorDeps = {}): AuditorRecordsRead {
   const out: AuditorRecordsRead = { records: [], invalid: [], foreign: 0, partial: false, unreadable: null, misplaced: false }
-  const file = readRecordsFile(join(auditorStateDir(projectRoot), 'records.jsonl'))
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) return { ...out, unreadable: place.reason }
+  const file = readRecordsFile(join(place.dir, 'records.jsonl'))
   if (file.kind === 'absent') return out
   if (file.kind === 'misplaced') return { ...out, unreadable: file.why, misplaced: true }
   if (file.kind === 'failed') return { ...out, unreadable: file.why }
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), deps.now ?? new Date())
   if (!secret.ok) return { ...out, unreadable: `the machine secret is not available (${secret.reason})` }
-  return parseRecordsText(file.text, secret, projectIdentity(projectRoot), out)
+  return parseRecordsText(file.text, secret, place.project, out)
 }
 
 export function readAuditorRecordsWith(secret: MachineSecret, projectRoot: string): AuditorRecordsRead {
   const out: AuditorRecordsRead = { records: [], invalid: [], foreign: 0, partial: false, unreadable: null, misplaced: false }
-  const file = readRecordsFile(join(auditorStateDir(projectRoot), 'records.jsonl'))
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) return { ...out, unreadable: place.reason }
+  const file = readRecordsFile(join(place.dir, 'records.jsonl'))
   if (file.kind === 'absent') return out
   if (file.kind === 'misplaced') return { ...out, unreadable: file.why, misplaced: true }
   if (file.kind === 'failed') return { ...out, unreadable: file.why }
-  return parseRecordsText(file.text, secret, projectIdentity(projectRoot), out)
+  return parseRecordsText(file.text, secret, place.project, out)
 }
 
 function parseRecordsText(text: string, secret: MachineSecret, project: string, out: AuditorRecordsRead): AuditorRecordsRead {
@@ -349,14 +375,16 @@ export function isolateAuditorRecords(projectRoot: string, deps: AuditorDeps = {
   const now = deps.now ?? new Date()
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), now)
   if (!secret.ok) return { ok: false, reason: `the machine secret is not available (${secret.reason})` }
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) return { ok: false, reason: place.reason }
   let dir: string
   try {
-    dir = ensureAuditorStateDir(projectRoot)
+    dir = ensureAuditorFolder(place.dir)
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) }
   }
   const path = join(dir, 'records.jsonl')
-  const project = projectIdentity(projectRoot)
+  const project = place.project
   let isolated: string | null = null
   let marker: AuditorRecord | null = null
   const written = writeLocked(dir, () => {
@@ -377,7 +405,7 @@ export function isolateAuditorRecords(projectRoot: string, deps: AuditorDeps = {
     const aside = asideName(path, now)
     renameWithRetry(path, aside)
     isolated = aside
-    const record = signed(secret, projectRoot, 'tampered', null, { what: 'signature', path: 'records.jsonl', isolated_to: aside.slice(dir.length + 1) }, now)
+    const record = signed(secret, project, 'tampered', null, { what: 'signature', path: 'records.jsonl', isolated_to: aside.slice(dir.length + 1) }, now)
     writeFileSync(path, [...kept, canonicalJson(record)].map((l) => `${l}\n`).join(''), { encoding: 'utf8', flag: 'wx' })
     marker = record
   })

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { readFileSync, existsSync, readdirSync, realpathSync, statSync, lstatSync, openSync, constants, fstatSync, readSync, closeSync, renameSync, appendFileSync, copyFileSync, mkdirSync, writeFileSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, realpathSync, statSync, lstatSync, openSync, constants, fstatSync, readSync, closeSync, renameSync, appendFileSync, mkdirSync, writeFileSync, copyFileSync } from 'fs';
 import { randomUUID, randomBytes } from 'crypto';
 import { isAbsolute, resolve, join, dirname, relative, basename, win32, posix, sep } from 'path';
 import { AsyncLocalStorage } from 'async_hooks';
@@ -34,43 +34,105 @@ function runGitText(args, options) {
 function spawnGitSyncBuffer(args, options) {
   return spawnSync("git", gitChildArgs(args), { ...options, env: gitChildEnv(options.env) });
 }
-function readWorktreeInfo(projectRoot) {
-  if (safeGit(projectRoot, ["rev-parse", "--is-inside-work-tree"]) !== "true") {
-    return { in_git_repo: false, is_worktree: false, toplevel: null, name: null };
-  }
-  const norm = (s) => s === null ? null : s.replace(/\\/g, "/");
-  const gitDirRaw = safeGit(projectRoot, ["rev-parse", "--git-dir"]);
-  const toplevel = norm(safeGit(projectRoot, ["rev-parse", "--show-toplevel"]));
-  let isWorktree = false;
-  let name = null;
-  if (gitDirRaw !== null) {
-    const gitDirNorm = resolve(projectRoot, gitDirRaw).replace(/\\/g, "/");
-    const m = gitDirNorm.match(/\/worktrees\/([^/]+)\/?$/);
-    if (m) {
-      isWorktree = true;
-      name = m[1] ?? null;
+function canonicalPath(p) {
+  let current = resolve(p);
+  const tail = [];
+  for (; ; ) {
+    try {
+      const real = (realpathSync.native ?? realpathSync)(current);
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return resolve(p);
+      tail.push(basename(current));
+      current = parent;
     }
   }
-  return { in_git_repo: true, is_worktree: isWorktree, toplevel, name };
 }
-function safeGit(cwd2, args) {
-  const raw = safeGitRaw(cwd2, args);
-  return raw !== null ? raw.trim() : null;
+function comparable(p) {
+  const abs = canonicalPath(p).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? abs.toLowerCase() : abs;
 }
-var safeGitRead = safeGit;
-var GIT_READ_TIMEOUT_MS = 3e4;
-new AsyncLocalStorage();
-function safeGitRaw(cwd2, args) {
+function sameDirectory(a, b) {
+  return comparable(a) === comparable(b);
+}
+function gitReadC(cwd2, args, input) {
   try {
-    return runGitText(args, {
+    const stdout = runGitText(args, {
       cwd: cwd2,
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 16 * 1024 * 1024,
-      timeout: GIT_READ_TIMEOUT_MS
+      input: input ?? "",
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: GIT_READ_TIMEOUT_MS,
+      env: { ...process.env, LC_ALL: "C" },
+      windowsHide: true,
+      maxBuffer: GIT_READ_MAX_BUFFER
     });
-  } catch {
-    return null;
+    return { ok: true, stdout, stderr: "", status: 0, code: null };
+  } catch (error) {
+    const thrown = error;
+    return { ok: false, stdout: "", stderr: String(thrown.stderr ?? ""), status: thrown.status ?? null, code: typeof thrown.code === "string" ? thrown.code : null };
   }
+}
+var GIT_READ_MAX_BUFFER = 16 * 1024 * 1024;
+var NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)/m;
+function notARepository(res) {
+  return res.status === 128 && NOT_A_REPOSITORY.test(res.stderr);
+}
+var LAYOUT_ARGS = ["rev-parse", "--is-inside-work-tree", "--git-dir", "--git-common-dir", "--show-toplevel"];
+function isDirectory(p) {
+  try {
+    return statSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+function gitSaid(res) {
+  const lines = res.stderr.split("\n");
+  const fatal = lines.find((line) => /^fatal: /.test(line.trim()));
+  const said2 = firstLine(fatal ?? res.stderr);
+  if (said2.length > 0) return said2;
+  if (res.code !== null) return `git was stopped (${res.code})`;
+  return res.status !== null ? `git exited ${res.status}` : null;
+}
+function failureOf(res) {
+  if (res.code === "ENOENT") return { cause: "git_missing", said: null };
+  const cause = /detected dubious ownership/.test(res.stderr) ? "not_trusted" : /must be run in a work tree/.test(res.stderr) ? "no_work_tree" : "git_failed";
+  return { cause, said: gitSaid(res) };
+}
+function failedLayout(res) {
+  return { state: "unknown", ...failureOf(res) };
+}
+function readRepositoryLayout(projectRoot) {
+  if (!isDirectory(projectRoot)) return { state: "unknown", cause: "folder_missing", said: null };
+  const res = gitReadC(projectRoot, LAYOUT_ARGS);
+  if (!res.ok) return notARepository(res) ? { state: "not_a_repo" } : failedLayout(res);
+  const unexpected = { state: "unknown", cause: "unexpected_answer", said: null };
+  const lines = res.stdout.replace(/\r/g, "").replace(/\n$/, "").split("\n");
+  if (lines.length !== 4 || lines.some((line) => line.length === 0)) return unexpected;
+  if (lines[0] === "false") return { state: "unknown", cause: "no_work_tree", said: null };
+  if (lines[0] !== "true") return unexpected;
+  const real = canonicalPath(projectRoot);
+  const gitDir = resolve(real, lines[1]);
+  const commonDir = resolve(real, lines[2]);
+  const toplevel = lines[3].replace(/\\/g, "/");
+  if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected;
+  const isWorktree = !sameDirectory(gitDir, commonDir);
+  return { state: "repo", toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null };
+}
+function readMainWorktree(cwd2) {
+  const res = gitReadC(cwd2, ["worktree", "list", "--porcelain"]);
+  if (!res.ok) return { ok: false, ...failureOf(res) };
+  const line = res.stdout.replace(/\r/g, "").split("\n")[0] ?? "";
+  const root = line.startsWith("worktree ") ? line.slice("worktree ".length) : "";
+  if (root.length === 0 || !isDirectory(root)) return { ok: false, cause: "unexpected_answer", said: null };
+  return { ok: true, root: root.replace(/\\/g, "/") };
+}
+var GIT_READ_TIMEOUT_MS = 3e4;
+var CAPTURED_MESSAGE_MAX = 200;
+new AsyncLocalStorage();
+function firstLine(text) {
+  const line = (text.split("\n").find((part) => part.trim().length > 0)?.trim() ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/"/g, "'");
+  return line.length > CAPTURED_MESSAGE_MAX ? `${line.slice(0, CAPTURED_MESSAGE_MAX)}\u2026` : line;
 }
 var defaultGitExecutor = (cwd2, args) => {
   try {
@@ -117,6 +179,26 @@ function specLabel(text, limit = SPEC_LABEL_LIMIT) {
   const points = Array.from(flat);
   return points.length > limit ? `${points.slice(0, limit - 1).join("")}\u2026` : flat;
 }
+var scope = new AsyncLocalStorage();
+function inCallScope(run) {
+  return scope.run({}, run);
+}
+function callMemo() {
+  const byCall = /* @__PURE__ */ new WeakMap();
+  return {
+    get(key) {
+      const call = scope.getStore();
+      return call === void 0 ? void 0 : byCall.get(call)?.get(key);
+    },
+    set(key, value) {
+      const call = scope.getStore();
+      if (call === void 0) return;
+      const kept = byCall.get(call) ?? /* @__PURE__ */ new Map();
+      kept.set(key, value);
+      byCall.set(call, kept);
+    }
+  };
+}
 
 // src/lib/repo-anchor.ts
 var SHARED_ANCHORS = ["audit.log", "approvals-seen.json", "approvals-seen.json.tmp", "reports/"];
@@ -132,95 +214,66 @@ function protectRelocatedState(projectRoot) {
   } catch {
   }
 }
-function canonicalPath(p) {
-  let current = resolve(p);
-  const tail = [];
-  for (; ; ) {
-    try {
-      const real = (realpathSync.native ?? realpathSync)(current);
-      return tail.length > 0 ? join(real, ...tail.reverse()) : real;
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) return resolve(p);
-      tail.push(basename(current));
-      current = parent;
-    }
-  }
+function resolveRaw(projectRoot, deps) {
+  const layout = (deps.readLayout ?? readRepositoryLayout)(projectRoot);
+  if (layout.state !== "repo") return layout;
+  const identity = layout.commonDir.replace(/\\/g, "/");
+  const main = layout.isWorktree ? (deps.readMainWorktree ?? readMainWorktree)(projectRoot) : { ok: true, root: layout.toplevel };
+  return { state: "repo", layout, identity, main };
 }
-function comparable(p) {
-  const abs = canonicalPath(p).replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? abs.toLowerCase() : abs;
+function settles(r) {
+  return r.state === "not_a_repo" || r.state === "repo" && r.main.ok;
 }
-function sameDirectory(a, b) {
-  return comparable(a) === comparable(b);
-}
-var anchorCache = /* @__PURE__ */ new Map();
-function anchorFor(projectRoot, deps = {}) {
+var settled = /* @__PURE__ */ new Map();
+var thisCall = callMemo();
+function resolution(projectRoot) {
   const key = canonicalPath(projectRoot);
-  const hit = anchorCache.get(key);
-  if (hit) return hit;
-  const computed = resolveRepositoryAnchor(projectRoot, deps);
-  anchorCache.set(key, computed);
-  return computed;
+  const mine = thisCall.get(key);
+  if (mine !== void 0) return mine;
+  const answer = settled.get(key) ?? resolveRaw(projectRoot, {});
+  thisCall.set(key, answer);
+  if (settles(answer)) settled.set(key, answer);
+  return answer;
 }
-var worktreeCache = /* @__PURE__ */ new Map();
-function worktreeTop(projectRoot) {
-  const key = canonicalPath(projectRoot);
-  const hit = worktreeCache.get(key);
-  if (hit !== void 0) return hit;
-  const top = canonicalPath(readWorktreeInfo(projectRoot).toplevel ?? projectRoot).replace(/\\/g, "/");
-  worktreeCache.set(key, top);
-  return top;
+var NOT_A_REPOSITORY_DETAIL = "not a git repository \u2014 no repository identity exists, so the shared anchors stay at the project root";
+var FAILURE_WORDS = {
+  git_failed: "git failed",
+  git_missing: "git could not be started (is it installed and on the PATH?)",
+  folder_missing: "the folder does not exist",
+  not_trusted: "git refuses the folder because another user owns it",
+  no_work_tree: "git found no work tree here (a bare repository, or a folder inside .git)",
+  unexpected_answer: "git answered in a form RSCT cannot read"
+};
+function unconfirmedDetail(failure) {
+  const said2 = failure.said === null ? "" : ` \u2014 git said: "${failure.said}"`;
+  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said2}`;
 }
-function resolveRepositoryAnchor(projectRoot, deps = {}) {
-  const gitRead = deps.gitRead ?? safeGitRead;
-  const worktreeInfo = deps.worktreeInfo ?? readWorktreeInfo;
-  const info = worktreeInfo(projectRoot);
-  if (!info.in_git_repo) {
-    return {
-      status: "not-applicable",
-      root: resolve(projectRoot),
-      identity: null,
-      detail: "not a git repository \u2014 no repository identity exists, so the shared anchors stay at the project root"
-    };
-  }
-  const commonRaw = gitRead(projectRoot, ["rev-parse", "--git-common-dir"]);
-  if (commonRaw === null) {
-    return {
-      status: "unavailable",
-      root: resolve(projectRoot),
-      identity: null,
-      detail: "git could not report the repository identity (absent, unreadable, or an unsupported version) \u2014 anchors stay at the project root and the binding is not enforced"
-    };
-  }
-  const identity = resolve(projectRoot, commonRaw).replace(/\\/g, "/");
-  let anchorRoot;
-  if (info.is_worktree) {
-    const first = gitRead(projectRoot, ["worktree", "list", "--porcelain"]);
-    const line = first?.split("\n")[0]?.trim() ?? "";
-    anchorRoot = line.startsWith("worktree ") ? line.slice("worktree ".length).trim() : null;
-    if (anchorRoot === null || anchorRoot.length === 0) anchorRoot = dirname(identity);
-  } else {
-    anchorRoot = info.toplevel;
-  }
-  if (anchorRoot === null || anchorRoot.length === 0) {
-    return {
-      status: "unavailable",
-      root: resolve(projectRoot),
-      identity,
-      detail: "git reported a repository but no usable working root \u2014 anchors stay at the project root and the binding is not enforced"
-    };
-  }
-  const resolved = canonicalPath(anchorRoot);
-  if (sameDirectory(resolved, projectRoot)) {
-    return { status: "same", root: resolve(projectRoot), identity, detail: null };
-  }
+function unconfirmed(here, failure) {
+  return { status: "unavailable", root: here, identity: null, detail: unconfirmedDetail(failure), cause: failure.cause };
+}
+function anchorOf(projectRoot, r) {
+  const here = resolve(projectRoot);
+  if (r.state === "not_a_repo") return { status: "not-applicable", root: here, identity: null, detail: NOT_A_REPOSITORY_DETAIL, cause: null };
+  if (r.state === "unknown") return unconfirmed(here, r);
+  if (!r.main.ok) return unconfirmed(here, r.main);
+  const root = canonicalPath(r.main.root);
+  if (sameDirectory(root, projectRoot)) return { status: "same", root: here, identity: r.identity, detail: null, cause: null };
   return {
     status: "relocated",
-    root: resolved,
-    identity,
-    detail: `shared RSCT state resolves at ${resolved.replace(/\\/g, "/")}, the repository this action lands in \u2014 not at the declared project root`
+    root,
+    identity: r.identity,
+    detail: `shared RSCT state resolves at ${root.replace(/\\/g, "/")}, the repository this action lands in \u2014 not at the declared project root`,
+    cause: null
   };
+}
+function anchorFor(projectRoot) {
+  return anchorOf(projectRoot, resolution(projectRoot));
+}
+function worktreeTopOf(projectRoot) {
+  const r = resolution(projectRoot);
+  if (r.state === "unknown") return r;
+  const top = canonicalPath(r.state === "repo" ? r.layout.toplevel : projectRoot).replace(/\\/g, "/");
+  return { state: r.state, top };
 }
 
 // src/lib/audit-log.ts
@@ -306,17 +359,25 @@ function resolveAuditPath(projectRoot, config) {
   return decideAuditPath(projectRoot, config).path;
 }
 function auditOrigin(projectRoot) {
-  const worktree = worktreeTop(projectRoot);
+  const where = worktreeTopOf(projectRoot);
+  if (where.state === "unknown") return null;
+  const worktree = where.top;
   return { worktree, project: relative(worktree, canonicalPath(projectRoot)).replace(/\\/g, "/") || "." };
+}
+function readableAuditPath(projectRoot, config) {
+  const decision = decideAuditPath(projectRoot, config);
+  return decision.anchor === "unavailable" ? null : decision.path;
 }
 function appendAuditEntry(projectRoot, entry, config) {
   if (config?.enabled === false) {
     return { ok: false, reason: "disabled" };
   }
-  const path = resolveAuditPath(projectRoot, config);
+  const decision = decideAuditPath(projectRoot, config);
+  const path = decision.path;
   try {
     ensureParentDir(path);
-    const stamped = { ...entry, ...config?.stamp_origin === true && { origin: auditOrigin(projectRoot) }, ts: (/* @__PURE__ */ new Date()).toISOString() };
+    const origin = config?.stamp_origin === true ? auditOrigin(projectRoot) : null;
+    const stamped = { ...entry, ...decision.anchor === "unavailable" && { anchor_unconfirmed: true }, ...origin !== null && { origin }, ts: (/* @__PURE__ */ new Date()).toISOString() };
     const line = `${JSON.stringify(stamped)}
 `;
     appendFileSync(path, line, { encoding: "utf8" });
@@ -644,8 +705,8 @@ function scopeRecord(value) {
 function newestUniverseEntry(projectRoot, wanted, auditConfig) {
   let raw = "";
   try {
-    const path = decideAuditPath(projectRoot, auditConfig).path;
-    if (existsSync(path)) raw = readFileSync(path, "utf8");
+    const path = readableAuditPath(projectRoot, auditConfig);
+    if (path !== null && existsSync(path)) raw = readFileSync(path, "utf8");
   } catch {
     raw = "";
   }
@@ -665,8 +726,8 @@ function readBaseline(projectRoot, auditConfig) {
   const entry = newestUniverseEntry(projectRoot, (event) => event === UNIVERSE_BASELINE_EVENT, auditConfig);
   const scopes = {};
   for (const [key, value] of Object.entries(asObject(entry?.scopes))) {
-    const scope = scopeRecord(value);
-    if (scope !== null) scopes[key] = scope;
+    const scope2 = scopeRecord(value);
+    if (scope2 !== null) scopes[key] = scope2;
   }
   return { scopes, at: str(entry?.ts) };
 }
@@ -1164,7 +1225,7 @@ function said(stderr) {
   const chars = Array.from(line);
   return chars.length > SAID_MAX ? `${chars.slice(0, SAID_MAX).join("")}\u2026` : line;
 }
-function notARepository(result) {
+function notARepository2(result) {
   return result.missingGit || result.exitCode === 128 && /not a git repository/i.test(result.stderr);
 }
 function versionLabel(where) {
@@ -1225,7 +1286,7 @@ ${UNIVERSE_DEFAULT_REF}:./${FILE}
 HEAD:./${FILE}
 `);
   if (!batch.ok) {
-    if (top !== null || !notARepository(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`);
+    if (top !== null || !notARepository2(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`);
   } else {
     const items = parseBatch(batch.stdout, 4);
     if (items === null) {
@@ -1419,17 +1480,17 @@ function httpsTransport(plan) {
 function nodeTransport(target, plan) {
   const client = https;
   let agent;
-  return (req) => new Promise((resolve9, reject) => {
+  return (req) => new Promise((resolve10, reject) => {
     agent ??= new https.Agent({
       keepAlive: true,
       rejectUnauthorized: true,
       ca: caBundle(),
       ...plan.kind === "proxy" ? { proxyEnv: { HTTPS_PROXY: plan.url } } : {}
     });
-    let settled = false;
+    let settled2 = false;
     const settle = (done) => {
-      if (settled) return;
-      settled = true;
+      if (settled2) return;
+      settled2 = true;
       clearTimeout(timer);
       req.signal.removeEventListener("abort", onAbort);
       done();
@@ -1452,7 +1513,7 @@ function nodeTransport(target, plan) {
           }
           chunks.push(c);
         });
-        res.on("end", () => settle(() => resolve9({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
+        res.on("end", () => settle(() => resolve10({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
         res.on("error", (err) => settle(() => reject(err)));
       }
     );
@@ -1547,7 +1608,7 @@ var NotionClient = class {
       this.active++;
       return;
     }
-    await new Promise((resolve9) => this.waiting.push(resolve9));
+    await new Promise((resolve10) => this.waiting.push(resolve10));
   }
   release() {
     const next = this.waiting.shift();
@@ -5938,8 +5999,8 @@ function machineRoots(home) {
   return { roots: [...roots], movedAside, problem: null };
 }
 function gather(projectDir, home, deps) {
-  const resolution = resolveProjectRoot(projectDir);
-  const found = contractUniverses({ projectRoot: resolution.root, config: resolution.config, executor: deps.executor ?? defaultGitExecutor, ...deps.home !== void 0 ? { home: deps.home } : {} });
+  const resolution2 = resolveProjectRoot(projectDir);
+  const found = contractUniverses({ projectRoot: resolution2.root, config: resolution2.config, executor: deps.executor ?? defaultGitExecutor, ...deps.home !== void 0 ? { home: deps.home } : {} });
   const universeRoots2 = /* @__PURE__ */ new Set();
   let unread = false;
   let withoutRoot = false;
@@ -6086,7 +6147,7 @@ function readStdin() {
     return "";
   }
 }
-void decideGovernance(readStdin(), process.env, process.cwd()).then((decision) => {
+void inCallScope(() => decideGovernance(readStdin(), process.env, process.cwd())).then((decision) => {
   if (decision.message) process.stderr.write(`${decision.message}
 `);
   process.exit(decision.exitCode);

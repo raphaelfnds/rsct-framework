@@ -5,7 +5,7 @@ import { planArtifactHash, readPlanArtifact } from './auditor-hash.js'
 import { effectiveTier, planFolder } from './auditor-plan.js'
 import { effectiveAuditor } from './auditor-project.js'
 import type { AuditorRole } from './auditor-provider.js'
-import { appendAuditorRecord, auditorStateDir, fellFrom, lastIndexOf, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { appendAuditorRecord, auditorStateDir, fellFrom, lastIndexOf, placeReason, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
 import { recordDeps, resolveTarget, type AuditorRunDeps, type Unavailable } from './auditor-run.js'
 import { loadAuditorState } from './auditor-state.js'
 import { auditorHome, clearAuditorNotices, noticeKey, readAuditorNotices, type AnchoredRejection, type AuditorNotice } from './auditor-store.js'
@@ -164,9 +164,11 @@ export function planLock(projectRoot: string, specSlug: string, planSlug: string
 
 function readManifestEntries(projectRoot: string, hash: string): Set<string> | null {
   if (!/^[0-9a-f]{64}$/.test(hash)) return null
+  const dir = auditorStateDir(projectRoot)
+  if (dir === null) return null
   let text: string
   try {
-    text = readFileSync(join(auditorStateDir(projectRoot), 'manifests', hash), 'utf8')
+    text = readFileSync(join(dir, 'manifests', hash), 'utf8')
   } catch {
     return null
   }
@@ -206,6 +208,7 @@ export function tokenProof(projectRoot: string, tree: string | null, deps: Audit
   const state = loadAuditorState(projectRoot, recordDeps(deps))
   if (state.unreadable !== null) return { ok: false, reason: `the auditor records could not be read (${state.unreadable})` }
   const folder = planFolder(projectRoot)
+  if (folder === null) return { ok: false, reason: placeReason(projectRoot) }
   const frozenAt = lastIndexOf(state.records, (r) => r.type === 'plan_frozen' && r.spec_slug === specSlug && r.folder === folder)
   if (frozenAt < 0) return { ok: false, reason: `task '${specSlug}' has no frozen plan in the auditor records, so no verdict of it can cover this commit` }
   const task = state.records.slice(frozenAt + 1).filter((r) => r.spec_slug === specSlug)
@@ -250,7 +253,9 @@ export interface PendingNotices {
 
 export function pendingNotices(projectRoot: string, deps: AuditorRunDeps = {}): PendingNotices {
   if (!effectiveAuditor(projectRoot).enabled) return { text: '', shown: [] }
-  const all = readAuditorNotices(projectIdentity(projectRoot), deps.home ?? auditorHome())
+  const project = projectIdentity(projectRoot)
+  if (project === null) return { text: 'Auditor: the notices of this repository cannot be read while git cannot confirm the repository.', shown: [] }
+  const all = readAuditorNotices(project, deps.home ?? auditorHome())
   if (all.length === 0) return { text: '', shown: [] }
   const shown = all.slice(0, NOTICES_SHOWN)
   const lines = shown.map((n) => `• ${specLabel(noticeLine(n), 400)}`)

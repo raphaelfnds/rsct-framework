@@ -198,7 +198,7 @@ describe('the plan line in a commit message', () => {
     expect(refused.reject_kind, 'mutation: the agent writes the line itself').toBe('plan_trailer_in_message')
     expect(dialogs).toHaveLength(0)
     switchedOff()
-    const ledger = join(auditorStateDir(root), 'records.jsonl')
+    const ledger = join(auditorStateDir(root)!, 'records.jsonl')
     writeFileSync(ledger, `${readFileSync(ledger, 'utf8')}not a record\n`, 'utf8')
     const before = readFileSync(ledger, 'utf8')
     put('notes/b.txt', 'b\n')
@@ -269,7 +269,7 @@ describe('the plan line in a commit message', () => {
     expect(out.status).toBe('committed')
     expect(git('log', '-1', '--format=%B')).toBe('feat: a')
     expect(records('tampered').at(-1), 'mutation: a removed line goes unnoticed').toMatchObject({ what: 'trailer', path: git('rev-parse', 'HEAD') })
-    expect(readAuditorNotices(projectIdentity(root), home).some((n) => n.cause === 'trailer')).toBe(true)
+    expect(readAuditorNotices(projectIdentity(root)!, home).some((n) => n.cause === 'trailer')).toBe(true)
     expect(out.hints.join('\n')).toContain('RSCT-Plan')
     const linked = linkedCommits(root, ['HEAD'], ['origin/main'], readAuditorRecords(root, { home, now: NOW }).records)
     expect(linked.ok && [...linked.linked.byPlan.keys()], 'mutation: the local bind is not read').toEqual([hash])
@@ -413,7 +413,7 @@ describe('the acceptance an integration needs', () => {
     expect(acceptanceGate(root, null, ask({ tip, mode: 'when_closed' }), deps())?.refusal?.reject_kind, 'mutation: a closed plan is skipped').toBe('auditor_acceptance_missing')
     put('progress_feat.md', '- [ ] two\n')
     expect(acceptanceGate(root, null, ask({ tip, mode: 'required' }), deps())?.refusal?.reject_kind, 'mutation: an open plan skips a required acceptance').toBe('auditor_acceptance_missing')
-    rmSync(join(auditorStateDir(root), 'records.jsonl'))
+    rmSync(join(auditorStateDir(root)!, 'records.jsonl'))
     expect(acceptanceGate(root, null, ask({ tip, mode: 'when_closed' }), deps())?.refusal?.reject_kind, 'mutation: deleting the records buys a skip').toBe('auditor_acceptance_missing')
   })
 
@@ -675,7 +675,7 @@ describe('the acceptance run', () => {
     expect(user, 'mutation: the change of the rule files is not shown apart').toContain('kind="rule-changes"')
     expect(user).toContain('+src/clock.ts')
     expect(user).toContain('Acceptance criteria')
-    rmSync(join(auditorStateDir(root), 'records.jsonl'))
+    rmSync(join(auditorStateDir(root)!, 'records.jsonl'))
     const right = runDeps([openAiReply({ role: 'acceptance', roadmap_item: 'RM-001', findings: [], decision: 'approve', previous_blocks: [] })])
     const out = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x' }, right.d)
     expect(out.status).toBe('approved')
@@ -722,7 +722,7 @@ describe('the acceptance run', () => {
     const plan = frozen()!
     git('checkout', '-q', '-b', 'feat/x')
     const tip = linkedCommit(plan, 'src/clock.ts')
-    rmSync(join(auditorStateDir(root), 'plans', `${plan}.json`))
+    rmSync(join(auditorStateDir(root)!, 'plans', `${plan}.json`))
     const { d } = runDeps([])
     const out = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x' }, d)
     expect(out.status, 'mutation: a missing frozen plan blocks the work').toBe('fallback')
@@ -758,5 +758,41 @@ describe('the acceptance at level 2', () => {
     expect(JSON.stringify(bare), 'mutation: the tool sends the declaration to the phase role').toContain('rsct_auditor_run with role \\"acceptance\\", the same source and subagent_failed')
     const declared = await auditorRunHandler({ project_root: root, role: 'acceptance', source: 'feat/x', subagent_failed: 'no subagent here' }, d)
     expect(declared).toMatchObject({ status: 'fallback', level: 3 })
+  })
+})
+
+describe('the protected branches of the last commit, while git cannot read them', () => {
+  function loseCommittedSettings(): void {
+    const blob = git('rev-parse', 'HEAD:.rsct.json')
+    const object = join(root, '.git', 'objects', blob.slice(0, 2), blob.slice(2))
+    chmodSync(object, 0o644)
+    rmSync(object)
+  }
+
+  function branchWithCommit(): string {
+    git('checkout', '-q', '-b', 'feat/x')
+    put('src/a.ts', 'a\n')
+    git('add', 'src/a.ts')
+    git('commit', '-q', '-m', 'chore: a')
+    const tip = git('rev-parse', 'HEAD')
+    git('checkout', '-q', 'main')
+    return tip
+  }
+
+  it('refuses the acceptance target instead of taking the default list', () => {
+    branchWithCommit()
+    loseCommittedSettings()
+    const out = resolveAcceptanceTarget(root, null, 'feat/x', deps())
+    expect(out.ok, 'mutation: a failed read of the last commit taken as no protected branches there').toBe(false)
+    if (out.ok) return
+    expect(out.message).toMatch(/^RSCT cannot tell what is already integrated: the protected branches of the last commit could not be read, because git could not read the last commit — git said: "/)
+  })
+
+  it('refuses the acceptance gate before any dialog', () => {
+    const tip = branchWithCommit()
+    loseCommittedSettings()
+    const gate = acceptanceGate(root, null, ask({ tip }), deps())
+    expect(gate?.refusal?.reject_kind, 'mutation: the gate goes on with the default list').toBe('auditor_verdict_missing')
+    expect(gate?.refusal?.reason).toContain('the protected branches of the last commit could not be read, because git could not read the last commit')
   })
 })

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -502,6 +502,23 @@ describe('saving a record', () => {
     expect(output.status).toBe('not_ignored')
     expect(shown).toEqual([])
     expect(readdirSync(recordFolder())).toEqual([])
+  })
+
+  it('refuses with its own status while git cannot confirm the repository, and reads no fact from the log', async () => {
+    log({ event: 'request_push.pushed', when: -MINUTE })
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    try {
+      clearAnchorCache()
+      expect(anchorFor(repo).cause, 'precondition: git refuses the folder').toBe('not_trusted')
+      const output = await call(approval())
+      expect(output.status, 'mutation: a git failure reported as a folder git does not ignore').toBe('anchor_unconfirmed')
+      expect(output.reason).toMatch(/^RSCT cannot tell where the record goes nor confirm that git ignores it, because git could not confirm which repository this folder belongs to: .*dubious ownership/)
+      expect(factLine(output, 'Sent or joined'), 'mutation: the log of the project folder read while git cannot confirm the repository').toContain('not known, the source could not be read')
+      expect(shown).toEqual([])
+      expect(existsSync(recordFolder())).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('refuses outside a git repository', async () => {

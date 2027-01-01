@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import {
   validateDevApproval,
   recordConsumedApproval,
 } from '../../src/lib/dev-approval.js'
+import { anchorFor, clearAnchorCache } from '../../src/lib/repo-anchor.js'
 
 let tmpRoot: string
 
@@ -21,7 +23,7 @@ afterEach(() => {
 })
 
 const FIXED_NOW = new Date('2026-06-03T12:00:00.000Z')
-const VALID_TS = '2026-06-03T11:59:30.000Z' // 30s before FIXED_NOW
+const VALID_TS = '2026-06-03T11:59:30.000Z'
 
 function validApproval(overrides: Record<string, unknown> = {}) {
   return {
@@ -92,11 +94,10 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('rejects when timestamp is older than the configured skew window', () => {
-    const old = new Date(FIXED_NOW.getTime() - 300_000).toISOString() // 300s old, exceeds 180s default
+    const old = new Date(FIXED_NOW.getTime() - 300_000).toISOString()
     const result = validateDevApproval(validApproval({ timestamp: old }), {
       projectRoot: tmpRoot,
       now: FIXED_NOW,
-      // default skew = 180s
     })
     expect(result.status).toBe('rejected')
     if (result.status === 'rejected') {
@@ -105,7 +106,7 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('rejects when timestamp is more than skew seconds in the future', () => {
-    const future = new Date(FIXED_NOW.getTime() + 300_000).toISOString() // 300s ahead, exceeds 180s default
+    const future = new Date(FIXED_NOW.getTime() + 300_000).toISOString()
     const result = validateDevApproval(validApproval({ timestamp: future }), {
       projectRoot: tmpRoot,
       now: FIXED_NOW,
@@ -117,7 +118,7 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('honors a custom timestamp_skew_seconds from approval_modes', () => {
-    const old = new Date(FIXED_NOW.getTime() - 90_000).toISOString() // 90s old
+    const old = new Date(FIXED_NOW.getTime() - 90_000).toISOString()
     const result = validateDevApproval(validApproval({ timestamp: old }), {
       projectRoot: tmpRoot,
       now: FIXED_NOW,
@@ -128,7 +129,6 @@ describe('lib/dev-approval — validateDevApproval', () => {
 
   it('rejects a reused (action_scope, timestamp) pair (INV-2 anti-reuse)', () => {
     const approval = validApproval()
-    // Pre-seed the store with this exact pair as already consumed.
     const earlier = new Date(FIXED_NOW.getTime() - 10_000)
     const recordResult = recordConsumedApproval(approval, {
       projectRoot: tmpRoot,
@@ -159,7 +159,6 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('elevates with implausibly_fast when consumed_at gap < fabrication threshold', () => {
-    // Seed a prior consumption 100ms before FIXED_NOW (below default 500ms threshold).
     const priorApproval = validApproval({
       action_scope: 'previous:foo:abc',
       timestamp: VALID_TS,
@@ -179,7 +178,6 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('elevates with approvals_store_corrupt when the store file is malformed JSON', () => {
-    // Write a corrupt approvals-seen.json
     mkdirSync(join(tmpRoot, '.rsct'), { recursive: true })
     writeFileSync(join(tmpRoot, '.rsct', 'approvals-seen.json'), '{not valid json', 'utf8')
 
@@ -244,6 +242,42 @@ describe('lib/dev-approval — recordConsumedApproval', () => {
     if (!result.ok) {
       expect(typeof result.error).toBe('string')
     }
+  })
+})
+
+describe('lib/dev-approval — while git cannot confirm the repository', () => {
+  beforeEach(() => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpRoot, stdio: 'ignore' })
+    clearAnchorCache()
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    expect(anchorFor(tmpRoot).cause, 'precondition: git refuses the folder').toBe('not_trusted')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    clearAnchorCache()
+  })
+
+  it('refuses the approval with its own kind and git words, before reading the approvals already used', () => {
+    const result = validateDevApproval(validApproval(), { projectRoot: tmpRoot, now: FIXED_NOW })
+    expect(result.status, 'mutation: the check of the anchor dropped from the validation').toBe('rejected')
+    if (result.status === 'rejected') {
+      expect(result.reject_kind).toBe('anchor_unconfirmed')
+      expect(result.reason).toMatch(/dubious ownership/)
+    }
+  })
+
+  it('still names a malformed or an expired approval first', () => {
+    const malformed = validateDevApproval({ only: 'one field' }, { projectRoot: tmpRoot, now: FIXED_NOW })
+    const expired = validateDevApproval(validApproval({ timestamp: '2026-06-03T11:00:00.000Z' }), { projectRoot: tmpRoot, now: FIXED_NOW })
+    expect(malformed.status === 'rejected' && malformed.reject_kind, 'mutation: the anchor checked before the schema').toBe('schema')
+    expect(expired.status === 'rejected' && expired.reject_kind, 'mutation: the anchor checked before the time').toBe('expired')
+  })
+
+  it('records nothing, in the folder or anywhere else', () => {
+    const result = recordConsumedApproval(validApproval(), { projectRoot: tmpRoot, now: FIXED_NOW })
+    expect(result.ok, 'mutation: the approval recorded at the folder while git fails').toBe(false)
+    if (!result.ok) expect(result.error).toMatch(/dubious ownership/)
+    expect(existsSync(join(tmpRoot, '.rsct'))).toBe(false)
   })
 })
 

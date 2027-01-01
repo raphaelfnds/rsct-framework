@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, posix, resolve } from 'node:path'
 import { decideAuditPath } from './audit-log.js'
 import { evaluateEditGuard } from './edit-guard.js'
 import { resolveProjectRootFromArgs } from './hook-project-root.js'
@@ -13,6 +13,14 @@ import { effectiveAuditor } from './auditor-project.js'
 
 function samePath(a: string, b: string): boolean {
   return pathComponents(canonicalPath(a)).join('/') === pathComponents(canonicalPath(b)).join('/')
+}
+
+function endsWithAuditPath(absolute: string, configured: string): boolean {
+  const normalized = posix.normalize(configured.replace(/\\/g, '/'))
+  if (normalized === '..' || normalized.startsWith('../')) return false
+  const tail = pathComponents(normalized).filter((c) => c.length > 0)
+  const parts = pathComponents(canonicalPath(absolute))
+  return tail.length > 0 && parts.length >= tail.length && tail.every((c, i) => parts[parts.length - tail.length + i] === c)
 }
 
 function configFolders(env: NodeJS.ProcessEnv, cwd: string): string[] {
@@ -71,9 +79,11 @@ export function decide(
     }
     const projectRoot = resolveProjectRootFromArgs({ argv: [], env, cwd: cwdForResolve })
     const resolution = resolveProjectRoot(projectRoot)
-    if (resolution.config?.audit?.path !== undefined) {
-      const auditPath = decideAuditPath(resolution.root, resolution.config.audit).path
-      if (absolutes.some((absolute) => samePath(absolute, auditPath))) {
+    const configuredAudit = resolution.config?.audit?.path
+    if (configuredAudit !== undefined) {
+      const decision = decideAuditPath(resolution.root, resolution.config?.audit)
+      const touched = decision.anchor === 'unavailable' ? (absolute: string) => endsWithAuditPath(absolute, configuredAudit) : (absolute: string) => samePath(absolute, decision.path)
+      if (absolutes.some(touched)) {
         return { exitCode: 2, message: "[rsct] Edit blocked (protected_path): this write would change RSCT's audit log; that is the developer's own edit" }
       }
     }

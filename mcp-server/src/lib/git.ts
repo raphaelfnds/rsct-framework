@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFileSync, type ChildProcess } from 'node:child_process'
-import { resolve } from 'node:path'
+import { statSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { runGitBuffer, runGitText, spawnGit } from './git-launch.js'
+import { canonicalPath, sameDirectory } from './canonical-path.js'
 
 export interface GitState {
   available: boolean
@@ -11,10 +13,10 @@ export interface GitState {
   is_clean: boolean | null
 }
 
+export const NO_GIT_STATE: GitState = { available: false, branch: null, head_sha: null, is_clean: null }
+
 export function readGitState(projectRoot: string): GitState {
-  if (!isGitRepo(projectRoot)) {
-    return { available: false, branch: null, head_sha: null, is_clean: null }
-  }
+  if (!isGitRepo(projectRoot)) return { ...NO_GIT_STATE }
 
   const symbolic = readHeadRef(projectRoot) ?? ''
   const branch = symbolic.startsWith(BRANCH_REF_PREFIX) ? symbolic.slice(BRANCH_REF_PREFIX.length) : null
@@ -221,6 +223,7 @@ interface GitRead {
   stdout: string
   stderr: string
   status: number | null
+  code: string | null
 }
 
 function gitReadC(cwd: string, args: readonly string[], input?: string): GitRead {
@@ -232,12 +235,21 @@ function gitReadC(cwd: string, args: readonly string[], input?: string): GitRead
       timeout: GIT_READ_TIMEOUT_MS,
       env: { ...process.env, LC_ALL: 'C' },
       windowsHide: true,
+      maxBuffer: GIT_READ_MAX_BUFFER,
     })
-    return { ok: true, stdout, stderr: '', status: 0 }
+    return { ok: true, stdout, stderr: '', status: 0, code: null }
   } catch (error) {
-    const thrown = error as { status?: number | null; stderr?: Buffer | string }
-    return { ok: false, stdout: '', stderr: String(thrown.stderr ?? ''), status: thrown.status ?? null }
+    const thrown = error as { status?: number | null; stderr?: Buffer | string; code?: unknown }
+    return { ok: false, stdout: '', stderr: String(thrown.stderr ?? ''), status: thrown.status ?? null, code: typeof thrown.code === 'string' ? thrown.code : null }
   }
+}
+
+const GIT_READ_MAX_BUFFER = 16 * 1024 * 1024
+
+const NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)/m
+
+function notARepository(res: GitRead): boolean {
+  return res.status === 128 && NOT_A_REPOSITORY.test(res.stderr)
 }
 
 export type GitRepoStatus = 'repo' | 'not_a_repo' | 'unknown'
@@ -245,7 +257,118 @@ export type GitRepoStatus = 'repo' | 'not_a_repo' | 'unknown'
 export function gitRepoStatus(projectRoot: string): GitRepoStatus {
   const res = gitReadC(projectRoot, ['rev-parse', '--is-inside-work-tree'])
   if (res.ok) return res.stdout.trim() === 'true' ? 'repo' : 'unknown'
-  return res.status === 128 && /not a git repository/i.test(res.stderr) ? 'not_a_repo' : 'unknown'
+  return notARepository(res) ? 'not_a_repo' : 'unknown'
+}
+
+export type GitFailureCause = 'git_failed' | 'git_missing' | 'folder_missing' | 'not_trusted' | 'no_work_tree' | 'unexpected_answer'
+
+export type RepositoryLayout =
+  | { state: 'repo'; toplevel: string; gitDir: string; commonDir: string; isWorktree: boolean; name: string | null }
+  | { state: 'not_a_repo' }
+  | { state: 'unknown'; cause: GitFailureCause; said: string | null }
+
+const LAYOUT_ARGS: readonly string[] = ['rev-parse', '--is-inside-work-tree', '--git-dir', '--git-common-dir', '--show-toplevel']
+
+function isDirectory(p: string): boolean {
+  try {
+    return statSync(p, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return false
+  }
+}
+
+function gitSaid(res: GitRead): string | null {
+  const lines = res.stderr.split('\n')
+  const fatal = lines.find((line) => /^fatal: /.test(line.trim()))
+  const said = firstLine(fatal ?? res.stderr)
+  if (said.length > 0) return said
+  if (res.code !== null) return `git was stopped (${res.code})`
+  return res.status !== null ? `git exited ${res.status}` : null
+}
+
+export interface GitFailure {
+  cause: GitFailureCause
+  said: string | null
+}
+
+function failureOf(res: GitRead): GitFailure {
+  if (res.code === 'ENOENT') return { cause: 'git_missing', said: null }
+  const cause: GitFailureCause = /detected dubious ownership/.test(res.stderr) ? 'not_trusted' : /must be run in a work tree/.test(res.stderr) ? 'no_work_tree' : 'git_failed'
+  return { cause, said: gitSaid(res) }
+}
+
+function failedLayout(res: GitRead): RepositoryLayout {
+  return { state: 'unknown', ...failureOf(res) }
+}
+
+export function readRepositoryLayout(projectRoot: string): RepositoryLayout {
+  if (!isDirectory(projectRoot)) return { state: 'unknown', cause: 'folder_missing', said: null }
+  const res = gitReadC(projectRoot, LAYOUT_ARGS)
+  if (!res.ok) return notARepository(res) ? { state: 'not_a_repo' } : failedLayout(res)
+  const unexpected: RepositoryLayout = { state: 'unknown', cause: 'unexpected_answer', said: null }
+  const lines = res.stdout.replace(/\r/g, '').replace(/\n$/, '').split('\n')
+  if (lines.length !== 4 || lines.some((line) => line.length === 0)) return unexpected
+  if (lines[0] === 'false') return { state: 'unknown', cause: 'no_work_tree', said: null }
+  if (lines[0] !== 'true') return unexpected
+  const real = canonicalPath(projectRoot)
+  const gitDir = resolve(real, lines[1]!)
+  const commonDir = resolve(real, lines[2]!)
+  const toplevel = lines[3]!.replace(/\\/g, '/')
+  if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected
+  const isWorktree = !sameDirectory(gitDir, commonDir)
+  return { state: 'repo', toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null }
+}
+
+export type MainWorktree = { ok: true; root: string } | ({ ok: false } & GitFailure)
+
+export function readMainWorktree(cwd: string): MainWorktree {
+  const res = gitReadC(cwd, ['worktree', 'list', '--porcelain'])
+  if (!res.ok) return { ok: false, ...failureOf(res) }
+  const line = res.stdout.replace(/\r/g, '').split('\n')[0] ?? ''
+  const root = line.startsWith('worktree ') ? line.slice('worktree '.length) : ''
+  if (root.length === 0 || !isDirectory(root)) return { ok: false, cause: 'unexpected_answer', said: null }
+  return { ok: true, root: root.replace(/\\/g, '/') }
+}
+
+export type HeadFile = { state: 'present'; text: string } | { state: 'absent' } | { state: 'failed'; said: string | null }
+
+export function headUnreadable(said: string | null): string {
+  return `git could not read the last commit${said === null ? '' : ` — git said: "${said}"`}`
+}
+
+const LS_TREE_ENTRY = /^\d+ (\w+) ([0-9a-f]{40,64})\t/
+
+export function headFileReader(top: string): (relFromTop: string) => HeadFile {
+  let stop: HeadFile | null = null
+  let born: boolean | null = null
+  const fail = (said: string | null): HeadFile => {
+    stop = { state: 'failed', said }
+    return stop
+  }
+  return (relFromTop) => {
+    if (stop !== null) return stop
+    if (born === null) {
+      const inside = gitReadC(top, ['rev-parse', '--is-inside-work-tree'])
+      if (!inside.ok) {
+        if (notARepository(inside)) return (stop = { state: 'absent' })
+        return fail(gitSaid(inside))
+      }
+      if (inside.stdout.trim() !== 'true') return fail('git found no work tree here')
+      const birth = readHeadBirth(top)
+      if (birth.status === 'unknown') return fail(birth.detail)
+      born = birth.status === 'born'
+    }
+    if (!born) return { state: 'absent' }
+    const listed = gitReadC(top, ['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', relFromTop])
+    if (!listed.ok) return fail(gitSaid(listed))
+    const entry = listed.stdout.split('\0').find((part) => part.length > 0)
+    if (entry === undefined) return { state: 'absent' }
+    const m = LS_TREE_ENTRY.exec(entry)
+    if (m === null) return fail('git ls-tree printed a line RSCT cannot read')
+    if (m[1] !== 'blob') return { state: 'absent' }
+    const blob = gitReadC(top, ['cat-file', 'blob', m[2]!])
+    return blob.ok ? { state: 'present', text: blob.stdout } : fail(gitSaid(blob))
+  }
 }
 
 const OBJECT_ID = /^[0-9a-f]{40,64}$/
@@ -414,11 +537,6 @@ export function parseNumstatZ(raw: string): StagedStats {
   return { files: paths.length, insertions, deletions, paths }
 }
 
-export function getFileAtHead(projectRoot: string, relPath: string): string | null {
-  if (!isGitRepo(projectRoot)) return null
-  return safeGitRaw(projectRoot, ['show', `HEAD:${relPath}`])
-}
-
 function isGitRepo(projectRoot: string): boolean {
   return gitRepoStatus(projectRoot) === 'repo'
 }
@@ -453,28 +571,13 @@ export interface WorktreeInfo {
   is_worktree: boolean
   toplevel: string | null
   name: string | null
+  state: GitRepoStatus
+  said: string | null
 }
 
-export function readWorktreeInfo(projectRoot: string): WorktreeInfo {
-  if (safeGit(projectRoot, ['rev-parse', '--is-inside-work-tree']) !== 'true') {
-    return { in_git_repo: false, is_worktree: false, toplevel: null, name: null }
-  }
-  const norm = (s: string | null): string | null =>
-    s === null ? null : s.replace(/\\/g, '/')
-  const gitDirRaw = safeGit(projectRoot, ['rev-parse', '--git-dir'])
-  const toplevel = norm(safeGit(projectRoot, ['rev-parse', '--show-toplevel']))
-
-  let isWorktree = false
-  let name: string | null = null
-  if (gitDirRaw !== null) {
-    const gitDirNorm = resolve(projectRoot, gitDirRaw).replace(/\\/g, '/')
-    const m = gitDirNorm.match(/\/worktrees\/([^/]+)\/?$/)
-    if (m) {
-      isWorktree = true
-      name = m[1] ?? null
-    }
-  }
-  return { in_git_repo: true, is_worktree: isWorktree, toplevel, name }
+export function worktreeInfoOf(layout: RepositoryLayout): WorktreeInfo {
+  if (layout.state === 'repo') return { in_git_repo: true, is_worktree: layout.isWorktree, toplevel: layout.toplevel, name: layout.name, state: 'repo', said: null }
+  return { in_git_repo: false, is_worktree: false, toplevel: null, name: null, state: layout.state, said: layout.state === 'unknown' ? layout.said : null }
 }
 
 function safeGit(cwd: string, args: string[]): string | null {

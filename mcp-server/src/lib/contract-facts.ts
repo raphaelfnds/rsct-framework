@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { decideAuditPath, type AuditEntry } from './audit-log.js'
+import { readableAuditPath, type AuditEntry } from './audit-log.js'
 import { affectedConsumers, contractsTouchingPaths, parseContracts, readContracts, type Contract, type ContractGraph } from './contracts.js'
 import { specLabel } from './dialog-text.js'
 import { contractSurfaceLines } from './gate-exceptions.js'
@@ -267,8 +267,8 @@ function contentHash(contract: Contract): string {
 export function newestUniverseEntry(projectRoot: string, wanted: (event: unknown) => boolean, auditConfig?: RsctAuditConfig): Record<string, unknown> | null {
   let raw = ''
   try {
-    const path = decideAuditPath(projectRoot, auditConfig).path
-    if (existsSync(path)) raw = readFileSync(path, 'utf8')
+    const path = readableAuditPath(projectRoot, auditConfig)
+    if (path !== null && existsSync(path)) raw = readFileSync(path, 'utf8')
   } catch {
     raw = ''
   }

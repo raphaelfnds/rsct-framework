@@ -44,7 +44,7 @@ import { syncReminder } from '../lib/universe-sync.js'
 import { detectTopology, type TopologyBlock } from '../lib/topology.js'
 import { effectiveAuditor, type AuditorTier } from '../lib/auditor-project.js'
 import { auditorMachineState, type AuditorMachineState } from '../lib/auditor-approval.js'
-import { projectIdentity } from '../lib/auditor-records.js'
+import { placeReason, projectIdentity } from '../lib/auditor-records.js'
 import { readAuditorNotices, type AuditorNotice } from '../lib/auditor-store.js'
 
 export const loadContextInputSchema = z
@@ -128,7 +128,7 @@ export interface AuditorContext {
   machine: AuditorMachineState
   removed_at: string | null
   level_changes: AuditorNotice[]
-  level_changes_total: number
+  level_changes_total: number | null
 }
 
 const NOTICES_SHOWN = 5
@@ -147,7 +147,9 @@ export function auditorContext(projectRoot: string, home?: string): { block: Aud
   const machine = auditorMachineState(home)
   if (machine.state !== 'approved') hints.push(`Auditor on for this project (tiers ${project.tiers.join(', ')}); ${MACHINE_HINTS[machine.state]}.`)
   if (machine.removed_at !== null && machine.state === 'unconfigured') hints.push(`The auditor configuration of this machine was removed (at ${machine.removed_at}).`)
-  const notices = readAuditorNotices(projectIdentity(projectRoot), home)
+  const repository = projectIdentity(projectRoot)
+  if (repository === null) hints.push(`The auditor notices of this repository are not known: ${placeReason(projectRoot)}.`)
+  const notices = repository === null ? [] : readAuditorNotices(repository, home)
   const recent = notices.slice(-NOTICES_SHOWN)
   const bySubagent = notices.filter((n) => n.kind !== 'tampered' && n.level === 2)
   const falls = notices.filter((n) => n.kind !== 'tampered' && n.level !== 2)
@@ -162,7 +164,7 @@ export function auditorContext(projectRoot: string, home?: string): { block: Aud
     hints.push(`⚠ RSCT found the auditor state of this repository changed by hand ${tampered.length} time(s) (${[...new Set(tampered.map((n) => n.cause))].join(', ')}) and set it aside; what it allowed was dropped, and the roles run again.`)
   }
   return {
-    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at, level_changes: recent, level_changes_total: notices.length },
+    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at, level_changes: recent, level_changes_total: repository === null ? null : notices.length },
     hints,
   }
 }

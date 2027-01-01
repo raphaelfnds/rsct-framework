@@ -26,6 +26,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to link it when rsct-mcp was missing; and on a machine with two universes of the same org, both prompts now pick
   the one rsct-mcp picks, so a `/rsct-setup` run on a linked project can ask about `universe.local` where it did
   not before, or stop asking. The probe of `/rsct-universe` itself (`06-universe.md` Phase 1) did not change.
+- **While git cannot confirm which repository a project belongs to, RSCT refuses what depends on it instead of
+  taking the project folder for the repository** (#196, first step; ADR-070). A git that failed, refused a folder
+  of another owner (`detected dubious ownership`), was missing, or answered in a form RSCT could not read used to
+  read as "this folder is the repository": the audit log and the approval store moved to the project folder,
+  where the approvals already used at the top of the repository were unknown, and that answer stayed until a
+  restart. Now `rsct_request_commit`, `_push`, `_merge` and `_rebase` check this before anything else and refuse
+  with `reject_kind: 'anchor_unconfirmed'` and git's own words, with no dialog; every approval is refused the same
+  way, also in `rsct_plan_authorize`. The entries written meanwhile go to the project's own log marked
+  `"anchor_unconfirmed":true`, no reader takes them, and `rsct_audit` reports `audit_history_unknown`.
+  `rsct_session_record` answers `anchor_unconfirmed`, run alone refuses when it cannot tell where its task waits,
+  the auditor reads as on, and its hook for messages decides from the markers in the project folder alone. A
+  failure lasts only for the call that met it: once git answers, the next call works, with no restart.
+  `/rsct-uninstall` stops in Phase 1.6 with git's first line (the `safe.directory` hint only when git refused the
+  owner, and only if you trust the owner), and names the marked entries apart (`UNCONFIRMED_ENTRIES`); setup
+  reads the auditor switch as `unknown` in a folder without a work tree. Three things you may notice: on a
+  machine without git, or while git refuses the folder, RSCT refuses every commit, push, merge and rebase; a
+  project reached through a link in the middle of its path now has the identity of its real folder, so auditor
+  records and anchored refusals written before read as another project's; and the last commit is read from the
+  top of the repository, which fixes the settings drift check of a project below the top. An answer git gives
+  for the wrong place (a `.git` it cannot read, a `git init` after the server started) still stays until a
+  restart; that is the second step of #196.
 
 ### Measured — does the project memory fill the agent's context? (#195)
 

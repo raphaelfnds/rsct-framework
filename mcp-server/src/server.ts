@@ -13,6 +13,7 @@ import { TOOLS, HANDLERS } from './catalog.js'
 import { RESOURCE_TEMPLATES, STATIC_RESOURCES, readResource } from './resources.js'
 import { RSCT_MCP_VERSION } from './lib/version.js'
 import { setClientInfo } from './lib/client-info.js'
+import { inCallScope } from './lib/call-scope.js'
 
 const SERVER_NAME = 'rsct-mcp'
 const SERVER_VERSION = RSCT_MCP_VERSION
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
     }
 
     try {
-      const result = await handler(request.params.arguments ?? {})
+      const result = await inCallScope(() => handler(request.params.arguments ?? {}))
       return {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       }

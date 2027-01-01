@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { resolveAuditPath } from './audit-log.js'
+import { readableAuditPath } from './audit-log.js'
 import { decisionKey } from './comment-sweep/decision-key.js'
 import { tierRank } from './phase-scope.js'
 import type { RsctConfig } from './project-root.js'
@@ -51,10 +51,10 @@ export function deriveAuditCeiling(
     deadCodeKeepDecisions: new Set<string>(),
     publicApiApprovals: new Set<string>(),
   }
-  const auditPath = resolveAuditPath(projectRoot, config?.audit)
+  const auditPath = readableAuditPath(projectRoot, config?.audit)
   let raw: string
   try {
-    if (!existsSync(auditPath)) return failClosed
+    if (auditPath === null || !existsSync(auditPath)) return failClosed
     raw = readFileSync(auditPath, 'utf8')
   } catch {
     return failClosed

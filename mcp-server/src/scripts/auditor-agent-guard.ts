@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { inCallScope } from '../lib/call-scope.js'
 
 function readStdin(): string {
   try {
@@ -25,23 +26,25 @@ const auditorCall = (tool === 'Agent' || tool === 'Task') && typeof subagentType
 
 if (input !== null && !auditorCall && tool !== 'SendMessage') process.exit(0)
 
-let hooks: typeof import('../lib/auditor-hooks.js') | null = null
-try {
-  hooks = await import('../lib/auditor-hooks.js')
-  if (input === null) {
-    const decision = hooks.sendMessageOnError(hooks.hookProjectRoot({}, process.env, process.cwd()))
+await inCallScope(async () => {
+  let hooks: typeof import('../lib/auditor-hooks.js') | null = null
+  try {
+    hooks = await import('../lib/auditor-hooks.js')
+    if (input === null) {
+      const decision = hooks.sendMessageOnError(hooks.hookProjectRoot({}, process.env, process.cwd()))
+      if (decision.stderr) process.stderr.write(`${decision.stderr}\n`)
+      process.exit(decision.exitCode)
+    }
+    const decision = hooks.decideAgentHook(input, hooks.hookProjectRoot(input, process.env, process.cwd()))
     if (decision.stderr) process.stderr.write(`${decision.stderr}\n`)
     process.exit(decision.exitCode)
+  } catch (err) {
+    if (!auditorCall && hooks !== null) {
+      const decision = hooks.sendMessageOnError(hooks.hookProjectRoot(input ?? {}, process.env, process.cwd()))
+      if (decision.stderr) process.stderr.write(`${decision.stderr}\n`)
+      process.exit(decision.exitCode)
+    }
+    process.stderr.write(`RSCT auditor: the check failed (${err instanceof Error ? err.message : String(err)}).\n`)
+    process.exit(2)
   }
-  const decision = hooks.decideAgentHook(input, hooks.hookProjectRoot(input, process.env, process.cwd()))
-  if (decision.stderr) process.stderr.write(`${decision.stderr}\n`)
-  process.exit(decision.exitCode)
-} catch (err) {
-  if (!auditorCall && hooks !== null) {
-    const decision = hooks.sendMessageOnError(hooks.hookProjectRoot(input ?? {}, process.env, process.cwd()))
-    if (decision.stderr) process.stderr.write(`${decision.stderr}\n`)
-    process.exit(decision.exitCode)
-  }
-  process.stderr.write(`RSCT auditor: the check failed (${err instanceof Error ? err.message : String(err)}).\n`)
-  process.exit(2)
-}
+})

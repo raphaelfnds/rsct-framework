@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { DIALOG_PATH_LIMIT, dialogList, specLabel } from './dialog-text.js'
 import { asTheClientReads, nativeScopePaths } from './edit-guard.js'
-import { getFileAtHead } from './git.js'
+import { headFileReader, headUnreadable } from './git.js'
 import { projectWithMemory, remembers, type HookCall, type HookDecision, type MemoryProject } from './memory-command.js'
 import { pathComponents } from './protected-paths.js'
-import { canonicalPath, worktreeTop } from './repo-anchor.js'
+import { canonicalPath, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
 
 const DIALOG_FILES_SHOWN = 5
 
@@ -32,33 +32,55 @@ function textOrNull(path: string): string | null {
   }
 }
 
-function memorySwitches(projectRoot: string): (dir: string) => { copy: boolean; head: boolean } {
-  const top = worktreeTop(projectRoot)
-  const known = new Map<string, { copy: boolean; head: boolean }>()
+type Switches = { copy: boolean; head: boolean }
+
+interface MemoryUnreadable {
+  unreadable: string
+}
+
+function memoryUnreadable(because: string): MemoryUnreadable {
+  return { unreadable: `the project memory switch could not be read, because ${because}, so the memory files this commit carries cannot be listed — the commit is refused rather than let through unchecked; retry, or the developer commits this by hand in their own terminal` }
+}
+
+function memorySwitches(top: string): (dir: string) => Switches | MemoryUnreadable {
+  const readHead = headFileReader(top)
+  const known = new Map<string, Switches | MemoryUnreadable>()
   const on = (text: string | null): boolean => text !== null && remembers(text) !== null
-  const read = (dir: string): { copy: boolean; head: boolean } => {
+  const read = (dir: string): Switches | MemoryUnreadable => {
     const hit = known.get(dir)
     if (hit !== undefined) return hit
     const file = join(dir, '.rsct.json')
-    const here = { copy: on(textOrNull(file)), head: on(getFileAtHead(top, relative(top, file).replace(/\\/g, '/'))) }
+    const head = readHead(relative(top, file).replace(/\\/g, '/'))
     const last = relative(top, dir) === '' || dirname(dir) === dir
     const above = last ? { copy: false, head: false } : read(dirname(dir))
-    const both = { copy: here.copy || above.copy, head: here.head || above.head }
+    const both =
+      head.state === 'failed'
+        ? memoryUnreadable(headUnreadable(head.said))
+        : 'unreadable' in above
+          ? above
+          : { copy: on(textOrNull(file)) || above.copy, head: (head.state === 'present' && on(head.text)) || above.head }
     known.set(dir, both)
     return both
   }
   return (dir) => read(canonicalPath(dir))
 }
 
-export function committedMemory(projectRoot: string, paths: () => string[] | null): CommittedMemory | null {
+export function committedMemory(projectRoot: string, paths: () => string[] | null): CommittedMemory | MemoryUnreadable | null {
   const listed = paths()
   const documents = (listed ?? []).filter(holdsMemoryDocuments)
   if (listed !== null && documents.length === 0) return { files: [], offByHand: false }
-  const switches = memorySwitches(projectRoot)
+  const where = worktreeTopOf(projectRoot)
+  if (where.state === 'unknown') return memoryUnreadable(unconfirmedDetail(where))
+  const switches = memorySwitches(where.top)
   const session = switches(projectRoot)
+  if ('unreadable' in session) return session
   if (listed === null) return session.copy || session.head ? null : { files: [], offByHand: false }
-  const top = worktreeTop(projectRoot)
-  const judged = documents.map((path) => ({ path, own: switches(dirname(join(top, path))) }))
+  const judged: { path: string; own: Switches }[] = []
+  for (const path of documents) {
+    const own = switches(dirname(join(where.top, path)))
+    if ('unreadable' in own) return own
+    judged.push({ path, own })
+  }
   const on = judged.filter(({ own }) => session.copy || session.head || own.copy || own.head)
   return { files: on.map(({ path }) => path), offByHand: !session.copy && on.every(({ own }) => !own.copy) }
 }

@@ -28,6 +28,7 @@ export type GateRejectKind =
   | 'dialog_failed'
   | 'force_dialog_no_channel'
   | 'no_channel'
+  | 'anchor_unconfirmed'
 
 export type GateResult =
   | {
@@ -73,7 +74,7 @@ export async function gateRequest(opts: GateOptions): Promise<GateResult> {
     return {
       status: 'rejected',
       reason: validation.reason,
-      reject_kind: inferRejectKind(validation.reason),
+      reject_kind: validation.reject_kind,
       fabrication_signals: validation.fabrication_signals,
     }
   }
@@ -191,8 +192,3 @@ function dialogFailed(dialog: DialogResult, signals: FabricationSignal[], tail: 
   }
 }
 
-export function inferRejectKind(reason: string): GateRejectKind {
-  if (reason.includes('reused')) return 'reused'
-  if (reason.includes('skew') || reason.includes('future')) return 'expired'
-  return 'schema'
-}
