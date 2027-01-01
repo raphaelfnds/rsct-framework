@@ -559,6 +559,33 @@ committed.
   `git commit`, a checkout or a branch switch meanwhile. Look at
   `git status` and ask again, so the dialog shows what will be committed.
 
+## A commit, push, merge or rebase is refused with `anchor_unconfirmed`
+
+Git could not confirm which repository the project belongs to, so RSCT cannot check the approval
+against the ones already used nor find the audit log of the repository (ADR-070). Nothing was
+changed and no dialog was shown. The reason quotes the first line git printed.
+
+- **`detected dubious ownership`**: git refuses a folder that another user owns. Add the folder git
+  names to git's `safe.directory` only if you trust its owner, and never as `'*'`.
+- **"git could not be started"**: git is not installed or not on the PATH of the process that runs
+  Claude Code. Install it (2.28+) or fix the PATH, then restart Claude Code so it sees the new PATH.
+- **"git found no work tree here"**: the project folder is a bare repository or sits inside `.git`.
+  Open the project from its working folder.
+- **a `.git` git cannot read** (a linked worktree whose main folder was moved or deleted, a broken
+  `.git` file): repair it with git; for a moved main worktree, `git worktree repair` from its new
+  place (git 2.30+).
+- **"git answered in a form RSCT cannot read"**: an unusual git or a wrapper around it. Run
+  `git rev-parse --is-inside-work-tree --git-dir --git-common-dir --show-toplevel` in the project and
+  check that it prints four lines, the first `true`.
+
+Once git answers, the next call works: RSCT keeps a failure only for the call that met it, so no
+restart is needed. Meanwhile the same cause shows elsewhere: `rsct_phase_code_start` with run alone
+and the REVIEW of pending phases refuse, `rsct_session_record` answers `anchor_unconfirmed`, the
+auditor reads as on, `rsct_audit` reports `audit_history_unknown`, and `/rsct-uninstall` stops in
+Phase 1.6. The entries written meanwhile sit in the project's own `.rsct/audit.log` (or its
+`audit.path`), each with `"anchor_unconfirmed":true`; no reader takes them, and the uninstall names
+them as `UNCONFIRMED_ENTRIES`.
+
 ## A commit returns `committed_with_drift`
 
 The commit that landed is not exactly what you approved. Its tree or parent differs from the one
@@ -1011,15 +1038,22 @@ fall is never silent.
 - **"a message cannot be checked while an auditor code is waiting that no record of this project names"** —
   for a few seconds, the server is still writing the code's record. Besides the codes, the hook counts each
   code's marker, which the server writes in the project folder itself (`.rsct/auditor/waiting/`) without
-  asking git, so a git failure that moves the folder the hook reads (a project below the top of its
-  repository, a linked worktree, a repository inside another) still finds the code waiting. If it lasts, the hook finds no record it
-  reads as this project's for that code. The usual causes: git could not open the repository in one RSCT
-  process and could in another, the server or the hook (a `.git` it cannot read, git refusing a folder of
-  another owner — add it to `safe.directory` only if you trust the owner —, a git that timed out), so the
-  record was written, or is read, under another identity of the project: fix git. When only the hook's git
-  failed, that is enough: the next call reads the code under this project again. When the server's git
-  failed, restart Claude Code so the codes after this one are recorded under this project; the code it
-  already wrote goes on being refused until 30 minutes after it was written. A project made a git repository after the server started also needs a restart.
+  asking git, so a git that answers for a repository around the project (a `.git` it cannot read, inside
+  another repository) still finds the code waiting. If it lasts, the hook finds no record it reads as this
+  project's for that code. The usual cause: git answered for the outer repository in one RSCT process and
+  for the project in the other, the server or the hook, so the record was written, or is read, under another
+  identity of the project: repair the `.git`. When only the hook's answer was wrong, that is enough. When the
+  server's was, restart Claude Code, since the server keeps an answer git gave until it restarts; the code it
+  already wrote goes on being refused until 30 minutes after it was written. A project made a git repository
+  after the server started also needs a restart. While git fails outright in the hook, it gives the next
+  message instead.
+- **"a message cannot be checked while an auditor code is waiting (markers in …): the auditor state cannot be
+  located, because …"** — git could not confirm which repository the project belongs to in the hook (it
+  failed, refused a folder of another owner, or answered in a form RSCT cannot read; its words follow
+  `because`). The hook reads only the markers in the project folder and refuses every message while one
+  waits, with the auditor on or off; with no marker it lets the message through. Fix git (a folder of another
+  owner goes in `safe.directory` only if you trust its owner): the next message reads the records again, with
+  no restart.
   A project folder moved or renamed after the code was written has the same effect, but a restart does not
   help: move it back, or wait. Or the records no longer name the code, in every session
   of this project: the records file was moved (putting it back restores them), deleted, emptied or edited,

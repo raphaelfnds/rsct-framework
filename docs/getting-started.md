@@ -7,7 +7,10 @@ finish this page first, then read [Multi-repo & contracts](multi-repo.md).
 
 ## Prerequisites
 
-- **Git** (2.28+ for `git init -b`).
+- **Git** (2.28+ for `git init -b`). `rsct-mcp` asks git which repository a project
+  belongs to: without git, or while git refuses the folder, every commit, push, merge and
+  rebase through RSCT is refused until git answers (see
+  [troubleshooting](troubleshooting.md#a-commit-push-merge-or-rebase-is-refused-with-anchor_unconfirmed)).
 - **Node.js 20+ and npm** — needed for the `rsct-mcp` companion server (the
   mechanical enforcement layer). You can skip it (`--skip-mcp`) and still get the
   passive `CLAUDE.md` rules, but the gates won't be enforced.

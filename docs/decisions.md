@@ -5943,8 +5943,8 @@ fallback" holds as the issue states it.
     and read, keeping the markers in it, and never to delete it, as the refusal for the folder of the pending
     files may: a deleted pending file closes its code at the next tool call, with the developer's notice, while
     deleted markers are noticed only by a later start, and with both folders gone hook 1 would read no record. A pending file or a marker within its time that
-    no record of this project names (records written or read under another identity, as when git failed in one RSCT process and not in
-    the other or the project folder moved, or records no longer read or gone, as after the records file was moved, deleted, emptied,
+    no record of this project names (records written or read under another identity, as when git answered for another repository in
+    one RSCT process and not in the other or the project folder moved, or records no longer read or gone, as after the records file was moved, deleted, emptied,
     edited or set aside as tampered, the machine secret was created again, or the server stopped between
     writing the code and its record)
     counts as a code that cannot be checked: hook 1 refuses every SendMessage while it counts: a pending file at
@@ -5953,9 +5953,11 @@ fallback" holds as the issue states it.
     file time. Measured: with `.git` made unreadable
     and no repository around the project, git answers "not a git repository" (exit 128), the repository anchor
     falls back to the folder, and the records read as another project's; before this rule, a message to the
-    bound subagent went through. When the failure moves the folder of the pending files and the records hook 1 reads instead (below the top, in a
-    linked worktree, inside another repository), the marker still counts there and the records under the moved
-    folder do not name it, so the same refusal holds (the limits say what is left). The same refusal can come for a few seconds while the server writes a
+    bound subagent went through. When git answers for an outer repository instead (a `.git` it cannot read inside
+    another repository), the folder of the pending files and the records hook 1 reads moves, the marker still
+    counts there and the records under the moved folder do not name it, so the same refusal holds (the limits say
+    what is left). A git that fails outright in the hook moves nothing since #196: hook 1 decides from the markers
+    alone (ADR-070). The same refusal can come for a few seconds while the server writes a
     code and its record (the record waits for the records lock, up to 5 seconds).
 11. **The definition and the scripts.** With the auditor on, the editor guard refuses any write to
     `.claude/agents/**/rsct-auditor.md`, and any write to an agent, skill or command whose front matter names
@@ -6098,46 +6100,49 @@ now with its cause named.
   from the terminal let a message through (the class of ADR-051). A file deleted, or moved and not put back,
   closes the code at the subagent's next call as changed by hand, with the developer's notice; only a file
   put back as it was keeps a verdict possible.
-- The repository anchor and the worktree top are cached for the life of the server process (module notes of
-  `lib/repo-anchor.ts`; the worktree top since #165), including an answer computed while git failed or before
-  the project became a repository (`git init` later); for a `.git` it cannot read, git answers "not a git
-  repository" when no repository is around the project, and for the outer repository when one is. Until a
-  restart, that server writes auditor records under the identity it cached (the folder's, or the outer
-  repository's): hooks and later
-  sessions read them as another project's, so level 2 cannot start in that session, and a plan frozen in
-  another session reads as missing (`plan_changed`, whose way out redoes the V and the code start). In a
-  project below the top of its repository, the switch is then read from the folder's working copy and from
-  the top's `.rsct.json` at `HEAD`: a block committed in the folder, or in a folder between it and the top,
-  can be switched off from the terminal. When the cached answer is an outer repository, the project's own
-  block, committed only in the project's own repository, can be switched off the same way. A restart clears it. The anchor predates this issue; its fix is
-  #196.
-- When git in the hook process fails where the server's did not, the folder of the pending files and the
-  records hook 1 reads moves, and the
-  switch it reads with it. Measured: below the top of a repository and in a linked worktree, the folder falls
-  back to the project's own; in a repository nested inside another (a versioned home, a monorepo holding a
-  separate clone), git skips a `.git` it cannot read and answers for the outer repository (exit 0). The marker
-  of item 2 covers the three: it sits in the project folder without git, so hook 1 still finds it, the records
-  under the moved folder do not name it, and every SendMessage is refused until its `until`, with the auditor
-  on or off; the tests make git fail in the hook alone through `GIT_DIR`, with `GIT_WORK_TREE` for the outer
-  repository. A git that hangs gives the same answer after its 30-second timeout (`safeGitRaw` returns null),
-  and hook 1 makes up to about three such calls before it decides, far below the 600-second limit of a hook;
+- The repository anchor and the worktree top are cached for the life of the server process (`lib/repo-anchor.ts`),
+  but since #196 (ADR-070) only an answer git gave: an answer computed while git failed lasts for the tool call or
+  the hook run that asked, and the next one asks git again. While git cannot confirm the repository, the server
+  reads the auditor as on, writes no auditor record and refuses the gates, and hook 1 decides from the markers
+  alone (next item). What still stays cached until a restart is an answer git gave for the wrong place: "not a git
+  repository" before a later `git init`, or for a `.git` git cannot read when no repository is around the project,
+  and the outer repository when one is. That server writes auditor records under the identity it cached (the
+  folder's, or the outer repository's): hooks and later sessions read them as another project's, so level 2 cannot
+  start in that session, and a plan frozen in another session reads as missing (`plan_changed`, whose way out
+  redoes the V and the code start). When the cached answer is an outer repository, the project's own block,
+  committed only in the project's own repository, can be switched off from the terminal. A restart clears it; that
+  part is the second step of #196.
+- When git in the hook process fails where the server's did not, hook 1 cannot locate the records and, since
+  #196, does not fall back to the project folder: it decides from the marker of item 2 alone, which sits in the
+  project folder without git, and refuses every SendMessage while a marker counts, until its `until`, with the
+  words of git, the auditor on or off. Measured before #196: below the top of a repository and in a linked
+  worktree, the folder fell back to the project's own. In a repository nested inside another (a versioned home, a
+  monorepo holding a separate clone), git skips a `.git` it cannot read and answers for the outer repository
+  (exit 0): that is not a failure for RSCT, so the folder of the pending files and the records moves, and the
+  switch hook 1 reads with it; the marker covers that case too, because the records under the moved folder do not
+  name it.
+  The tests make git fail in the hook alone through `GIT_DIR`, with `GIT_WORK_TREE` for the outer repository. A
+  git that hangs gives the same answer after its 30-second timeout, and since #196 each hook run resolves the
+  repository once (the call scope; measured in the compiled sanitizer: one layout call, three without the scope),
+  far below the 600-second limit of a hook;
   an entry without `onFailure: block` lets the call through on a timeout (item 10). What is left: a marker
   deleted from the terminal while git is broken on purpose (the class of ADR-051), and a message sent from a
   session in another worktree of the repository, or of another RSCT project in it, which reads its own
   project folder (not measured, no verdict). A clock set back, while git fails in the hook alone, by more than 1
   minute plus the time since the code was given puts the marker's `until` more than 31 minutes ahead, so the
-  marker does not count: where that failure moves the folder of the pending files and the records hook 1 reads,
-  or makes it read the switch off (on only at `HEAD`), a message to the bound subagent passes until the clock is
-  back within 31 minutes of that `until`. Hooks 2 and 3 fail the same way: a resume by that message is not
-  closed, and the subagent's tools are refused (`the code is not open`) where the folder moved, or reach the
-  server with no caller where the switch reads off, which closes the code (`no_caller`); what the message asks
+  marker does not count, and a message to the bound subagent passes, while git fails in the hook alone or answers
+  for an outer repository, until the clock is back within 31 minutes of that `until`. Hooks 2 and 3 fail the same
+  way: a resume by that message is not closed, and the subagent's tools are refused (`the call cannot be checked`
+  while git fails in the hook, `the code is not open` where the folder moved), or reach the server with no caller
+  where the switch reads off (the outer repository, on only at `HEAD`), which closes the code (`no_caller`); what
+  the message asks
   can reach a verdict only once git works again in the hooks, while the code is open, which the step back
   extends by as much. Done on purpose, it needs the right to set the clock on top of the broken git, more than
   deleting the marker. The same step alone refuses a start as a marker not found; the code stays open and
   `subagent_failed` is the way out. The other direction, a server whose git fails where the hook's
   does not, now refuses every message while that code waits: 30 minutes at most for each code, or until the
-  agent declares the failure with `subagent_failed`, which removes the marker; it opens no gap. The anchor fix is #196,
-  including git answering for an outer repository while the project holds its own `.git`.
+  agent declares the failure with `subagent_failed`, which removes the marker; it opens no gap. Git answering for
+  an outer repository while the project holds its own `.git` is the second step of #196.
 - When setup also ran in a folder above the project, inside the same repository, the definition there counts
   as another `rsct-auditor` definition for the project: its level 2 falls with `definition_changed`, whose
   notice names that file. Setup looks only at the project's own `.claude/agents`.
@@ -6929,6 +6934,104 @@ records saved. The issue's "Measure first" list applies then.
 
 **Consequences**: no code. The next measurement needs sessions on 2.33.0 or later.
 
+### ADR-070 — While git cannot confirm the repository, RSCT refuses what depends on it and writes apart (#196, first step)
+
+**Status**: active. Narrows ADR-064 (the anchor cache, hook 1 on a git failure) and the repository anchor of #92.
+**Tags**: anchor, git, audit-log, gates, auditor, uninstall
+
+**Context**: the repository anchor (`lib/repo-anchor.ts`) decides where the audit log, the approval store, the
+auditor records and the session records live. Before this change a git failure read as "this folder is the
+repository": every writer and reader moved to the project folder, the approval store there knew none of the
+approvals already used at the top, and the failed answer stayed cached for the life of the server. #196 asks that
+a failure be told apart from "not a repository", and that nothing be decided on it.
+MEASURED (2026-12-31 and 2027-01-01, Linux, git 2.34.1; real git refusing the owner through
+`GIT_TEST_ASSUME_DIFFERENT_OWNER=1`, partial failures through a mocked `git-launch`):
+- The layout comes from one call, `git rev-parse --is-inside-work-tree --git-dir --git-common-dir --show-toplevel`
+  with `LC_ALL=C`. In a bare repository and inside `.git`, `--show-toplevel` fails with "this operation must be run
+  in a work tree" (exit 128) after printing the first lines. A `.git` file naming a folder that is gone gives
+  "fatal: not a git repository: <path>", without the "(or any of the parent directories" of the discovery message.
+- A separate git folder and a main worktree whose `HEAD` is corrupt do not make `git worktree list` fail; only a
+  mocked failure does.
+- In the compiled server, with git refusing the owner: `rsct_status`, `rsct_phase_status`, `rsct_audit` and
+  `rsct_request_commit` ask git for the layout once per tool call (none at start-up); without the call scope, 4,
+  2, 4 and 9 times. The compiled sanitizer asks once; without the scope, 3 times.
+- With the auditor assumed on (item 5), `rsct_phase_code_start` refuses on the auditor gate before it reaches the
+  run-alone check, so the run-alone refusal of item 4 shows only where the auditor gate passes.
+
+**Decision**:
+1. **Three answers, not two.** The layout is `repo`, `not_a_repo` or `unknown` with a cause: `git_failed`,
+   `git_missing`, `folder_missing`, `not_trusted`, `no_work_tree` or `unexpected_answer`. `not_a_repo` comes only
+   from the discovery message with exit 128, on any line git printed. An answer RSCT cannot read (not exactly four
+   lines, a first line other than `true`, a git or common folder that does not exist) is `unexpected_answer`. A
+   `git worktree list` that fails in a linked worktree is a failure; the old guess, the folder above the common
+   git folder, is gone (it is wrong with `--separate-git-dir`). The anchor is then `unavailable`, with git's words.
+2. **A failure lasts one call.** An answer git gave is cached for the process; a failure is remembered only until
+   the tool call, or the hook run, ends (`lib/call-scope.ts`, an `AsyncLocalStorage` opened by `server.ts` around
+   each handler and by six hook scripts; the terminal guard opens none and pulls no repository module). The next
+   call asks git again, so fixing git needs no restart.
+3. **The four gates refuse first.** `rsct_request_commit`, `_push`, `_merge` and `_rebase` check the anchor before
+   anything else and refuse with `reject_kind: 'anchor_unconfirmed'`: one git call, no dialog, nothing changed.
+   The approval check refuses the same way (also in `rsct_plan_authorize`), and recording a consumed approval
+   refuses rather than write into a store that does not know the others.
+4. **Readers that gate refuse; readers that report say so.** `HEAD` reads have three answers (present, absent,
+   failed) and start from the top of the repository: a commit whose memory switch cannot be read at `HEAD` is
+   refused (`staged_paths_unreadable`), the auditor acceptance refuses when it cannot read the protected branches,
+   run alone (code start and REVIEW) refuses when it cannot tell where its task waits, and the settings drift
+   only reports that the last commit could not be read. The settings read at `HEAD` in `rsct_request_commit` was
+   relative to the project folder while git reads from the top; it now starts from the top.
+5. **The auditor reads as on.** Its state reads as unreadable, the switch answers a constant (on, every tier,
+   `local_only` and `require_eval` true, with the warning mark) without walking up, the definition check fails
+   first, `projectIdentity` is null, so nothing is signed and no caller is verified. Hook 1 decides from the
+   markers in the project folder alone (ADR-064).
+6. **Writers write apart and mark; readers read no log.** The audit writers (`appendAuditEntry` and the
+   sanitizer's) write in the project folder with `"anchor_unconfirmed":true` and no `origin`. Every reader of the
+   log (batch token, audit ceiling, universe and programs baselines, session facts, settings baseline) gets no
+   path; `health` answers `audit_history_unknown` and `rsct_audit` explains it. The sanitizer writes no settings
+   baseline. The edit guard protects a configured `audit.path` by its last components while git fails, so the
+   marked log is protected in a linked worktree too. `rsct_session_record` answers `status: 'anchor_unconfirmed'`
+   (no longer `not_ignored`, which stays for a folder outside git); `rsct_memory_search` says the records came from
+   the project folder.
+7. **The uninstall stops.** Phase 1.6 asks git once the same way, prints `SHARED_STATE=unavailable` with git's
+   first line, and its prose stops the uninstall before anything is removed. The `safe.directory` hint shows only
+   when git refused the owner, on its own line, "only if you trust its owner", never `'*'`. With a relocated
+   project, the marked entries of the project log are counted apart (`UNCONFIRMED_ENTRIES`), and the log is
+   called an old copy only when it holds other lines. The auditor switch of the setup reads the discovery message
+   the same way and answers `unknown` for a folder without a work tree.
+8. **Identity by the real path.** The project identity is the canonical path: a project reached through a link in
+   the middle of its path now has the identity of the real folder.
+
+**Direction**: stricter only. Nothing that passed with git working changes; with git failing, what depended on the
+repository is refused or written apart, never decided on the project folder.
+
+**Alternatives considered**:
+- Reading `.git` by hand, or `-c safe.directory=*`: both step over git's own protection.
+- `--path-format=absolute` (git 2.31): the prerequisite is git 2.28.
+- Writing nothing while git fails: a hole in the history instead of entries kept apart and named.
+- Keeping "not a repository" for a git that does not run: on a machine without git the approvals would go on in
+  the project folder; a missing git is a failure, and every approval is refused.
+
+**What is given up, by name**:
+- On a machine without git, or while git refuses the folder, every commit, push, merge and rebase through RSCT is
+  refused, and the session record cannot be saved.
+- Old auditor records and anchored refusals of a project reached through a link read as another project's.
+- With a configured `audit.path`, the marked entries go to `<project>/<audit.path>`, which Phase 1.6 of the
+  uninstall does not look at.
+- An answer git gave for the wrong place stays cached until a restart: "not a git repository" before a later
+  `git init` (or for a `.git` git cannot read with no repository around), and the outer repository for a `.git`
+  git cannot read inside one. That is the second step of #196.
+- Two defensive readers sit behind the gates' first check in the same call, so no behaviour test reaches them:
+  the settings baseline read in `rsct_request_commit` and the missing `origin` of `session_record.saved`.
+- `cd -P` in Phase 1.6 changes no output today (the `..` guess it protected is gone); it stays as a guard.
+
+**Not measured, by name**: Windows, macOS and WSL (the layout parse resolves `C:/` answers and compares folders
+by inode, as before); a git that hangs in the compiled code (its timeout is mocked in unit tests); the
+compiled-code counts on Windows, where the counting wrapper, a `sh` script, cannot stand in for `git`.
+
+**Consequences**: new `reject_kind` `anchor_unconfirmed` on the four gates, the approval check and run alone, and
+the same word as a `status` of `rsct_session_record`; new audit health fault `audit_history_unknown`; log entries may carry `"anchor_unconfirmed":true`;
+the uninstall stops while git fails. The tests use real git refusing the owner, with a precondition that git did
+refuse (no skip), so they need a git that knows `GIT_TEST_ASSUME_DIFFERENT_OWNER`.
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
@@ -7023,10 +7126,11 @@ requires.
   bytes. Five `01-setup.md` blocks were over it, so they carry `▶ Run from a file` and
   `mcp-server/tests/bash/block-size.test.ts` refuses a new oversized block without that mark
   (threshold 7,000, `'` costing 5). Linux and macOS were not measured.
-- **A `git rev-parse` subprocess costs ~32 ms on Windows 11.** `readWorktreeInfo` spends
-  three of them, and deriving the repository anchor adds a fourth on the worktree branch —
-  about 130 ms per resolution. `resolveAuditPath` runs on every audit write, so the anchor
-  cache in `repo-anchor.ts` is a requirement, not an optimisation.
+- **A `git rev-parse` subprocess costs ~32 ms on Windows 11.** The first resolution spent
+  four of them, about 130 ms; since #196 (ADR-070) the layout comes from one call with four
+  options, and a linked worktree adds one `git worktree list`. `resolveAuditPath` runs on
+  every audit write, so the anchor cache in `repo-anchor.ts` is a requirement, not an
+  optimisation: an answer git gave is kept for the process, a failure for the tool call.
 - **Paths must be canonicalised before comparison, and its absence broke 4 of 6 CI cells.**
   On macOS `tmpdir()` returns `/var/folders/…` while git returns `/private/var/folders/…`
   (`/var` is a symlink); on Windows `C:\Users\RUNNER~1\…` versus `C:\Users\runneradmin\…`
