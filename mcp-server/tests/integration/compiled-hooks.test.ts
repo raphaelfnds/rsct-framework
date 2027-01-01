@@ -19,6 +19,7 @@ import { appendAuditorRecord, readAuditorRecords } from '../../src/lib/auditor-r
 import { ensureMachineSecret } from '../../src/lib/auditor-store.js'
 import { AGENT_DESCRIPTION, auditorDefinitionText, EMBEDDED_DEFINITION_SHA256, pendingDir, sha256, SUBAGENT_TTL_MS, writePending } from '../../src/lib/auditor-subagent.js'
 import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
+import { countingGit } from './counting-git.js'
 import { AUDITOR_AGENT_HOOK, AUDITOR_CALLER_HOOK } from '../../src/lib/version-drift.js'
 
 const DIST_SCRIPTS = process.env.RSCT_TEST_HOOK_DIST ?? resolve(__dirname, '..', '..', 'dist', 'scripts')
@@ -259,6 +260,24 @@ describe('compiled sanitizer, launched as the installed hook', () => {
     const r = launch(SANITIZER, link, '')
     expect(r.status).toBe(0)
     expect(readFileSync(settings, 'utf8')).not.toContain(POISON_PILL)
+  })
+
+  it.skipIf(process.platform === 'win32')('asks git for the layout once while git fails, still strips the grant and marks its entry', () => {
+    const root = newProject(null)
+    expect(spawnSync('git', ['init', '-q', root]).status).toBe(0)
+    const settings = settingsWith(root, [POISON_PILL, 'Read(*)'])
+    const box = mkdtempSync(join(tmpdir(), 'rsct-hooks-git-'))
+    created.push(box)
+    const git = countingGit(box)
+    const extra = { PATH: git.path, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }
+    const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, env: { ...process.env, ...extra }, encoding: 'utf8' })
+    expect(probe.status, 'the fixture itself: git did not refuse the repository').not.toBe(0)
+    const r = launch(SANITIZER, root, '', undefined, extra)
+    expect(r.status, r.stderr).toBe(0)
+    expect(readFileSync(settings, 'utf8'), 'mutation: the grant kept while git fails').not.toContain(POISON_PILL)
+    expect(git.layoutCalls(), 'mutation: the call scope removed from the script, so each read asks git again').toBe(1)
+    expect(readFileSync(join(root, '.rsct', 'audit.log'), 'utf8'), 'mutation: the entry written while git fails left unmarked').toContain('"anchor_unconfirmed":true')
+    expect(baselineLines(root), 'mutation: a baseline recorded while git fails').toBe(0)
   })
 })
 
@@ -508,7 +527,8 @@ describe('compiled auditor hooks, launched as the installed hooks', () => {
     expect(launch(AGENT_GUARD, root, call, home).status, 'with git the hook finds the bound subagent').toBe(2)
     const r = launch(AGENT_GUARD, root, call, home, { GIT_DIR: join(top, 'no-git') })
     expect(r.status, `mutation: the hook lists only the anchor, so the message reaches the subagent (${r.stderr})`).toBe(2)
-    expect(r.stderr).toContain('no record of this project names')
+    expect(r.stderr, 'mutation: the hook reads the records while git cannot confirm the repository').toContain('a message cannot be checked while an auditor code is waiting (markers in ')
+    expect(r.stderr, 'mutation: the refusal left without the words of git').toMatch(/the auditor state cannot be located, because .*git said: "fatal: not a git repository/)
   })
 
   it.skipIf(!bashAvailable())('refuses every Agent call and every call to the auditor\'s tools when node is missing from the PATH or fails', () => {

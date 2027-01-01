@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire, builtinModules } from 'module';
-import path, { resolve, join, dirname, isAbsolute, win32, posix, relative, basename, sep, parse, normalize } from 'path';
+import path, { resolve, join, dirname, isAbsolute, win32, posix, relative, sep, basename, parse, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, statSync, lstatSync, openSync, constants, fstatSync, readSync, closeSync, writeFileSync, rmSync, readFileSync, readdirSync, realpathSync, mkdirSync, renameSync, chmodSync, accessSync, appendFileSync, copyFileSync, unlinkSync, fchmodSync, fsyncSync, mkdtempSync, utimesSync, statfsSync, linkSync, writeSync, rmdirSync, readlinkSync, truncateSync } from 'fs';
 import { spawnSync, execFileSync, spawn } from 'child_process';
@@ -110,10 +110,35 @@ var init_git_launch = __esm({
     GIT_CHILD_CONFIG = ["-c", "core.fsmonitor="];
   }
 });
-function readGitState(projectRoot) {
-  if (!isGitRepo(projectRoot)) {
-    return { available: false, branch: null, head_sha: null, is_clean: null };
+function canonicalPath(p) {
+  let current2 = resolve(p);
+  const tail = [];
+  for (; ; ) {
+    try {
+      const real = (realpathSync.native ?? realpathSync)(current2);
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(current2);
+      if (parent === current2) return resolve(p);
+      tail.push(basename(current2));
+      current2 = parent;
+    }
   }
+}
+function comparable(p) {
+  const abs = canonicalPath(p).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? abs.toLowerCase() : abs;
+}
+function sameDirectory(a, b) {
+  return comparable(a) === comparable(b);
+}
+var init_canonical_path = __esm({
+  "src/lib/canonical-path.ts"() {
+    init_esm_shims();
+  }
+});
+function readGitState(projectRoot) {
+  if (!isGitRepo(projectRoot)) return { ...NO_GIT_STATE };
   const symbolic = readHeadRef(projectRoot) ?? "";
   const branch = symbolic.startsWith(BRANCH_REF_PREFIX) ? symbolic.slice(BRANCH_REF_PREFIX.length) : null;
   const head_sha = safeGit(projectRoot, ["rev-parse", "--short", "HEAD"]);
@@ -181,14 +206,14 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
       resolvePromise({ ok: false, reason: `git did not finish reading within ${limit}` });
       return;
     }
-    let settled = false;
+    let settled2 = false;
     const parts3 = [];
     let stderr = "";
     let timer;
     const decoder = new StringDecoder("utf8");
     const finish = (result) => {
-      if (settled) return;
-      settled = true;
+      if (settled2) return;
+      settled2 = true;
       clearTimeout(timer);
       resolvePromise(result);
     };
@@ -219,7 +244,7 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
     }
     let stopReason = null;
     const stopWith = (reason) => {
-      if (stopReason !== null || settled) return;
+      if (stopReason !== null || settled2) return;
       stopReason = reason;
       clearTimeout(timer);
       killTree(child);
@@ -227,7 +252,7 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
     };
     timer = setTimeout(() => stopWith(`git did not finish reading within ${limit}`), timeoutMs);
     child.stdout?.on("data", (chunk) => {
-      if (settled || stopReason !== null) return;
+      if (settled2 || stopReason !== null) return;
       try {
         feed(decoder.write(chunk));
       } catch (error2) {
@@ -239,7 +264,7 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
     });
     child.on("error", (error2) => finish({ ok: false, reason: stopReason ?? `git could not run: ${error2.message}` }));
     child.on("close", (code, signal) => {
-      if (settled) return;
+      if (settled2) return;
       if (stopReason !== null) {
         finish({ ok: false, reason: stopReason });
         return;
@@ -280,18 +305,105 @@ function gitReadC(cwd2, args2, input) {
       stdio: ["pipe", "pipe", "pipe"],
       timeout: GIT_READ_TIMEOUT_MS,
       env: { ...process.env, LC_ALL: "C" },
-      windowsHide: true
+      windowsHide: true,
+      maxBuffer: GIT_READ_MAX_BUFFER
     });
-    return { ok: true, stdout, stderr: "", status: 0 };
+    return { ok: true, stdout, stderr: "", status: 0, code: null };
   } catch (error2) {
     const thrown = error2;
-    return { ok: false, stdout: "", stderr: String(thrown.stderr ?? ""), status: thrown.status ?? null };
+    return { ok: false, stdout: "", stderr: String(thrown.stderr ?? ""), status: thrown.status ?? null, code: typeof thrown.code === "string" ? thrown.code : null };
   }
+}
+function notARepository(res) {
+  return res.status === 128 && NOT_A_REPOSITORY.test(res.stderr);
 }
 function gitRepoStatus(projectRoot) {
   const res = gitReadC(projectRoot, ["rev-parse", "--is-inside-work-tree"]);
   if (res.ok) return res.stdout.trim() === "true" ? "repo" : "unknown";
-  return res.status === 128 && /not a git repository/i.test(res.stderr) ? "not_a_repo" : "unknown";
+  return notARepository(res) ? "not_a_repo" : "unknown";
+}
+function isDirectory(p) {
+  try {
+    return statSync(p, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+function gitSaid(res) {
+  const lines3 = res.stderr.split("\n");
+  const fatal = lines3.find((line2) => /^fatal: /.test(line2.trim()));
+  const said3 = firstLine(fatal ?? res.stderr);
+  if (said3.length > 0) return said3;
+  if (res.code !== null) return `git was stopped (${res.code})`;
+  return res.status !== null ? `git exited ${res.status}` : null;
+}
+function failureOf(res) {
+  if (res.code === "ENOENT") return { cause: "git_missing", said: null };
+  const cause = /detected dubious ownership/.test(res.stderr) ? "not_trusted" : /must be run in a work tree/.test(res.stderr) ? "no_work_tree" : "git_failed";
+  return { cause, said: gitSaid(res) };
+}
+function failedLayout(res) {
+  return { state: "unknown", ...failureOf(res) };
+}
+function readRepositoryLayout(projectRoot) {
+  if (!isDirectory(projectRoot)) return { state: "unknown", cause: "folder_missing", said: null };
+  const res = gitReadC(projectRoot, LAYOUT_ARGS);
+  if (!res.ok) return notARepository(res) ? { state: "not_a_repo" } : failedLayout(res);
+  const unexpected = { state: "unknown", cause: "unexpected_answer", said: null };
+  const lines3 = res.stdout.replace(/\r/g, "").replace(/\n$/, "").split("\n");
+  if (lines3.length !== 4 || lines3.some((line2) => line2.length === 0)) return unexpected;
+  if (lines3[0] === "false") return { state: "unknown", cause: "no_work_tree", said: null };
+  if (lines3[0] !== "true") return unexpected;
+  const real = canonicalPath(projectRoot);
+  const gitDir = resolve(real, lines3[1]);
+  const commonDir = resolve(real, lines3[2]);
+  const toplevel = lines3[3].replace(/\\/g, "/");
+  if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected;
+  const isWorktree = !sameDirectory(gitDir, commonDir);
+  return { state: "repo", toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null };
+}
+function readMainWorktree(cwd2) {
+  const res = gitReadC(cwd2, ["worktree", "list", "--porcelain"]);
+  if (!res.ok) return { ok: false, ...failureOf(res) };
+  const line2 = res.stdout.replace(/\r/g, "").split("\n")[0] ?? "";
+  const root = line2.startsWith("worktree ") ? line2.slice("worktree ".length) : "";
+  if (root.length === 0 || !isDirectory(root)) return { ok: false, cause: "unexpected_answer", said: null };
+  return { ok: true, root: root.replace(/\\/g, "/") };
+}
+function headUnreadable(said3) {
+  return `git could not read the last commit${said3 === null ? "" : ` \u2014 git said: "${said3}"`}`;
+}
+function headFileReader(top) {
+  let stop2 = null;
+  let born = null;
+  const fail = (said3) => {
+    stop2 = { state: "failed", said: said3 };
+    return stop2;
+  };
+  return (relFromTop) => {
+    if (stop2 !== null) return stop2;
+    if (born === null) {
+      const inside = gitReadC(top, ["rev-parse", "--is-inside-work-tree"]);
+      if (!inside.ok) {
+        if (notARepository(inside)) return stop2 = { state: "absent" };
+        return fail(gitSaid(inside));
+      }
+      if (inside.stdout.trim() !== "true") return fail("git found no work tree here");
+      const birth = readHeadBirth(top);
+      if (birth.status === "unknown") return fail(birth.detail);
+      born = birth.status === "born";
+    }
+    if (!born) return { state: "absent" };
+    const listed3 = gitReadC(top, ["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", relFromTop]);
+    if (!listed3.ok) return fail(gitSaid(listed3));
+    const entry = listed3.stdout.split("\0").find((part2) => part2.length > 0);
+    if (entry === void 0) return { state: "absent" };
+    const m = LS_TREE_ENTRY.exec(entry);
+    if (m === null) return fail("git ls-tree printed a line RSCT cannot read");
+    if (m[1] !== "blob") return { state: "absent" };
+    const blob = gitReadC(top, ["cat-file", "blob", m[2]]);
+    return blob.ok ? { state: "present", text: blob.stdout } : fail(gitSaid(blob));
+  };
 }
 async function readStagedTreeState(projectRoot) {
   const status = gitRepoStatus(projectRoot);
@@ -370,10 +482,6 @@ function resolveCommit(projectRoot, rev) {
   const sha = raw?.trim() ?? "";
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
-function getFileAtHead(projectRoot, relPath) {
-  if (!isGitRepo(projectRoot)) return null;
-  return safeGitRaw(projectRoot, ["show", `HEAD:${relPath}`]);
-}
 function isGitRepo(projectRoot) {
   return gitRepoStatus(projectRoot) === "repo";
 }
@@ -388,24 +496,9 @@ function gitBranchMerged(projectRoot, branch, target, executor = defaultGitExecu
   if (!r.ok) return false;
   return r.stdout.split("\n").map((l) => l.replace(/^[*+]?\s*/, "").trim()).includes(branch);
 }
-function readWorktreeInfo(projectRoot) {
-  if (safeGit(projectRoot, ["rev-parse", "--is-inside-work-tree"]) !== "true") {
-    return { in_git_repo: false, is_worktree: false, toplevel: null, name: null };
-  }
-  const norm = (s) => s === null ? null : s.replace(/\\/g, "/");
-  const gitDirRaw = safeGit(projectRoot, ["rev-parse", "--git-dir"]);
-  const toplevel = norm(safeGit(projectRoot, ["rev-parse", "--show-toplevel"]));
-  let isWorktree = false;
-  let name2 = null;
-  if (gitDirRaw !== null) {
-    const gitDirNorm = resolve(projectRoot, gitDirRaw).replace(/\\/g, "/");
-    const m = gitDirNorm.match(/\/worktrees\/([^/]+)\/?$/);
-    if (m) {
-      isWorktree = true;
-      name2 = m[1] ?? null;
-    }
-  }
-  return { in_git_repo: true, is_worktree: isWorktree, toplevel, name: name2 };
+function worktreeInfoOf(layout) {
+  if (layout.state === "repo") return { in_git_repo: true, is_worktree: layout.isWorktree, toplevel: layout.toplevel, name: layout.name, state: "repo", said: null };
+  return { in_git_repo: false, is_worktree: false, toplevel: null, name: null, state: layout.state, said: layout.state === "unknown" ? layout.said : null };
 }
 function safeGit(cwd2, args2) {
   const raw = safeGitRaw(cwd2, args2);
@@ -604,11 +697,13 @@ function gitSquash(projectRoot, sourceBranch, executor = defaultGitExecutor) {
   const sha_after = getHeadSha(projectRoot, executor);
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() };
 }
-var BRANCH_REF_PREFIX, GATE_READ_CONFIG, CONTENT_DIFF_FLAGS, NAME_DIFF_FLAGS, STAGED_DIFF_ARGS, UNSTAGED_DIFF_ARGS, COMMIT_PATCH_ARGS, REMOTE_NAME, GIT_SCAN_TIMEOUT_MS, STAGED_PATHS_ARGS, OBJECT_ID, INDEX_LOCK_RETRIES, INDEX_LOCK_WAIT_MS, safeGitRead, GIT_READ_TIMEOUT_MS, CAPTURED_FAILURES_MAX, CAPTURED_MESSAGE_MAX, CAPTURED_ARGS_SHOWN, failuresOfThisCall, defaultGitExecutor;
+var NO_GIT_STATE, BRANCH_REF_PREFIX, GATE_READ_CONFIG, CONTENT_DIFF_FLAGS, NAME_DIFF_FLAGS, STAGED_DIFF_ARGS, UNSTAGED_DIFF_ARGS, COMMIT_PATCH_ARGS, REMOTE_NAME, GIT_SCAN_TIMEOUT_MS, STAGED_PATHS_ARGS, GIT_READ_MAX_BUFFER, NOT_A_REPOSITORY, LAYOUT_ARGS, LS_TREE_ENTRY, OBJECT_ID, INDEX_LOCK_RETRIES, INDEX_LOCK_WAIT_MS, safeGitRead, GIT_READ_TIMEOUT_MS, CAPTURED_FAILURES_MAX, CAPTURED_MESSAGE_MAX, CAPTURED_ARGS_SHOWN, failuresOfThisCall, defaultGitExecutor;
 var init_git = __esm({
   "src/lib/git.ts"() {
     init_esm_shims();
     init_git_launch();
+    init_canonical_path();
+    NO_GIT_STATE = { available: false, branch: null, head_sha: null, is_clean: null };
     BRANCH_REF_PREFIX = "refs/heads/";
     GATE_READ_CONFIG = [
       "-c",
@@ -635,6 +730,10 @@ var init_git = __esm({
     REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
     GIT_SCAN_TIMEOUT_MS = 12e4;
     STAGED_PATHS_ARGS = [...GATE_READ_CONFIG, "diff", "--cached", ...NAME_DIFF_FLAGS];
+    GIT_READ_MAX_BUFFER = 16 * 1024 * 1024;
+    NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)/m;
+    LAYOUT_ARGS = ["rev-parse", "--is-inside-work-tree", "--git-dir", "--git-common-dir", "--show-toplevel"];
+    LS_TREE_ENTRY = /^\d+ (\w+) ([0-9a-f]{40,64})\t/;
     OBJECT_ID = /^[0-9a-f]{40,64}$/;
     INDEX_LOCK_RETRIES = 5;
     INDEX_LOCK_WAIT_MS = 200;
@@ -697,6 +796,32 @@ var init_dialog_text = __esm({
     MARK_PILE = new RegExp("(\\p{M}{4})\\p{M}+", "gu");
   }
 });
+function inCallScope(run2) {
+  return scope.run({}, run2);
+}
+function callMemo() {
+  const byCall = /* @__PURE__ */ new WeakMap();
+  return {
+    get(key) {
+      const call = scope.getStore();
+      return call === void 0 ? void 0 : byCall.get(call)?.get(key);
+    },
+    set(key, value) {
+      const call = scope.getStore();
+      if (call === void 0) return;
+      const kept = byCall.get(call) ?? /* @__PURE__ */ new Map();
+      kept.set(key, value);
+      byCall.set(call, kept);
+    }
+  };
+}
+var scope;
+var init_call_scope = __esm({
+  "src/lib/call-scope.ts"() {
+    init_esm_shims();
+    scope = new AsyncLocalStorage();
+  }
+});
 function protectRelocatedState(projectRoot) {
   try {
     const anchor3 = anchorFor(projectRoot);
@@ -707,43 +832,67 @@ function protectRelocatedState(projectRoot) {
   } catch {
   }
 }
-function canonicalPath(p) {
-  let current2 = resolve(p);
-  const tail = [];
-  for (; ; ) {
-    try {
-      const real = (realpathSync.native ?? realpathSync)(current2);
-      return tail.length > 0 ? join(real, ...tail.reverse()) : real;
-    } catch {
-      const parent = dirname(current2);
-      if (parent === current2) return resolve(p);
-      tail.push(basename(current2));
-      current2 = parent;
-    }
-  }
+function resolveRaw(projectRoot, deps) {
+  const layout = (deps.readLayout ?? readRepositoryLayout)(projectRoot);
+  if (layout.state !== "repo") return layout;
+  const identity = layout.commonDir.replace(/\\/g, "/");
+  const main2 = layout.isWorktree ? (deps.readMainWorktree ?? readMainWorktree)(projectRoot) : { ok: true, root: layout.toplevel };
+  return { state: "repo", layout, identity, main: main2 };
 }
-function comparable(p) {
-  const abs = canonicalPath(p).replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? abs.toLowerCase() : abs;
+function settles(r) {
+  return r.state === "not_a_repo" || r.state === "repo" && r.main.ok;
 }
-function sameDirectory(a, b) {
-  return comparable(a) === comparable(b);
-}
-function anchorFor(projectRoot, deps = {}) {
+function resolution(projectRoot) {
   const key = canonicalPath(projectRoot);
-  const hit = anchorCache.get(key);
-  if (hit) return hit;
-  const computed = resolveRepositoryAnchor(projectRoot, deps);
-  anchorCache.set(key, computed);
-  return computed;
+  const mine = thisCall.get(key);
+  if (mine !== void 0) return mine;
+  const answer2 = settled.get(key) ?? resolveRaw(projectRoot, {});
+  thisCall.set(key, answer2);
+  if (settles(answer2)) settled.set(key, answer2);
+  return answer2;
 }
-function worktreeTop(projectRoot) {
-  const key = canonicalPath(projectRoot);
-  const hit = worktreeCache.get(key);
-  if (hit !== void 0) return hit;
-  const top = canonicalPath(readWorktreeInfo(projectRoot).toplevel ?? projectRoot).replace(/\\/g, "/");
-  worktreeCache.set(key, top);
-  return top;
+function unconfirmedDetail(failure2) {
+  const said3 = failure2.said === null ? "" : ` \u2014 git said: "${failure2.said}"`;
+  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure2.cause]}${said3}`;
+}
+function trustHint(cause) {
+  return cause === "not_trusted" ? [SAFE_DIRECTORY_HINT] : [];
+}
+function unconfirmed(here, failure2) {
+  return { status: "unavailable", root: here, identity: null, detail: unconfirmedDetail(failure2), cause: failure2.cause };
+}
+function anchorOf(projectRoot, r) {
+  const here = resolve(projectRoot);
+  if (r.state === "not_a_repo") return { status: "not-applicable", root: here, identity: null, detail: NOT_A_REPOSITORY_DETAIL, cause: null };
+  if (r.state === "unknown") return unconfirmed(here, r);
+  if (!r.main.ok) return unconfirmed(here, r.main);
+  const root = canonicalPath(r.main.root);
+  if (sameDirectory(root, projectRoot)) return { status: "same", root: here, identity: r.identity, detail: null, cause: null };
+  return {
+    status: "relocated",
+    root,
+    identity: r.identity,
+    detail: `shared RSCT state resolves at ${root.replace(/\\/g, "/")}, the repository this action lands in \u2014 not at the declared project root`,
+    cause: null
+  };
+}
+function anchorFor(projectRoot) {
+  return anchorOf(projectRoot, resolution(projectRoot));
+}
+function worktreeTopOf(projectRoot) {
+  const r = resolution(projectRoot);
+  if (r.state === "unknown") return r;
+  const top = canonicalPath(r.state === "repo" ? r.layout.toplevel : projectRoot).replace(/\\/g, "/");
+  return { state: r.state, top };
+}
+function worktreeInfoFor(projectRoot) {
+  const r = resolution(projectRoot);
+  return worktreeInfoOf(r.state === "repo" ? r.layout : r);
+}
+function unconfirmedHints(projectRoot) {
+  const anchor3 = anchorFor(projectRoot);
+  if (anchor3.status !== "unavailable") return [];
+  return [`\u26A0 ${anchor3.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...trustHint(anchor3.cause)];
 }
 function repositoryDialogLine(projectRoot) {
   const a = anchorFor(projectRoot);
@@ -756,67 +905,29 @@ function repositoryDialogLine(projectRoot) {
   if (a.status === "unavailable") return `Folder: ${shown4} (git could not confirm the repository)`;
   return `Repository: ${shown4}`;
 }
-function resolveRepositoryAnchor(projectRoot, deps = {}) {
-  const gitRead = deps.gitRead ?? safeGitRead;
-  const worktreeInfo = deps.worktreeInfo ?? readWorktreeInfo;
-  const info2 = worktreeInfo(projectRoot);
-  if (!info2.in_git_repo) {
-    return {
-      status: "not-applicable",
-      root: resolve(projectRoot),
-      identity: null,
-      detail: "not a git repository \u2014 no repository identity exists, so the shared anchors stay at the project root"
-    };
-  }
-  const commonRaw = gitRead(projectRoot, ["rev-parse", "--git-common-dir"]);
-  if (commonRaw === null) {
-    return {
-      status: "unavailable",
-      root: resolve(projectRoot),
-      identity: null,
-      detail: "git could not report the repository identity (absent, unreadable, or an unsupported version) \u2014 anchors stay at the project root and the binding is not enforced"
-    };
-  }
-  const identity = resolve(projectRoot, commonRaw).replace(/\\/g, "/");
-  let anchorRoot;
-  if (info2.is_worktree) {
-    const first = gitRead(projectRoot, ["worktree", "list", "--porcelain"]);
-    const line2 = first?.split("\n")[0]?.trim() ?? "";
-    anchorRoot = line2.startsWith("worktree ") ? line2.slice("worktree ".length).trim() : null;
-    if (anchorRoot === null || anchorRoot.length === 0) anchorRoot = dirname(identity);
-  } else {
-    anchorRoot = info2.toplevel;
-  }
-  if (anchorRoot === null || anchorRoot.length === 0) {
-    return {
-      status: "unavailable",
-      root: resolve(projectRoot),
-      identity,
-      detail: "git reported a repository but no usable working root \u2014 anchors stay at the project root and the binding is not enforced"
-    };
-  }
-  const resolved = canonicalPath(anchorRoot);
-  if (sameDirectory(resolved, projectRoot)) {
-    return { status: "same", root: resolve(projectRoot), identity, detail: null };
-  }
-  return {
-    status: "relocated",
-    root: resolved,
-    identity,
-    detail: `shared RSCT state resolves at ${resolved.replace(/\\/g, "/")}, the repository this action lands in \u2014 not at the declared project root`
-  };
-}
-var SHARED_ANCHORS, SHARED_STATE_IGNORE, anchorCache, worktreeCache;
+var SHARED_ANCHORS, SHARED_STATE_IGNORE, settled, thisCall, NOT_A_REPOSITORY_DETAIL, FAILURE_WORDS, SAFE_DIRECTORY_HINT;
 var init_repo_anchor = __esm({
   "src/lib/repo-anchor.ts"() {
     init_esm_shims();
     init_git();
     init_dialog_text();
+    init_canonical_path();
+    init_call_scope();
     SHARED_ANCHORS = ["audit.log", "approvals-seen.json", "approvals-seen.json.tmp", "reports/"];
     SHARED_STATE_IGNORE = `${[...SHARED_ANCHORS, ".gitignore"].join("\n")}
 `;
-    anchorCache = /* @__PURE__ */ new Map();
-    worktreeCache = /* @__PURE__ */ new Map();
+    settled = /* @__PURE__ */ new Map();
+    thisCall = callMemo();
+    NOT_A_REPOSITORY_DETAIL = "not a git repository \u2014 no repository identity exists, so the shared anchors stay at the project root";
+    FAILURE_WORDS = {
+      git_failed: "git failed",
+      git_missing: "git could not be started (is it installed and on the PATH?)",
+      folder_missing: "the folder does not exist",
+      not_trusted: "git refuses the folder because another user owns it",
+      no_work_tree: "git found no work tree here (a bare repository, or a folder inside .git)",
+      unexpected_answer: "git answered in a form RSCT cannot read"
+    };
+    SAFE_DIRECTORY_HINT = "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner.";
   }
 });
 function auditFields(audit) {
@@ -904,17 +1015,25 @@ function resolveAuditPath(projectRoot, config2) {
   return decideAuditPath(projectRoot, config2).path;
 }
 function auditOrigin(projectRoot) {
-  const worktree = worktreeTop(projectRoot);
+  const where = worktreeTopOf(projectRoot);
+  if (where.state === "unknown") return null;
+  const worktree = where.top;
   return { worktree, project: relative(worktree, canonicalPath(projectRoot)).replace(/\\/g, "/") || "." };
+}
+function readableAuditPath(projectRoot, config2) {
+  const decision = decideAuditPath(projectRoot, config2);
+  return decision.anchor === "unavailable" ? null : decision.path;
 }
 function appendAuditEntry(projectRoot, entry, config2) {
   if (config2?.enabled === false) {
     return { ok: false, reason: "disabled" };
   }
-  const path2 = resolveAuditPath(projectRoot, config2);
+  const decision = decideAuditPath(projectRoot, config2);
+  const path2 = decision.path;
   try {
     ensureParentDir(path2);
-    const stamped = { ...entry, ...config2?.stamp_origin === true && { origin: auditOrigin(projectRoot) }, ts: (/* @__PURE__ */ new Date()).toISOString() };
+    const origin = config2?.stamp_origin === true ? auditOrigin(projectRoot) : null;
+    const stamped = { ...entry, ...decision.anchor === "unavailable" && { anchor_unconfirmed: true }, ...origin !== null && { origin }, ts: (/* @__PURE__ */ new Date()).toISOString() };
     const line2 = `${JSON.stringify(stamped)}
 `;
     appendFileSync(path2, line2, { encoding: "utf8" });
@@ -2565,26 +2684,26 @@ function readUniverse(universeRoot) {
 }
 function getUniverse(config2, projectRoot, opts = {}) {
   if (!config2) return { block: NONE_BLOCK, hint: null };
-  let resolution;
+  let resolution2;
   try {
-    resolution = resolveUniverseRoot(config2, projectRoot, opts);
+    resolution2 = resolveUniverseRoot(config2, projectRoot, opts);
   } catch {
     return { block: NONE_BLOCK, hint: null };
   }
-  if (resolution.kind === "none") return { block: NONE_BLOCK, hint: null };
-  if (resolution.kind === "configured-missing") {
-    const note2 = `universe configured but not found at ${resolution.path}`;
+  if (resolution2.kind === "none") return { block: NONE_BLOCK, hint: null };
+  if (resolution2.kind === "configured-missing") {
+    const note2 = `universe configured but not found at ${resolution2.path}`;
     return {
-      block: { ...NONE_BLOCK, name: config2.universe?.name ?? null, local_path: resolution.path, note: note2 },
-      hint: `Universe configured at ${resolution.path} but not found there \u2014 fix .rsct.json universe.local or re-run /rsct-universe.`
+      block: { ...NONE_BLOCK, name: config2.universe?.name ?? null, local_path: resolution2.path, note: note2 },
+      hint: `Universe configured at ${resolution2.path} but not found there \u2014 fix .rsct.json universe.local or re-run /rsct-universe.`
     };
   }
-  const data = readUniverse(resolution.path);
+  const data = readUniverse(resolution2.path);
   if (!data) {
-    const note2 = `universe found but unreadable at ${resolution.path}`;
+    const note2 = `universe found but unreadable at ${resolution2.path}`;
     return {
-      block: { ...NONE_BLOCK, name: config2.universe?.name ?? null, local_path: resolution.path, note: note2 },
-      hint: `Universe at ${resolution.path} is present but its .universe.json is missing/corrupt \u2014 inspect it.`
+      block: { ...NONE_BLOCK, name: config2.universe?.name ?? null, local_path: resolution2.path, note: note2 },
+      hint: `Universe at ${resolution2.path} is present but its .universe.json is missing/corrupt \u2014 inspect it.`
     };
   }
   const appName = config2.app?.name ?? null;
@@ -2598,13 +2717,13 @@ function getUniverse(config2, projectRoot, opts = {}) {
   const block2 = {
     available: true,
     name: data.name ?? config2.universe?.name ?? null,
-    local_path: resolution.path,
+    local_path: resolution2.path,
     registered_apps_count: data.registeredFromDirs.length,
     this_app_registered: thisAppRegistered,
     note,
-    governance: readUniverseGovernanceIndex(resolution.path)
+    governance: readUniverseGovernanceIndex(resolution2.path)
   };
-  const hint = !thisAppRegistered && appName !== null ? `Universe found at ${resolution.path}; this app ("${appName}") is not registered there. Run /rsct-setup to register it.` : null;
+  const hint = !thisAppRegistered && appName !== null ? `Universe found at ${resolution2.path}; this app ("${appName}") is not registered there. Run /rsct-setup to register it.` : null;
   return { block: block2, hint };
 }
 var NONE_BLOCK, MAX_UNIVERSE_JSON_BYTES, CASE_INSENSITIVE_FS;
@@ -2798,8 +2917,8 @@ function contentHash(contract) {
 function newestUniverseEntry(projectRoot, wanted, auditConfig) {
   let raw = "";
   try {
-    const path2 = decideAuditPath(projectRoot, auditConfig).path;
-    if (existsSync(path2)) raw = readFileSync(path2, "utf8");
+    const path2 = readableAuditPath(projectRoot, auditConfig);
+    if (path2 !== null && existsSync(path2)) raw = readFileSync(path2, "utf8");
   } catch {
     raw = "";
   }
@@ -2819,8 +2938,8 @@ function readBaseline(projectRoot, auditConfig) {
   const entry = newestUniverseEntry(projectRoot, (event) => event === UNIVERSE_BASELINE_EVENT, auditConfig);
   const scopes = {};
   for (const [key, value] of Object.entries(asObject(entry?.scopes))) {
-    const scope = scopeRecord(value);
-    if (scope !== null) scopes[key] = scope;
+    const scope2 = scopeRecord(value);
+    if (scope2 !== null) scopes[key] = scope2;
   }
   return { scopes, at: str(entry?.ts) };
 }
@@ -3009,8 +3128,8 @@ function gatherContractFacts(args2) {
     baseline: baselineEntry(baseline.scopes, scopeKey, { mode: multiRepo, apps, roots: rootRecords })
   };
 }
-function baselineEntry(scopes, key, scope) {
-  return { event: UNIVERSE_BASELINE_EVENT, scopes: { ...scopes, [key]: scope } };
+function baselineEntry(scopes, key, scope2) {
+  return { event: UNIVERSE_BASELINE_EVENT, scopes: { ...scopes, [key]: scope2 } };
 }
 function carriedContractLines(projectRoot, tool, facts) {
   if (facts === null) return [`\u26A0 The files this ${tool} carries could not be read, so the contracts they touch were not checked.`];
@@ -3219,7 +3338,7 @@ function said(stderr) {
   const chars = Array.from(line2);
   return chars.length > SAID_MAX ? `${chars.slice(0, SAID_MAX).join("")}\u2026` : line2;
 }
-function notARepository(result) {
+function notARepository2(result) {
   return result.missingGit || result.exitCode === 128 && /not a git repository/i.test(result.stderr);
 }
 function versionLabel(where) {
@@ -3280,7 +3399,7 @@ ${UNIVERSE_DEFAULT_REF}:./${FILE}
 HEAD:./${FILE}
 `);
   if (!batch.ok) {
-    if (top !== null || !notARepository(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`);
+    if (top !== null || !notARepository2(batch)) unread.push(`git could not read the universe (${said(batch.stderr)}), so RSCT read only its working tree.`);
   } else {
     const items2 = parseBatch(batch.stdout, 4);
     if (items2 === null) {
@@ -3396,7 +3515,7 @@ function choiceOnlyInThisCopy(universeRoot, source, run2 = defaultGovernanceGit)
   const followed = `${source.source}:${source.rootId ?? ""}`;
   return items2 !== null && items2.every((item) => item?.type === "blob" && settingKey(parseGovernanceSetting(item.body.toString("utf8"))) === followed);
 }
-function isDirectory(path2) {
+function isDirectory2(path2) {
   try {
     return statSync(path2).isDirectory();
   } catch {
@@ -3406,7 +3525,7 @@ function isDirectory(path2) {
 function getGovernedUniverse(config2, projectRoot, opts = {}) {
   const universe = getUniverse(config2, projectRoot, opts);
   const root = universe.block.local_path;
-  if (root === null || !isDirectory(root)) return { ...universe, governance: null, governanceHint: null };
+  if (root === null || !isDirectory2(root)) return { ...universe, governance: null, governanceHint: null };
   const governance = readGovernanceSource(root, opts.git);
   if (!governance.shown) return { ...universe, governance, governanceHint: null };
   const note = [governance.lead, ...governance.notes].filter((n) => n !== null).join(" ");
@@ -3544,17 +3663,17 @@ function nodeTransport(target, plan) {
   if (target.protocol === "http:" && plan.kind === "proxy") throw new Error("a plain http target is never sent through a proxy");
   const client = target.protocol === "http:" ? http : https;
   let agent;
-  return (req) => new Promise((resolve21, reject2) => {
+  return (req) => new Promise((resolve22, reject2) => {
     agent ??= target.protocol === "http:" ? new http.Agent({ keepAlive: true }) : new https.Agent({
       keepAlive: true,
       rejectUnauthorized: true,
       ca: caBundle(),
       ...plan.kind === "proxy" ? { proxyEnv: { HTTPS_PROXY: plan.url } } : {}
     });
-    let settled = false;
+    let settled2 = false;
     const settle2 = (done) => {
-      if (settled) return;
-      settled = true;
+      if (settled2) return;
+      settled2 = true;
       clearTimeout(timer);
       req.signal.removeEventListener("abort", onAbort);
       done();
@@ -3577,7 +3696,7 @@ function nodeTransport(target, plan) {
           }
           chunks.push(c);
         });
-        res.on("end", () => settle2(() => resolve21({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
+        res.on("end", () => settle2(() => resolve22({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
         res.on("error", (err2) => settle2(() => reject2(err2)));
       }
     );
@@ -3723,7 +3842,7 @@ var init_notion_api = __esm({
           this.active++;
           return;
         }
-        await new Promise((resolve21) => this.waiting.push(resolve21));
+        await new Promise((resolve22) => this.waiting.push(resolve22));
       }
       release() {
         const next = this.waiting.shift();
@@ -8653,8 +8772,8 @@ function universeRootFor(cwd2) {
       if (parent === dir) return null;
       dir = parent;
     }
-    const resolution = resolveProjectRoot(dir);
-    const governance = getGovernedUniverse(resolution.config, resolution.root).governance;
+    const resolution2 = resolveProjectRoot(dir);
+    const governance = getGovernedUniverse(resolution2.config, resolution2.root).governance;
     return governance !== null && governance.source === "notion" ? governance.rootId : null;
   } catch {
     return null;
@@ -8699,9 +8818,9 @@ function readHidden(input, prompt, text3, allowed = /^[A-Za-z0-9_]$/) {
 async function askLine(io, text3) {
   const rl = createInterface({ input: io.stdin, output: io.stderr, terminal: false });
   try {
-    return await new Promise((resolve21) => {
-      rl.once("close", () => resolve21(null));
-      rl.question(text3).then(resolve21, () => resolve21(null));
+    return await new Promise((resolve22) => {
+      rl.once("close", () => resolve22(null));
+      rl.question(text3).then(resolve22, () => resolve22(null));
     });
   } finally {
     rl.close();
@@ -9339,6 +9458,7 @@ function readAuditorNotices(repo, home = auditorHome()) {
   return read2.kind === "object" ? noticeRepos(read2.value)[repo] ?? [] : [];
 }
 function addAuditorNotice(repo, notice, home = auditorHome()) {
+  if (repo === null) return { ok: false, reason: REPOSITORY_UNKNOWN };
   let dir;
   try {
     dir = ensureKeyFolder("auditor", home);
@@ -9368,6 +9488,7 @@ function noticeKey(n) {
   return [n.at, n.kind ?? "fallback", n.spec_slug, n.role, n.artifact_hash, n.cause].join("\0");
 }
 function clearAuditorNotices(repo, shown4, home = auditorHome()) {
+  if (repo === null) return { ok: false, reason: REPOSITORY_UNKNOWN };
   if (shown4.length === 0) return { ok: true };
   const dir = auditorDir(home);
   const lock = join(dir, "notices.lock");
@@ -9408,6 +9529,7 @@ function readAnchoredRejections(repo, home = auditorHome()) {
   return read2.kind === "object" ? rejectionRepos(read2.value)[repo] ?? [] : [];
 }
 function anchorRejection(repo, record2, home = auditorHome()) {
+  if (repo === null) return { ok: false, reason: REPOSITORY_UNKNOWN };
   if (!isRejection(record2)) return { ok: false, reason: "not a rejection" };
   let dir;
   try {
@@ -9440,7 +9562,7 @@ function anchorRejection(repo, record2, home = auditorHome()) {
     rmSync(lock, { force: true });
   }
 }
-var AUDITOR_PROVIDERS, AUDITOR_OUTPUT_MODES, AUDITOR_KEY_SHAPE, AUDITOR_KEY_CHAR, DEFAULT_DAILY_LIMIT, DEFAULT_TIMEOUT_REMOTE_S, DEFAULT_TIMEOUT_LOCAL_S, ANTHROPIC_DEFAULT_URL, SUBAGENT_DEFAULT_CONTEXT, SUBAGENT_MIN_CONTEXT, SUBAGENT_MAX_CONTEXT, MAX_CONFIG_BYTES, MAX_KEY_BYTES2, MAX_SMALL_BYTES, MAX_SUBAGENT_BYTES, MAX_APPROVALS, SUBAGENT_FILE, SUBAGENT_APPROVAL_FILE, SUBAGENT_LOCK, SUBAGENT_BUSY, HOST_SHAPE, MODEL_SHAPE, HOST, ConfigSchema, SubagentSchema, MAX_NOTICES_PER_REPO, MAX_NOTICE_REPOS, MAX_REJECTIONS_PER_REPO, MAX_REJECTION_REPOS, MAX_REJECTIONS_BYTES;
+var AUDITOR_PROVIDERS, AUDITOR_OUTPUT_MODES, AUDITOR_KEY_SHAPE, AUDITOR_KEY_CHAR, DEFAULT_DAILY_LIMIT, DEFAULT_TIMEOUT_REMOTE_S, DEFAULT_TIMEOUT_LOCAL_S, ANTHROPIC_DEFAULT_URL, SUBAGENT_DEFAULT_CONTEXT, SUBAGENT_MIN_CONTEXT, SUBAGENT_MAX_CONTEXT, MAX_CONFIG_BYTES, MAX_KEY_BYTES2, MAX_SMALL_BYTES, MAX_SUBAGENT_BYTES, MAX_APPROVALS, SUBAGENT_FILE, SUBAGENT_APPROVAL_FILE, SUBAGENT_LOCK, SUBAGENT_BUSY, HOST_SHAPE, MODEL_SHAPE, HOST, ConfigSchema, SubagentSchema, MAX_NOTICES_PER_REPO, MAX_NOTICE_REPOS, REPOSITORY_UNKNOWN, MAX_REJECTIONS_PER_REPO, MAX_REJECTION_REPOS, MAX_REJECTIONS_BYTES;
 var init_auditor_store = __esm({
   "src/lib/auditor-store.ts"() {
     init_esm_shims();
@@ -9488,6 +9610,7 @@ var init_auditor_store = __esm({
     });
     MAX_NOTICES_PER_REPO = 30;
     MAX_NOTICE_REPOS = 20;
+    REPOSITORY_UNKNOWN = "the repository is not known while git cannot confirm it";
     MAX_REJECTIONS_PER_REPO = 50;
     MAX_REJECTION_REPOS = 20;
     MAX_REJECTIONS_BYTES = 4 * 1024 * 1024;
@@ -18718,9 +18841,9 @@ function isRegularFileMode(mode) {
   return REGULAR_FILE_MODES.has(mode);
 }
 function readFilesUnderPrefix(repo) {
-  const scope = repo.prefix === "" ? [] : ["--", repo.prefix];
+  const scope2 = repo.prefix === "" ? [] : ["--", repo.prefix];
   const listed3 = nulList(
-    safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--full-name", ...scope])
+    safeGitBuffer(repo.toplevel, ["--literal-pathspecs", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--full-name", ...scope2])
   );
   if (listed3 === null) return null;
   return [...new Set(listed3.filter((path2) => path2.startsWith(repo.prefix)).map((path2) => path2.slice(repo.prefix.length)))];
@@ -19915,7 +20038,8 @@ function text2(value) {
 function readLog(projectRoot, config2) {
   let raw;
   try {
-    const path2 = resolveAuditPath(projectRoot, config2?.audit);
+    const path2 = readableAuditPath(projectRoot, config2?.audit);
+    if (path2 === null) return null;
     if (!existsSync(path2)) return [];
     raw = readFileSync(path2, "utf8");
   } catch {
@@ -20032,7 +20156,7 @@ function counted2(label, source, known, items2) {
   return `${label} [${source}]: ${known ? items2.length === 0 ? "none on record" : `${items2.length} \u2014 ${tally(items2)}` : "not known, the source could not be read"}`;
 }
 function readSessionFacts(projectRoot, config2, now) {
-  const here = auditOrigin(projectRoot).worktree;
+  const here = auditOrigin(projectRoot)?.worktree ?? "";
   const log = readLog(projectRoot, config2);
   const entries = log ?? [];
   const extra = compileExtraPatterns(config2?.secrets_extra_patterns ?? []).compiled;
@@ -20252,8 +20376,8 @@ function recordText(facts, agent, branch, warning) {
 }
 function prepareMemoryFolder(projectRoot) {
   const anchor3 = anchorFor(projectRoot);
-  if (anchor3.status === "not-applicable") return { ok: false, reason: "this folder is not a git repository, so RSCT cannot confirm that git ignores the record" };
-  if (anchor3.status === "unavailable") return { ok: false, reason: "git could not confirm the repository, so RSCT cannot confirm that git ignores the record" };
+  if (anchor3.status === "not-applicable") return { ok: false, kind: "not_ignored", reason: "this folder is not a git repository, so RSCT cannot confirm that git ignores the record" };
+  if (anchor3.status === "unavailable") return { ok: false, kind: "anchor_unconfirmed", reason: `RSCT cannot tell where the record goes nor confirm that git ignores it, because ${anchor3.detail}` };
   const folder3 = join(anchor3.root, SESSION_MEMORY_DIR);
   try {
     mkdirSync(join(folder3, "sessions"), { recursive: true });
@@ -20263,11 +20387,11 @@ function prepareMemoryFolder(projectRoot) {
       if (error2.code !== "EEXIST") throw error2;
     }
   } catch (error2) {
-    return { ok: false, reason: `${SESSION_MEMORY_DIR}/ could not be prepared: ${error2 instanceof Error ? error2.message : String(error2)}` };
+    return { ok: false, kind: "not_ignored", reason: `${SESSION_MEMORY_DIR}/ could not be prepared: ${error2 instanceof Error ? error2.message : String(error2)}` };
   }
   const ignored = safeGitRead(anchor3.root, ["check-ignore", "--", `${SESSION_MEMORY_DIR}/sessions/record.md`]) !== null;
   if (ignored || safeGitRead(anchor3.root, ["rev-parse", "--is-bare-repository"]) === "true") return { ok: true, root: anchor3.root };
-  return { ok: false, reason: `git does not ignore ${SESSION_MEMORY_DIR}/sessions/, so the record could be committed by mistake; ${SESSION_MEMORY_DIR}/.gitignore must hold a line with *` };
+  return { ok: false, kind: "not_ignored", reason: `git does not ignore ${SESSION_MEMORY_DIR}/sessions/, so the record could be committed by mistake; ${SESSION_MEMORY_DIR}/.gitignore must hold a line with *` };
 }
 function removeHalf(path2) {
   try {
@@ -20577,10 +20701,10 @@ function baseOfChange(projectRoot, branches, executor) {
 function readChange(projectRoot, branches, executor = defaultGitExecutor) {
   const base = baseOfChange(projectRoot, branches, executor);
   const notes = base === null ? ["the default branch was not found, so only the work not committed was read"] : [];
-  const scope = ["--", ".", `:(exclude)${KNOWLEDGE_DIR}`];
-  const diff = (...args2) => executor(projectRoot, ["--no-optional-locks", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...args2, base ?? "HEAD", ...scope]);
+  const scope2 = ["--", ".", `:(exclude)${KNOWLEDGE_DIR}`];
+  const diff = (...args2) => executor(projectRoot, ["--no-optional-locks", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...args2, base ?? "HEAD", ...scope2]);
   const changed = diff("--name-only", "-z");
-  const added = executor(projectRoot, ["ls-files", "--others", "--exclude-standard", "-z", ...scope]);
+  const added = executor(projectRoot, ["ls-files", "--others", "--exclude-standard", "-z", ...scope2]);
   const content = diff("-U0");
   if (!changed.ok || !added.ok) notes.push("git could not list the changed files");
   if (!content.ok) notes.push("git could not show the lines changed in the files it knows");
@@ -21239,8 +21363,8 @@ function expectedScopeTokens(toolName) {
 function fabricationThresholdMs(modes) {
   return modes?.fabrication_signal_threshold_ms ?? DEFAULT_FABRICATION_THRESHOLD_MS;
 }
-function resolveStorePath(projectRoot) {
-  return join(anchorFor(projectRoot).root, APPROVALS_STORE_RELATIVE);
+function storePathAt(root) {
+  return join(root, APPROVALS_STORE_RELATIVE);
 }
 function consumedInAudit(projectRoot, auditConfig, approval) {
   let anyEverRecorded = false;
@@ -21266,8 +21390,7 @@ function consumedInAudit(projectRoot, auditConfig, approval) {
   }
   return { thisApproval: false, anyEverRecorded };
 }
-function loadStore(projectRoot) {
-  const path2 = resolveStorePath(projectRoot);
+function loadStore(path2) {
   if (!existsSync(path2)) {
     return { store: { version: 1, entries: [] }, corrupt: false, absent: true };
   }
@@ -21296,7 +21419,7 @@ function validateDevApproval(raw, options) {
   if (!parsed.success) {
     const issue2 = parsed.error.issues[0];
     const reason = issue2 ? `dev_approval schema invalid at '${issue2.path.join(".") || "(root)"}': ${issue2.message}` : "dev_approval schema invalid";
-    return { status: "rejected", reason, fabrication_signals: [] };
+    return { status: "rejected", reason, reject_kind: "schema", fabrication_signals: [] };
   }
   const approval = parsed.data;
   const now = options.now ?? /* @__PURE__ */ new Date();
@@ -21307,6 +21430,7 @@ function validateDevApproval(raw, options) {
     return {
       status: "rejected",
       reason: `dev_approval.timestamp is not a parseable date: ${approval.timestamp}`,
+      reject_kind: "schema",
       fabrication_signals: []
     };
   }
@@ -21316,6 +21440,7 @@ function validateDevApproval(raw, options) {
     return {
       status: "rejected",
       reason: `dev_approval.timestamp is older than ${skewSeconds}s skew tolerance (diff=${Math.round(diffMs / 1e3)}s)`,
+      reject_kind: "expired",
       fabrication_signals: []
     };
   }
@@ -21323,10 +21448,20 @@ function validateDevApproval(raw, options) {
     return {
       status: "rejected",
       reason: `dev_approval.timestamp is more than ${skewSeconds}s in the future (diff=${Math.round(-diffMs / 1e3)}s)`,
+      reject_kind: "expired",
       fabrication_signals: []
     };
   }
-  const { store, corrupt, absent } = loadStore(options.projectRoot);
+  const anchor3 = anchorFor(options.projectRoot);
+  if (anchor3.status === "unavailable") {
+    return {
+      status: "rejected",
+      reason: `dev_approval cannot be checked against the approvals already used, because ${anchor3.detail}`,
+      reject_kind: "anchor_unconfirmed",
+      fabrication_signals: []
+    };
+  }
+  const { store, corrupt, absent } = loadStore(storePathAt(anchor3.root));
   const signals = [];
   if (corrupt) signals.push("approvals_store_corrupt");
   const audit = consumedInAudit(options.projectRoot, options.auditConfig, approval);
@@ -21338,6 +21473,7 @@ function validateDevApproval(raw, options) {
     return {
       status: "rejected",
       reason: `dev_approval reused (action_scope='${approval.action_scope}', timestamp='${approval.timestamp}')`,
+      reject_kind: "reused",
       fabrication_signals: signals
     };
   }
@@ -21385,7 +21521,9 @@ function detectBurstPattern(store, now) {
   return false;
 }
 function recordConsumedApproval(approval, options) {
-  const path2 = resolveStorePath(options.projectRoot);
+  const anchor3 = anchorFor(options.projectRoot);
+  const path2 = storePathAt(anchor3.root);
+  if (anchor3.status === "unavailable") return { ok: false, path: path2, error: `nothing was recorded, because ${anchor3.detail}` };
   const now = options.now ?? /* @__PURE__ */ new Date();
   try {
     const auditPath = decideAuditPath(options.projectRoot, options.auditConfig).path;
@@ -21405,7 +21543,7 @@ function recordConsumedApproval(approval, options) {
   }
   try {
     ensureParentDir(path2);
-    const { store } = loadStore(options.projectRoot);
+    const { store } = loadStore(path2);
     store.entries.push({
       action_scope: approval.action_scope,
       timestamp: approval.timestamp,
@@ -27015,7 +27153,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve21) {
+function isRecursive(inst, stack, resolve22) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -32874,7 +33012,7 @@ var init_protocol = __esm({
               return;
             }
             const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-            await new Promise((resolve21) => setTimeout(resolve21, pollInterval));
+            await new Promise((resolve22) => setTimeout(resolve22, pollInterval));
             options?.signal?.throwIfAborted();
           }
         } catch (error2) {
@@ -32891,7 +33029,7 @@ var init_protocol = __esm({
        */
       request(request, resultSchema, options) {
         const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-        return new Promise((resolve21, reject2) => {
+        return new Promise((resolve22, reject2) => {
           const earlyReject = (error2) => {
             reject2(error2);
           };
@@ -32969,7 +33107,7 @@ var init_protocol = __esm({
               if (!parseResult.success) {
                 reject2(parseResult.error);
               } else {
-                resolve21(parseResult.data);
+                resolve22(parseResult.data);
               }
             } catch (error2) {
               reject2(error2);
@@ -33231,12 +33369,12 @@ var init_protocol = __esm({
           }
         } catch {
         }
-        return new Promise((resolve21, reject2) => {
+        return new Promise((resolve22, reject2) => {
           if (signal.aborted) {
             reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
             return;
           }
-          const timeoutId = setTimeout(resolve21, interval);
+          const timeoutId = setTimeout(resolve22, interval);
           signal.addEventListener("abort", () => {
             clearTimeout(timeoutId);
             reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -36262,7 +36400,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve21.call(this, root, ref);
+      let _sch = resolve22.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a4 = root.localRefs) === null || _a4 === void 0 ? void 0 : _a4[ref];
         const { schemaId } = this.opts;
@@ -36289,7 +36427,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve21(root, ref) {
+    function resolve22(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -37153,7 +37291,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve21(baseURI, relativeURI, options) {
+    function resolve22(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -37189,50 +37327,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize2(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative17, options, skipNormalization) {
+    function resolveComponent(base, relative18, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse5(serialize2(base, options), options);
-        relative17 = parse5(serialize2(relative17, options), options);
+        relative18 = parse5(serialize2(relative18, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative17.scheme) {
-        target.scheme = relative17.scheme;
-        target.userinfo = relative17.userinfo;
-        target.host = relative17.host;
-        target.port = relative17.port;
-        target.path = removeDotSegments(relative17.path || "");
-        target.query = relative17.query;
+      if (!options.tolerant && relative18.scheme) {
+        target.scheme = relative18.scheme;
+        target.userinfo = relative18.userinfo;
+        target.host = relative18.host;
+        target.port = relative18.port;
+        target.path = removeDotSegments(relative18.path || "");
+        target.query = relative18.query;
       } else {
-        if (relative17.userinfo !== void 0 || relative17.host !== void 0 || relative17.port !== void 0) {
-          target.userinfo = relative17.userinfo;
-          target.host = relative17.host;
-          target.port = relative17.port;
-          target.path = removeDotSegments(relative17.path || "");
-          target.query = relative17.query;
+        if (relative18.userinfo !== void 0 || relative18.host !== void 0 || relative18.port !== void 0) {
+          target.userinfo = relative18.userinfo;
+          target.host = relative18.host;
+          target.port = relative18.port;
+          target.path = removeDotSegments(relative18.path || "");
+          target.query = relative18.query;
         } else {
-          if (!relative17.path) {
+          if (!relative18.path) {
             target.path = base.path;
-            if (relative17.query !== void 0) {
-              target.query = relative17.query;
+            if (relative18.query !== void 0) {
+              target.query = relative18.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative17.path[0] === "/") {
-              target.path = removeDotSegments(relative17.path);
+            if (relative18.path[0] === "/") {
+              target.path = removeDotSegments(relative18.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative17.path;
+                target.path = "/" + relative18.path;
               } else if (!base.path) {
-                target.path = relative17.path;
+                target.path = relative18.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative17.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative18.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative17.query;
+            target.query = relative18.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -37240,7 +37378,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative17.fragment;
+      target.fragment = relative18.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -37544,7 +37682,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize: normalize2,
-      resolve: resolve21,
+      resolve: resolve22,
       resolveComponent,
       equal,
       serialize: serialize2,
@@ -41340,12 +41478,12 @@ var init_stdio2 = __esm({
         this.onclose?.();
       }
       send(message) {
-        return new Promise((resolve21) => {
+        return new Promise((resolve22) => {
           const json = serializeMessage(message);
           if (this._stdout.write(json)) {
-            resolve21();
+            resolve22();
           } else {
-            this._stdout.once("drain", resolve21);
+            this._stdout.once("drain", resolve22);
           }
         });
       }
@@ -43345,7 +43483,7 @@ var require_thread_stream = __commonJS({
     var { version: version3 } = require_package();
     var { EventEmitter } = __require("events");
     var { Worker } = __require("worker_threads");
-    var { join: join63 } = __require("path");
+    var { join: join64 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait();
     var {
@@ -43388,7 +43526,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join63(__dirname$1, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join64(__dirname$1, "lib", "worker.js");
       const worker = new Worker(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -43791,7 +43929,7 @@ var require_transport = __commonJS({
     init_esm_shims();
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join63, isAbsolute: isAbsolute13, sep: sep6 } = __require("path");
+    var { join: join64, isAbsolute: isAbsolute13, sep: sep6 } = __require("path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -43854,7 +43992,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join63(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join64(__dirname$1, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -43872,7 +44010,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline) {
-        target = bundlerOverrides["pino-worker"] || join63(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join64(__dirname$1, "worker.js");
         options.pipelines = [pipeline.map((dest) => {
           return {
             ...dest,
@@ -43894,7 +44032,7 @@ var require_transport = __commonJS({
           return origin;
         }
         if (origin === "pino/file") {
-          return join63(__dirname$1, "..", "file.js");
+          return join64(__dirname$1, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -44884,7 +45022,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join63 = ",";
+            let join64 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -44898,7 +45036,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join63 = `,
+                join64 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -44906,13 +45044,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join63;
+                res += join64;
               }
               const tmp = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join63}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join64}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -44933,7 +45071,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join63 = `,
+              join64 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -44947,13 +45085,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join63;
+                separator = join64;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join63;
+              separator = join64;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -44994,7 +45132,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join63 = ",";
+            let join64 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -45007,7 +45145,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join63 = `,
+                join64 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -45015,13 +45153,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join63;
+                res += join64;
               }
               const tmp = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join63}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join64}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -45034,7 +45172,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join63 = `,
+              join64 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -45043,7 +45181,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join63;
+                separator = join64;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -45101,20 +45239,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join64 = `,
+              const join65 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i2 = 0;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join64;
+                res2 += join65;
               }
               const tmp = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join64}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join65}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -45130,16 +45268,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join63 = `,
+            const join64 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join63, maximumBreadth);
+              res += stringifyTypedArray(value, join64, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join63;
+              separator = join64;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -45150,13 +45288,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join63;
+                separator = join64;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join63;
+              separator = join64;
             }
             if (separator !== "") {
               res = `
@@ -46163,15 +46301,23 @@ function textOrNull(path2) {
     return null;
   }
 }
-function effectiveAuditor(projectRoot, readHead2 = getFileAtHead) {
-  const top = worktreeTop(projectRoot);
+function assumedOn(because) {
+  return { enabled: true, tiers: [...AUDITOR_TIERS], local_only: true, require_eval: true, warnings: [`the auditor is taken as on, for every tier and with local_only and require_eval, because ${because}`] };
+}
+function effectiveAuditor(projectRoot, readHead2 = headFileReader) {
+  const place = worktreeTopOf(projectRoot);
+  if (place.state === "unknown") return assumedOn(unconfirmedDetail(place));
+  const top = place.top;
+  const atHead = readHead2(top);
   const found = [];
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const file = join(dir, ".rsct.json");
     const rel = relative(top, file).replace(/\\/g, "/");
     const copy = blockOf(jsonOf(textOrNull(file)));
     if (copy !== null) found.push({ block: copy, label: rel });
-    const head = blockOf(jsonOf(readHead2(top, rel)));
+    const committed = atHead(rel);
+    if (committed.state === "failed") return assumedOn(`git could not read ${rel} at HEAD${committed.said === null ? "" : ` \u2014 git said: "${committed.said}"`}`);
+    const head = blockOf(jsonOf(committed.state === "present" ? committed.text : null));
     if (head !== null) found.push({ block: head, label: `${rel} at HEAD` });
     if (relative(top, dir) === "" || dirname(dir) === dir) break;
   }
@@ -46198,7 +46344,9 @@ function auditorLoosening(before, after2) {
   return null;
 }
 function auditorCommitChange(projectRoot, paths, baseTree, tree, executor, strict) {
-  const top = worktreeTop(projectRoot);
+  const place = worktreeTopOf(projectRoot);
+  if (place.state === "unknown") return null;
+  const top = place.top;
   const files = [];
   const loosening = [];
   for (const path2 of paths) {
@@ -46331,14 +46479,24 @@ var init_auditor_definition = __esm({
     EMBEDDED_DEFINITION_SHA256 = definitionBodySha256(auditorDefinitionText("0"));
   }
 });
-function auditorStateDir(projectRoot) {
-  return join(anchorFor(projectRoot).root, ".rsct", "auditor");
-}
-function projectIdentity(projectRoot) {
+function auditorPlace(projectRoot) {
   const anchor3 = anchorFor(projectRoot);
+  if (anchor3.status === "unavailable") return { ok: false, reason: `the auditor state cannot be located, because ${anchor3.detail}` };
   const raw = canonicalPath(anchor3.identity ?? projectRoot).replace(/\\/g, "/").replace(/\/+$/, "");
   const comparable2 = process.platform === "win32" ? raw.toLowerCase() : raw;
-  return createHash("sha256").update(comparable2, "utf8").digest("hex");
+  return { ok: true, root: anchor3.root, dir: join(anchor3.root, ".rsct", "auditor"), project: createHash("sha256").update(comparable2, "utf8").digest("hex") };
+}
+function placeReason(projectRoot) {
+  const place = auditorPlace(projectRoot);
+  return place.ok ? "the auditor state was located" : place.reason;
+}
+function auditorStateDir(projectRoot) {
+  const place = auditorPlace(projectRoot);
+  return place.ok ? place.dir : null;
+}
+function projectIdentity(projectRoot) {
+  const place = auditorPlace(projectRoot);
+  return place.ok ? place.project : null;
 }
 function canonicalJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
@@ -46360,7 +46518,9 @@ function makeFolder(dir) {
   }
 }
 function ensureAuditorStateDir(projectRoot) {
-  return ensureAuditorFolder(auditorStateDir(projectRoot));
+  const place = auditorPlace(projectRoot);
+  if (!place.ok) throw new Error(place.reason);
+  return ensureAuditorFolder(place.dir);
 }
 function ensureAuditorFolder(dir) {
   mkdirSync(join(dir, ".."), { recursive: true });
@@ -46403,12 +46563,12 @@ function completeLength(file) {
     closeSync(fd);
   }
 }
-function signed(secret, projectRoot, type, specSlug, body2, now) {
+function signed(secret, project, type, specSlug, body2, now) {
   const unsigned = {
     v: 1,
     type,
     at: now.toISOString(),
-    project: projectIdentity(projectRoot),
+    project,
     secret_id: secret.id,
     spec_slug: specSlug,
     ...body2
@@ -46447,13 +46607,15 @@ function mirrorToAuditLog(projectRoot, record2) {
 function appendAuditorRecordWith(secret, projectRoot, type, specSlug, body2, now = /* @__PURE__ */ new Date()) {
   const clash = Object.keys(body2).find((k) => ENVELOPE.includes(k));
   if (clash !== void 0) return { ok: false, reason: `"${clash}" belongs to the record envelope` };
+  const place = auditorPlace(projectRoot);
+  if (!place.ok) return { ok: false, reason: place.reason };
   let dir;
   try {
-    dir = ensureAuditorStateDir(projectRoot);
+    dir = ensureAuditorFolder(place.dir);
   } catch (err2) {
     return { ok: false, reason: err2 instanceof Error ? err2.message : String(err2) };
   }
-  const record2 = signed(secret, projectRoot, type, specSlug, body2, now);
+  const record2 = signed(secret, place.project, type, specSlug, body2, now);
   const written = appendLine(dir, record2);
   if (!written.ok) return written;
   mirrorToAuditLog(projectRoot, record2);
@@ -46467,6 +46629,8 @@ function appendAuditorRecord(projectRoot, type, specSlug, body2, deps = {}) {
   return appendAuditorRecordWith(secret, projectRoot, type, specSlug, body2, deps.now ?? /* @__PURE__ */ new Date());
 }
 function restoreAuditorRecord(projectRoot, record2, deps = {}) {
+  const place = auditorPlace(projectRoot);
+  if (!place.ok) return { ok: false, reason: place.reason };
   if (!verifyAuditorRecord(projectRoot, record2, deps)) return { ok: false, reason: "the record does not carry a valid signature of this machine for this repository" };
   let dir;
   try {
@@ -46499,9 +46663,11 @@ function readLine(line2, secret, project) {
   return { kind: "own", record: parsed };
 }
 function verifyAuditorRecord(projectRoot, record2, deps = {}) {
+  const project = projectIdentity(projectRoot);
+  if (project === null) return false;
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), deps.now ?? /* @__PURE__ */ new Date());
   if (!secret.ok) return false;
-  return readLine(canonicalJson(record2), secret, projectIdentity(projectRoot)).kind === "own";
+  return readLine(canonicalJson(record2), secret, project).kind === "own";
 }
 function readRecordsFile(path2) {
   const read2 = readRegular(path2, MAX_RECORDS_BYTES);
@@ -46512,13 +46678,15 @@ function readRecordsFile(path2) {
 }
 function readAuditorRecords(projectRoot, deps = {}) {
   const out2 = { records: [], invalid: [], foreign: 0, partial: false, unreadable: null, misplaced: false };
-  const file = readRecordsFile(join(auditorStateDir(projectRoot), "records.jsonl"));
+  const place = auditorPlace(projectRoot);
+  if (!place.ok) return { ...out2, unreadable: place.reason };
+  const file = readRecordsFile(join(place.dir, "records.jsonl"));
   if (file.kind === "absent") return out2;
   if (file.kind === "misplaced") return { ...out2, unreadable: file.why, misplaced: true };
   if (file.kind === "failed") return { ...out2, unreadable: file.why };
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), deps.now ?? /* @__PURE__ */ new Date());
   if (!secret.ok) return { ...out2, unreadable: `the machine secret is not available (${secret.reason})` };
-  return parseRecordsText(file.text, secret, projectIdentity(projectRoot), out2);
+  return parseRecordsText(file.text, secret, place.project, out2);
 }
 function parseRecordsText(text3, secret, project, out2) {
   const lines3 = text3.split("\n");
@@ -46553,14 +46721,16 @@ function isolateAuditorRecords(projectRoot, deps = {}) {
   const now = deps.now ?? /* @__PURE__ */ new Date();
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), now);
   if (!secret.ok) return { ok: false, reason: `the machine secret is not available (${secret.reason})` };
+  const place = auditorPlace(projectRoot);
+  if (!place.ok) return { ok: false, reason: place.reason };
   let dir;
   try {
-    dir = ensureAuditorStateDir(projectRoot);
+    dir = ensureAuditorFolder(place.dir);
   } catch (err2) {
     return { ok: false, reason: err2 instanceof Error ? err2.message : String(err2) };
   }
   const path2 = join(dir, "records.jsonl");
-  const project = projectIdentity(projectRoot);
+  const project = place.project;
   let isolated = null;
   let marker = null;
   const written = writeLocked(dir, () => {
@@ -46581,7 +46751,7 @@ function isolateAuditorRecords(projectRoot, deps = {}) {
     const aside = asideName(path2, now);
     renameWithRetry(path2, aside);
     isolated = aside;
-    const record2 = signed(secret, projectRoot, "tampered", null, { what: "signature", path: "records.jsonl", isolated_to: aside.slice(dir.length + 1) }, now);
+    const record2 = signed(secret, project, "tampered", null, { what: "signature", path: "records.jsonl", isolated_to: aside.slice(dir.length + 1) }, now);
     writeFileSync(path2, [...kept, canonicalJson(record2)].map((l) => `${l}
 `).join(""), { encoding: "utf8", flag: "wx" });
     marker = record2;
@@ -46647,7 +46817,8 @@ function sha2562(text3) {
   return createHash("sha256").update(text3, "utf8").digest("hex");
 }
 function pendingDir(projectRoot) {
-  return join(auditorStateDir(projectRoot), "pending");
+  const dir = auditorStateDir(projectRoot);
+  return dir === null ? null : join(dir, "pending");
 }
 function pendingSha(pending) {
   return sha2562(canonicalJson(pending));
@@ -46711,7 +46882,9 @@ function pendingShape(value) {
 }
 function readPending(projectRoot, codeSha256) {
   if (!SHA_SHAPE.test(codeSha256)) return { state: "absent" };
-  const path2 = join(pendingDir(projectRoot), `${codeSha256}.json`);
+  const dir = pendingDir(projectRoot);
+  if (dir === null) return { state: "unreadable", reason: placeReason(projectRoot) };
+  const path2 = join(dir, `${codeSha256}.json`);
   const read2 = readRegular(path2, PENDING_BYTES_LIMIT);
   if (read2.kind === "absent") return { state: "absent" };
   if (read2.kind === "too_large") return { state: "unreadable", reason: "larger than 64 MB" };
@@ -46744,7 +46917,10 @@ function listed(home, dir) {
   }
 }
 function sweepPending(projectRoot, records, now) {
-  for (const name2 of listed(auditorStateDir(projectRoot), pendingDir(projectRoot))) {
+  const home = auditorStateDir(projectRoot);
+  const pending = pendingDir(projectRoot);
+  if (home === null || pending === null) return;
+  for (const name2 of listed(home, pending)) {
     const m = /^([0-9a-f]{64})\.json$/.exec(name2);
     if (m === null) continue;
     const state = codeState(records, m[1], now).state;
@@ -46764,8 +46940,10 @@ function sweepPending(projectRoot, records, now) {
   }
 }
 function pendingWrittenWithin(projectRoot, codeSha256, now) {
+  const dir = pendingDir(projectRoot);
+  if (dir === null) return true;
   try {
-    return now.getTime() - lstatSync(join(pendingDir(projectRoot), `${codeSha256}.json`)).mtimeMs <= SUBAGENT_TTL_MS;
+    return now.getTime() - lstatSync(join(dir, `${codeSha256}.json`)).mtimeMs <= SUBAGENT_TTL_MS;
   } catch {
     return true;
   }
@@ -46793,7 +46971,10 @@ function removeWaiting(projectRoot, codeSha256) {
 }
 function removePending(projectRoot, codeSha256) {
   if (!SHA_SHAPE.test(codeSha256)) return;
-  removeIn(auditorStateDir(projectRoot), pendingDir(projectRoot), `${codeSha256}.json`);
+  const home = auditorStateDir(projectRoot);
+  const pending = pendingDir(projectRoot);
+  if (home === null || pending === null) return;
+  removeIn(home, pending, `${codeSha256}.json`);
   removeWaiting(projectRoot, codeSha256);
 }
 function serializedLength(text3) {
@@ -46969,8 +47150,7 @@ function readHead(path2, max) {
     closeSync(fd);
   }
 }
-function agentFolders(projectRoot, home) {
-  const top = resolve(worktreeTop(projectRoot));
+function agentFolders(projectRoot, top, home) {
   const folders = [];
   let dir = resolve(canonicalPath(projectRoot));
   for (; ; ) {
@@ -46986,6 +47166,9 @@ function agentFolders(projectRoot, home) {
   return folders;
 }
 function checkAuditorDefinition(projectRoot, home) {
+  const place = worktreeTopOf(projectRoot);
+  if (place.state === "unknown") return { ok: false, detail: `RSCT cannot tell which folders may hold another ${SUBAGENT_NAME} definition, because ${unconfirmedDetail(place)}` };
+  const top = resolve(place.top);
   const official = join(projectRoot, ".claude", "agents", `${SUBAGENT_NAME}.md`);
   const read2 = readRegular(official, DEFINITION_BYTES_LIMIT);
   if (read2.kind === "absent") return { ok: false, detail: `.claude/agents/${SUBAGENT_NAME}.md is missing: run /rsct-setup` };
@@ -46995,7 +47178,7 @@ function checkAuditorDefinition(projectRoot, home) {
   if (found !== EMBEDDED_DEFINITION_SHA256) return { ok: false, detail: `.claude/agents/${SUBAGENT_NAME}.md is not the text this RSCT version ships: run /rsct-setup` };
   const budget = { left: DEFINITION_SCAN_LIMIT };
   const officialPath = resolve(join(canonicalPath(projectRoot), ".claude", "agents", `${SUBAGENT_NAME}.md`));
-  for (const folder3 of agentFolders(projectRoot, home)) {
+  for (const folder3 of agentFolders(projectRoot, top, home)) {
     const files = [];
     markdownFiles2(folder3, files, budget);
     for (const { path: file, target } of files) {
@@ -47499,34 +47682,35 @@ var init_database_switches = __esm({
 // src/tools/status.ts
 async function statusHandler(rawInput, deps = {}) {
   const input = statusInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const git2 = deps.gitStateOverride ?? readGitState(resolution.root);
-  const bootstrap = resolution.rsct_installed ? readThenStampBootstrap(resolution.root) : null;
-  const hints = buildStatusHints(resolution, git2);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const git2 = deps.gitStateOverride ?? readGitState(resolution2.root);
+  const bootstrap = resolution2.rsct_installed ? readThenStampBootstrap(resolution2.root) : null;
+  const hints = buildStatusHints(resolution2, git2);
   if (bootstrap) hints.push(...bootstrapHints(bootstrap));
-  const worktree = readWorktreeInfo(resolution.root);
+  const worktree = worktreeInfoFor(resolution2.root);
+  hints.push(...unconfirmedHints(resolution2.root));
   if (worktree.is_worktree) {
     hints.push(
       `Running in a linked git worktree${worktree.name ? ` ('${worktree.name}')` : ""} \u2014 RSCT phase-state and any plan-authorization token are this worktree's own; the audit log and the anti-reuse store are shared with the main worktree and its other linked worktrees (they resolve at the repository).`
     );
   }
-  const universe = getGovernedUniverse(resolution.config, resolution.root);
+  const universe = getGovernedUniverse(resolution2.config, resolution2.root);
   if (universe.hint) hints.push(universe.hint);
   if (universe.governanceHint) hints.push(universe.governanceHint);
-  const topology = detectTopology(resolution.config, resolution.root, {}, universe);
+  const topology = detectTopology(resolution2.config, resolution2.root, {}, universe);
   if (topology.hint) hints.push(topology.hint);
   applyUpdateMutations(input, deps.update, hints);
   hints.push(...getUpdateNotice(deps.update).hints);
-  if (resolution.rsct_installed) {
+  if (resolution2.rsct_installed) {
     const drift = getInstallDriftNotice({
-      projectRoot: resolution.root,
-      projectVersion: resolution.config?.rsct_version ?? null,
+      projectRoot: resolution2.root,
+      projectVersion: resolution2.config?.rsct_version ?? null,
       mcpVersion: MCP_VERSION
     });
     if (drift.hint) hints.push(drift.hint);
-    hints.push(...projectDocHints(resolution.root));
+    hints.push(...projectDocHints(resolution2.root));
   }
-  const switches = readDatabaseSwitches(resolution.root);
+  const switches = readDatabaseSwitches(resolution2.root);
   const off2 = [!switches.database ? "database_guard" : null, !switches.test ? "database_test_guard" : null].filter((k) => k !== null);
   if (off2.length > 0) {
     hints.push(
@@ -47535,14 +47719,14 @@ async function statusHandler(rawInput, deps = {}) {
   }
   return {
     mcp_server: { name: "rsct-mcp", version: MCP_VERSION },
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     project: {
-      root: resolution.root,
-      app_name: resolution.config?.app?.name ?? null,
-      org_slug: resolution.config?.app?.org ?? null,
-      rsct_version: resolution.config?.rsct_version ?? null,
-      protected_branches: resolution.rsct_installed ? effectiveProtectedList(resolution.config ?? void 0).list : [],
-      test_framework: resolution.config?.test_framework ?? null
+      root: resolution2.root,
+      app_name: resolution2.config?.app?.name ?? null,
+      org_slug: resolution2.config?.app?.org ?? null,
+      rsct_version: resolution2.config?.rsct_version ?? null,
+      protected_branches: resolution2.rsct_installed ? effectiveProtectedList(resolution2.config ?? void 0).list : [],
+      test_framework: resolution2.config?.test_framework ?? null
     },
     git: git2,
     worktree,
@@ -47629,15 +47813,15 @@ function bootstrapHints(refresh) {
   if (writeHint) hints.push(writeHint);
   return hints;
 }
-function buildStatusHints(resolution, git2) {
+function buildStatusHints(resolution2, git2) {
   const hints = [];
-  if (!resolution.rsct_installed) {
+  if (!resolution2.rsct_installed) {
     hints.push(
       "No .rsct.json found in this project \u2014 rsct-mcp tools are available but project-level governance is not configured. Suggest running /rsct-setup to initialize."
     );
     return hints;
   }
-  const protected_branches = effectiveProtectedList(resolution.config ?? void 0).list;
+  const protected_branches = effectiveProtectedList(resolution2.config ?? void 0).list;
   if (git2.available && git2.branch && protected_branches.includes(git2.branch)) {
     hints.push(
       `Working on the protected branch '${git2.branch}' needs a derived branch (feat/, fix/, chore/, docs/) for any mutating work \u2014 confirm with the dev before proposing changes.`
@@ -47648,7 +47832,7 @@ function buildStatusHints(resolution, git2) {
       "Working tree has uncommitted changes \u2014 surface them in the next plan/spec phase so they are not lost."
     );
   }
-  if (!resolution.config?.test_framework) {
+  if (!resolution2.config?.test_framework) {
     hints.push(
       "No test_framework recorded in .rsct.json \u2014 the testing strategy needs explicit dev input until detected."
     );
@@ -47662,6 +47846,7 @@ var init_status = __esm({
     init_v3();
     init_project_root();
     init_git();
+    init_repo_anchor();
     init_branch_protection();
     init_phase_scope();
     init_version();
@@ -48421,12 +48606,12 @@ function splitKey(key) {
     name: key.slice(last + 1).toLowerCase()
   };
 }
-function isProgramKey(key, value, scope) {
+function isProgramKey(key, value, scope2) {
   const { section, subsection, name: name2 } = splitKey(key);
   const v = value ?? "";
   switch (section) {
     case "core":
-      if (name2 === "fsmonitor") return scope === "remote" && !BOOLEAN_WORDS.has(v.trim().toLowerCase());
+      if (name2 === "fsmonitor") return scope2 === "remote" && !BOOLEAN_WORDS.has(v.trim().toLowerCase());
       return CORE_PROGRAM_KEYS.has(name2);
     case "filter":
       return FILTER_KEYS.has(name2);
@@ -48449,14 +48634,14 @@ function isProgramKey(key, value, scope) {
       return false;
   }
 }
-function configEntry(entry, scope, scopeKey) {
+function configEntry(entry, scope2, scopeKey) {
   const { section } = splitKey(entry.key);
   const value = entry.value ?? "";
   const valueShown = section === "credential" ? credentialShown(value) : shown(value);
-  const where = scope === "remote" ? "local remote " : "";
+  const where = scope2 === "remote" ? "local remote " : "";
   return {
     scopeKey,
-    identity: digest("config", scope, entry.key.toLowerCase(), value),
+    identity: digest("config", scope2, entry.key.toLowerCase(), value),
     label: `${where}config ${shown(entry.key)} = ${specLabel(`"${valueShown}"`)} (${specLabel(entry.origin)})`
   };
 }
@@ -48476,7 +48661,7 @@ function addressEntry(remote, url, scopeKey) {
   const address = maskUrl(url);
   return { scopeKey, identity: digest("universe-address", address), label: `address ${specLabel(`"${address}"`)} (remote ${specLabel(`"${remote}"`)}${via})` };
 }
-function hookEntries2(hooksDir, scope, scopeKey) {
+function hookEntries2(hooksDir, scope2, scopeKey) {
   let names2;
   try {
     names2 = readdirSync(hooksDir);
@@ -48484,7 +48669,7 @@ function hookEntries2(hooksDir, scope, scopeKey) {
     const code = err2.code;
     return code === "ENOENT" || code === "ENOTDIR" ? [] : null;
   }
-  const where = scope === "remote" ? "local remote " : "";
+  const where = scope2 === "remote" ? "local remote " : "";
   const entries = [];
   for (const name2 of names2.sort()) {
     if (name2.endsWith(".sample")) continue;
@@ -48494,7 +48679,7 @@ function hookEntries2(hooksDir, scope, scopeKey) {
         const target = readlinkSync(path2);
         entries.push({
           scopeKey,
-          identity: digest("hook", scope, name2, "dangling", target),
+          identity: digest("hook", scope2, name2, "dangling", target),
           label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix2(path2))}, a link to the missing ${specLabel(posix2(target))})`
         });
         continue;
@@ -48505,7 +48690,7 @@ function hookEntries2(hooksDir, scope, scopeKey) {
       const hash = createHash("sha256").update(readFileSync(path2)).digest("hex");
       entries.push({
         scopeKey,
-        identity: digest("hook", scope, name2, hash, executable ? "executable" : "not executable"),
+        identity: digest("hook", scope2, name2, hash, executable ? "executable" : "not executable"),
         label: `${where}hook ${specLabel(`"${name2}"`)} (${specLabel(posix2(path2))}, sha256 ${hash.slice(0, HASH_SHOWN)}${executable ? "" : ", not executable"})`
       });
     } catch {
@@ -48518,7 +48703,7 @@ function scopeKeyOf(gitDir) {
   const canonical2 = posix2(canonicalPath(gitDir)).replace(/\/+$/, "");
   return CASE_BLIND3 ? canonical2.toLowerCase() : canonical2;
 }
-function readRepository(cwd2, executor, scope, gitDir) {
+function readRepository(cwd2, executor, scope2, gitDir) {
   const where = specLabel(posix2(gitDir ?? cwd2));
   const pin = gitDir !== void 0 ? ["--git-dir", gitDir] : [];
   const rev = executor(cwd2, [...pin, "rev-parse", "--git-dir", "--git-path", "hooks"]);
@@ -48529,12 +48714,12 @@ function readRepository(cwd2, executor, scope, gitDir) {
   const realCwd = canonicalPath(cwd2);
   const gitFolder = isAbsolute(lines3[0]) ? lines3[0] : resolve(realCwd, lines3[0]);
   const scopeKey = scopeKeyOf(gitFolder);
-  const hooksDir = isAbsolute(lines3[1]) ? lines3[1] : resolve(scope === "remote" ? gitFolder : realCwd, lines3[1]);
-  const hooks = hookEntries2(hooksDir, scope, scopeKey);
+  const hooksDir = isAbsolute(lines3[1]) ? lines3[1] : resolve(scope2 === "remote" ? gitFolder : realCwd, lines3[1]);
+  const hooks = hookEntries2(hooksDir, scope2, scopeKey);
   if (hooks === null) return { ok: false, reason: `the hooks folder ${specLabel(posix2(hooksDir))} or a file in it could not be read` };
   const entries = [
     ...hooks,
-    ...parseConfigList(config2.stdout).filter((e) => isProgramKey(e.key, e.value, scope)).map((e) => configEntry(e, scope, scopeKey))
+    ...parseConfigList(config2.stdout).filter((e) => isProgramKey(e.key, e.value, scope2)).map((e) => configEntry(e, scope2, scopeKey))
   ];
   return { ok: true, scopeKey, gitFolder, hooksDir, entries };
 }
@@ -48836,8 +49021,8 @@ function readGitPrograms(projectRoot, executor, targets) {
 function readProgramsBaseline(projectRoot, auditConfig) {
   let raw;
   try {
-    const path2 = decideAuditPath(projectRoot, auditConfig).path;
-    if (!existsSync(path2)) return null;
+    const path2 = readableAuditPath(projectRoot, auditConfig);
+    if (path2 === null || !existsSync(path2)) return null;
     raw = readFileSync(path2, "utf8");
   } catch {
     return null;
@@ -49168,7 +49353,7 @@ function listPrograms(view, executor, use) {
   if (!read2.ok) return read2;
   return { ok: true, entries: [addressEntry(view.remote.name, view.remote.url, view.key), ...read2.entries], hookNames: read2.hookNames };
 }
-function failureOf(outcome) {
+function failureOf2(outcome) {
   if (outcome.timedOut) return { failure: "timeout", reason: `the fetch did not finish in ${UNIVERSE_SYNC_TIMEOUT_MS / 1e3} s` };
   if (DENIED.test(outcome.stderr)) return { failure: "denied", reason: `its remote refused access (${said2(outcome.stderr, DENIED)})` };
   if (OFFLINE.test(outcome.stderr)) return { failure: "offline", reason: `its remote could not be reached (${said2(outcome.stderr, OFFLINE)})` };
@@ -49204,7 +49389,7 @@ function fetchUniverse(view, hookNames, executor, fetcher = defaultUniverseFetch
     }
     if (!outcome.timedOut && withHead && NO_REMOTE_HEAD.test(outcome.stderr)) withHead = false;
     else if (!outcome.timedOut && !prune && REF_LOCKED.test(outcome.stderr)) prune = true;
-    else return failureOf(outcome);
+    else return failureOf2(outcome);
   }
 }
 function syncUniverse(view, record2, context) {
@@ -49336,7 +49521,9 @@ function auditorContext(projectRoot, home) {
   const machine = auditorMachineState(home);
   if (machine.state !== "approved") hints.push(`Auditor on for this project (tiers ${project.tiers.join(", ")}); ${MACHINE_HINTS[machine.state]}.`);
   if (machine.removed_at !== null && machine.state === "unconfigured") hints.push(`The auditor configuration of this machine was removed (at ${machine.removed_at}).`);
-  const notices = readAuditorNotices(projectIdentity(projectRoot), home);
+  const repository = projectIdentity(projectRoot);
+  if (repository === null) hints.push(`The auditor notices of this repository are not known: ${placeReason(projectRoot)}.`);
+  const notices = repository === null ? [] : readAuditorNotices(repository, home);
   const recent = notices.slice(-NOTICES_SHOWN);
   const bySubagent = notices.filter((n) => n.kind !== "tampered" && n.level === 2);
   const falls = notices.filter((n) => n.kind !== "tampered" && n.level !== 2);
@@ -49351,7 +49538,7 @@ function auditorContext(projectRoot, home) {
     hints.push(`\u26A0 RSCT found the auditor state of this repository changed by hand ${tampered.length} time(s) (${[...new Set(tampered.map((n) => n.cause))].join(", ")}) and set it aside; what it allowed was dropped, and the roles run again.`);
   }
   return {
-    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at, level_changes: recent, level_changes_total: notices.length },
+    block: { enabled: true, tiers: [...project.tiers], local_only: project.local_only, require_eval: project.require_eval, warnings: project.warnings, machine: machine.state, removed_at: machine.removed_at, level_changes: recent, level_changes_total: repository === null ? null : notices.length },
     hints
   };
 }
@@ -49430,21 +49617,21 @@ function notionLinkHint(universe, projectRoot) {
 }
 async function loadContextHandler(rawInput) {
   const input = loadContextInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const git2 = readGitState(resolution.root);
-  const active_plan = findActivePlan(resolution.root);
-  const active_phase = buildActivePhase(resolution.root);
-  const decisionsSnapshot = readDecisions(resolution.root);
-  const roadmap = readRoadmap(resolution.root);
-  const knowledge = readKnowledgeIndex(resolution.root);
-  const bootstrap = resolution.rsct_installed ? readThenStampBootstrap(resolution.root, { clearStale: true }) : null;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const git2 = readGitState(resolution2.root);
+  const active_plan = findActivePlan(resolution2.root);
+  const active_phase = buildActivePhase(resolution2.root);
+  const decisionsSnapshot = readDecisions(resolution2.root);
+  const roadmap = readRoadmap(resolution2.root);
+  const knowledge = readKnowledgeIndex(resolution2.root);
+  const bootstrap = resolution2.rsct_installed ? readThenStampBootstrap(resolution2.root, { clearStale: true }) : null;
   const excerptCount = input.decisions_excerpt_count;
   const recent_premises = decisionsSnapshot.premises.slice(-excerptCount).reverse();
   const recent_adrs = decisionsSnapshot.adrs.slice(-excerptCount).reverse();
-  const universe = getGovernedUniverse(resolution.config, resolution.root);
-  const topology = detectTopology(resolution.config, resolution.root, {}, universe);
+  const universe = getGovernedUniverse(resolution2.config, resolution2.root);
+  const topology = detectTopology(resolution2.config, resolution2.root, {}, universe);
   const next_action_hints = buildHints({
-    resolution,
+    resolution: resolution2,
     git: git2,
     active_plan,
     active_phase,
@@ -49452,69 +49639,69 @@ async function loadContextHandler(rawInput) {
     decisions: decisionsSnapshot
   });
   if (bootstrap) next_action_hints.push(...bootstrapHints2(bootstrap));
-  if (resolution.rsct_installed) next_action_hints.push(...roadmapHints(roadmap));
+  if (resolution2.rsct_installed) next_action_hints.push(...roadmapHints(roadmap));
   if (universe.hint) next_action_hints.push(universe.hint);
   if (universe.governanceHint) next_action_hints.push(universe.governanceHint);
-  const notionLink = notionLinkHint(universe, resolution.root);
+  const notionLink = notionLinkHint(universe, resolution2.root);
   if (notionLink !== null) next_action_hints.push(notionLink);
-  if (resolution.rsct_installed && universe.block.available && universe.block.local_path !== null) {
-    const reminder = syncReminder(resolution.root, resolution.config, universe.block.local_path);
+  if (resolution2.rsct_installed && universe.block.available && universe.block.local_path !== null) {
+    const reminder = syncReminder(resolution2.root, resolution2.config, universe.block.local_path);
     if (reminder !== null) next_action_hints.push(reminder);
   }
   if (topology.hint) next_action_hints.push(topology.hint);
-  if (resolution.rsct_installed && active_plan?.branch && git2.branch !== active_plan.branch) {
+  if (resolution2.rsct_installed && active_plan?.branch && git2.branch !== active_plan.branch) {
     const disposition = readPlanDisposition(
-      readPhaseState(resolution.root).state,
+      readPhaseState(resolution2.root).state,
       active_plan.slug
     );
     if (!disposition) {
-      const mainline = resolution.config?.protected_branches?.[0] ?? "main";
-      if (active_plan.branch !== mainline && gitBranchMerged(resolution.root, active_plan.branch, mainline)) {
+      const mainline = resolution2.config?.protected_branches?.[0] ?? "main";
+      if (active_plan.branch !== mainline && gitBranchMerged(resolution2.root, active_plan.branch, mainline)) {
         next_action_hints.push(
           `\u2139 Plan '${active_plan.slug}' (branch '${active_plan.branch}') appears merged into '${mainline}' with no recorded disposition \u2014 run rsct_plan_dispose({ plan_slug: '${active_plan.slug}', decision: 'keep'|'delete' }) to confirm and get the cleanup advisory.`
         );
       }
     }
   }
-  if (resolution.rsct_installed) {
+  if (resolution2.rsct_installed) {
     const drift = getInstallDriftNotice({
-      projectRoot: resolution.root,
-      projectVersion: resolution.config?.rsct_version ?? null,
+      projectRoot: resolution2.root,
+      projectVersion: resolution2.config?.rsct_version ?? null,
       mcpVersion: MCP_VERSION2
     });
     if (drift.hint) next_action_hints.push(drift.hint);
     if (drift.severity === "security") {
       appendAuditEntry(
-        resolution.root,
+        resolution2.root,
         {
           event: "install.drift_detected",
           tool: "rsct_load_context",
-          project_version: resolution.config?.rsct_version ?? null,
+          project_version: resolution2.config?.rsct_version ?? null,
           mcp_version: MCP_VERSION2,
           severity: drift.severity,
           affected_components: drift.affected_components
         },
-        resolution.config?.audit
+        resolution2.config?.audit
       );
     }
   }
-  const sessionMemory = memoryEnabled(resolution.config) ? summarizeSessionMemory(resolution.root, resolution.config, /* @__PURE__ */ new Date()) : null;
+  const sessionMemory = memoryEnabled(resolution2.config) ? summarizeSessionMemory(resolution2.root, resolution2.config, /* @__PURE__ */ new Date()) : null;
   if (sessionMemory !== null) next_action_hints.push(...sessionMemoryHints(sessionMemory));
-  if (resolution.config?.memory?.unreadable === true) {
+  if (resolution2.config?.memory?.unreadable === true) {
     next_action_hints.push('\u26A0 "memory" in .rsct.json is not {"enabled": true} or {"enabled": false}, so the project memory is off. The developer has to fix it by hand.');
   }
-  const auditor = resolution.rsct_installed ? auditorContext(resolution.root) : { block: null, hints: [] };
+  const auditor = resolution2.rsct_installed ? auditorContext(resolution2.root) : { block: null, hints: [] };
   next_action_hints.push(...auditor.hints);
   return {
     mcp_server: { name: "rsct-mcp", version: MCP_VERSION2 },
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     project: {
-      root: resolution.root,
-      app_name: resolution.config?.app?.name ?? null,
-      org_slug: resolution.config?.app?.org ?? null,
-      rsct_version: resolution.config?.rsct_version ?? null,
-      protected_branches: resolution.rsct_installed ? effectiveProtectedList(resolution.config ?? void 0).list : [],
-      test_framework: resolution.config?.test_framework ?? null
+      root: resolution2.root,
+      app_name: resolution2.config?.app?.name ?? null,
+      org_slug: resolution2.config?.app?.org ?? null,
+      rsct_version: resolution2.config?.rsct_version ?? null,
+      protected_branches: resolution2.rsct_installed ? effectiveProtectedList(resolution2.config ?? void 0).list : [],
+      test_framework: resolution2.config?.test_framework ?? null
     },
     git: git2,
     active_plan,
@@ -49581,7 +49768,7 @@ function bootstrapHints2(refresh) {
   return hints;
 }
 function buildHints({
-  resolution,
+  resolution: resolution2,
   git: git2,
   active_plan,
   active_phase,
@@ -49589,13 +49776,13 @@ function buildHints({
   decisions
 }) {
   const hints = [];
-  if (!resolution.rsct_installed) {
+  if (!resolution2.rsct_installed) {
     hints.push(
       "Project is not rsct-managed yet \u2014 recommend `/rsct-setup` before applying the RSCT workflow."
     );
     return hints;
   }
-  const protected_branches = effectiveProtectedList(resolution.config ?? void 0).list;
+  const protected_branches = effectiveProtectedList(resolution2.config ?? void 0).list;
   if (git2.available && git2.branch && protected_branches.includes(git2.branch)) {
     hints.push(
       `On the protected branch '${git2.branch}' \u2014 mutating git ops need a per-action OK; suggest deriving a branch before the code phase.`
@@ -50628,17 +50815,17 @@ var init_decision_scope = __esm({
 // src/tools/get-decisions.ts
 async function getDecisionsHandler(rawInput) {
   const input = getDecisionsInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const snapshot = readDecisions(resolution.root);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const snapshot = readDecisions(resolution2.root);
   const all = [...snapshot.premises, ...snapshot.adrs];
   const filtered = applyFilter(all, input.filter);
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     decisions_file: { exists: snapshot.exists, path: snapshot.path },
     total: all.length,
     filtered_count: filtered.length,
     decisions: filtered,
-    hints: [...buildHints2(snapshot, input.filter, filtered.length), ...appliesToFileHints(resolution.root, snapshot)]
+    hints: [...buildHints2(snapshot, input.filter, filtered.length), ...appliesToFileHints(resolution2.root, snapshot)]
   };
 }
 function appliesToFileHints(projectRoot, snapshot) {
@@ -50744,13 +50931,13 @@ var init_get_decisions = __esm({
 // src/tools/get-knowledge.ts
 async function getKnowledgeHandler(rawInput) {
   const input = getKnowledgeInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const index = readKnowledgeIndex(resolution.root);
-  const file = readKnowledgeFile(resolution.root, input.category);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const index = readKnowledgeIndex(resolution2.root);
+  const file = readKnowledgeFile(resolution2.root, input.category);
   const isCanonical = KNOWN_CATEGORIES.includes(input.category);
   const sections = filterSectionsByQuery(file.sections, input.query);
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     category: input.category,
     is_canonical_category: isCanonical,
     file: { exists: file.exists, path: file.path },
@@ -50760,7 +50947,7 @@ async function getKnowledgeHandler(rawInput) {
     sections,
     available_categories: index.categories_present,
     hints: buildHints3({
-      rsctInstalled: resolution.rsct_installed,
+      rsctInstalled: resolution2.rsct_installed,
       category: input.category,
       isCanonical,
       fileExists: file.exists,
@@ -50952,12 +51139,12 @@ function parseEnvFileAt(projectRoot, relPath) {
   } catch {
     return null;
   }
-  const basename9 = relPath.split("/").pop() ?? relPath;
-  const isProperties = /\.properties$/i.test(basename9);
-  const isEnv = /^\.env/.test(basename9);
+  const basename10 = relPath.split("/").pop() ?? relPath;
+  const isProperties = /\.properties$/i.test(basename10);
+  const isEnv = /^\.env/.test(basename10);
   if (!isProperties && !isEnv) return null;
   const format = isProperties ? "properties" : "env";
-  const profile = isProperties ? getProfileFromBasename(basename9) : null;
+  const profile = isProperties ? getProfileFromBasename(basename10) : null;
   const entries = isProperties ? parseProperties(content) : parseDotEnv(content);
   return { path: relPath, format, profile, entries };
 }
@@ -51096,23 +51283,23 @@ var init_infrastructure = __esm({
 // src/tools/get-environments.ts
 async function getEnvironmentsHandler(rawInput) {
   const input = getEnvironmentsInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const hints = [];
-  if (!resolution.rsct_installed) {
+  if (!resolution2.rsct_installed) {
     hints.push(
       "Project is not rsct-managed \u2014 env discovery still runs but results may be incomplete. Run /rsct-setup before relying on this tool."
     );
   }
   const result = {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     scope: input.scope,
     hints
   };
   if (input.scope === "profiles" || input.scope === "all") {
-    result.profiles = collectProfiles(resolution.root, hints);
+    result.profiles = collectProfiles(resolution2.root, hints);
   }
   if (input.scope === "infrastructure" || input.scope === "all") {
-    result.infrastructure = collectInfrastructure(resolution.root, hints);
+    result.infrastructure = collectInfrastructure(resolution2.root, hints);
   }
   return result;
 }
@@ -51271,10 +51458,10 @@ var init_architecture = __esm({
 // src/tools/get-architecture.ts
 async function getArchitectureHandler(rawInput) {
   const input = getArchitectureInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const hints = [];
   const result = {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     scope: input.scope,
     module_name: input.module_name ?? null,
     hints
@@ -51283,7 +51470,7 @@ async function getArchitectureHandler(rawInput) {
   const wantsModules = input.scope === "module" || input.scope === "all";
   const wantsImpact = input.scope === "impact" || input.scope === "all";
   if (wantsOverview) {
-    const overview = readArchitectureOverview(resolution.root);
+    const overview = readArchitectureOverview(resolution2.root);
     result.overview = overview;
     if (!overview.exists) {
       hints.push(
@@ -51297,19 +51484,19 @@ async function getArchitectureHandler(rawInput) {
   }
   if (wantsModules) {
     result.modules = applyNameFilter(
-      readArchitectureModules(resolution.root, "modules"),
+      readArchitectureModules(resolution2.root, "modules"),
       input.module_name
     );
     surfaceFilterHints(hints, "modules", result.modules, input.module_name);
   }
   if (wantsImpact) {
     result.impacts = applyNameFilter(
-      readArchitectureModules(resolution.root, "impact"),
+      readArchitectureModules(resolution2.root, "impact"),
       input.module_name
     );
     surfaceFilterHints(hints, "impacts", result.impacts, input.module_name);
   }
-  if (!resolution.rsct_installed) {
+  if (!resolution2.rsct_installed) {
     hints.unshift(
       "Project is not rsct-managed \u2014 architecture docs likely absent. Run /rsct-setup before relying on this tool."
     );
@@ -51383,16 +51570,16 @@ var init_get_architecture = __esm({
 });
 
 // src/tools/get-universe.ts
-function resolveRequestedSlugs(scope, doc, index) {
-  if (scope === "index") return ["INDEX"];
+function resolveRequestedSlugs(scope2, doc, index) {
+  if (scope2 === "index") return ["INDEX"];
   const governance = doc ? index.docs.includes(doc) ? [doc] : [] : index.docs;
-  if (scope === "all") return ["INDEX", ...governance];
+  if (scope2 === "all") return ["INDEX", ...governance];
   return governance;
 }
 async function getUniverseHandler(rawInput, deps = {}) {
   const input = getUniverseInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const { block: block2, governance } = getGovernedUniverse(resolution.config, resolution.root);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const { block: block2, governance } = getGovernedUniverse(resolution2.config, resolution2.root);
   const hints = [];
   if (governance !== null && governance.source !== "universe") {
     if (!block2.available && block2.note) hints.push(`${block2.note}.`);
@@ -51417,7 +51604,7 @@ async function getUniverseHandler(rawInput, deps = {}) {
     }
     hints.push(...governance.notes);
     const out2 = fitNotionOutput({
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       universe_available: block2.available,
       universe_path: block2.local_path,
       universe_note: block2.note,
@@ -51429,13 +51616,13 @@ async function getUniverseHandler(rawInput, deps = {}) {
       hints,
       ...notion !== void 0 ? { notion } : {}
     });
-    if (audit !== null && out2.notion !== void 0 && resolution.rsct_installed) {
-      appendAuditEntry(resolution.root, { ...audit, read: out2.notion.read, text_complete: out2.notion.text_complete }, resolution.config?.audit);
+    if (audit !== null && out2.notion !== void 0 && resolution2.rsct_installed) {
+      appendAuditEntry(resolution2.root, { ...audit, read: out2.notion.read, text_complete: out2.notion.text_complete }, resolution2.config?.audit);
     }
     return out2;
   }
   if (!block2.available || !block2.local_path) {
-    const inNotion = unlinkedGovernanceHint(projectUniverseLink(resolution.root));
+    const inNotion = unlinkedGovernanceHint(projectUniverseLink(resolution2.root));
     if (block2.note) hints.push(`${block2.note}.`);
     if (inNotion !== null) {
       hints.push(inNotion);
@@ -51446,7 +51633,7 @@ async function getUniverseHandler(rawInput, deps = {}) {
     }
     if (governance !== null && governance.shown) hints.push(...governance.notes);
     return {
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       universe_available: false,
       universe_path: block2.local_path,
       universe_note: block2.note,
@@ -51487,7 +51674,7 @@ async function getUniverseHandler(rawInput, deps = {}) {
     );
   }
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     universe_available: true,
     universe_path: block2.local_path,
     universe_note: block2.note,
@@ -51562,11 +51749,16 @@ function gateDialogFooter(projectRoot, config2) {
 ${repositoryDialogLine(projectRoot)}${notice ? `
 ${specLabel(notice, DIALOG_UNCUT)}` : ""}`;
 }
+function unconfirmedAnchorReason(projectRoot, action) {
+  const anchor3 = anchorFor(projectRoot);
+  if (anchor3.status !== "unavailable") return null;
+  return `RSCT refuses this ${action}, because ${anchor3.detail}. Without the repository, RSCT can neither check an approval against the ones already used nor find the audit log: fix git and ask again. Nothing was changed and no dialog was shown.`;
+}
 function anchorHints(projectRoot, auditConfig) {
   const hints = [];
   const anchor3 = anchorFor(projectRoot);
   if (anchor3.detail !== null && anchor3.status !== "not-applicable") {
-    hints.push(`\u2139 ${anchor3.detail}`);
+    hints.push(`\u2139 ${anchor3.detail}`, ...trustHint(anchor3.cause));
   }
   const decision = decideAuditPath(projectRoot, auditConfig);
   if (decision.escaped !== null) {
@@ -51612,7 +51804,7 @@ async function gateRequest(opts) {
     return {
       status: "rejected",
       reason: validation.reason,
-      reject_kind: inferRejectKind(validation.reason),
+      reject_kind: validation.reject_kind,
       fabrication_signals: validation.fabrication_signals
     };
   }
@@ -51708,12 +51900,12 @@ function signalReason(signal, opts) {
 function withFabricationWarning(opts, signals, actionScope) {
   if (signals.length === 0) return opts.dialog;
   const warning = `\u26A0 This approval looks auto-generated: ${signals.map((s) => signalReason(s, opts)).join("; ")}.`;
-  const scope = signals.includes("scope_mismatch") ? `
+  const scope2 = signals.includes("scope_mismatch") ? `
 
 Agent's action_scope: "${specLabel(actionScope)}"` : "";
   return { ...opts.dialog, message: `${warning}
 
-${opts.dialog.message}${scope}` };
+${opts.dialog.message}${scope2}` };
 }
 function dialogFailed(dialog, signals, tail) {
   return {
@@ -51722,11 +51914,6 @@ function dialogFailed(dialog, signals, tail) {
     reject_kind: "dialog_failed",
     fabrication_signals: signals
   };
-}
-function inferRejectKind(reason) {
-  if (reason.includes("reused")) return "reused";
-  if (reason.includes("skew") || reason.includes("future")) return "expired";
-  return "schema";
 }
 var init_request_gate = __esm({
   "src/lib/request-gate.ts"() {
@@ -51888,9 +52075,9 @@ function entryHints(entry) {
 }
 async function universeSyncHandler(rawInput, internal = {}) {
   const input = universeSyncInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const executor = internal.gitExecutor ?? defaultGitExecutor;
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
   const now = internal.now ?? /* @__PURE__ */ new Date();
@@ -51907,7 +52094,7 @@ async function universeSyncHandler(rawInput, internal = {}) {
   const notes = [];
   const { views, declared } = viewUniverses(context, records);
   const done = (status2, more = {}) => ({
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     status: status2,
     reject_kind: null,
     reason: null,
@@ -52247,20 +52434,20 @@ var init_impact_scope = __esm({
 });
 async function getTopologyHandler(rawInput) {
   const input = getTopologyInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const appName = resolution.config?.app?.name ?? null;
-  const { block: block2, universe_root, hint } = detectTopology(resolution.config, resolution.root);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const appName = resolution2.config?.app?.name ?? null;
+  const { block: block2, universe_root, hint } = detectTopology(resolution2.config, resolution2.root);
   const contracts = readContracts(universe_root);
   const produced = contractsProducedBy(contracts, appName);
   const consumed = contractsConsumedBy(contracts, appName);
   const hints = [];
-  if (!resolution.rsct_installed) {
+  if (!resolution2.rsct_installed) {
     hints.push(
       "No .rsct.json in this project \u2014 run /rsct-setup. Topology detection + contract enforcement need an rsct-managed project."
     );
   }
   if (hint) hints.push(hint);
-  if (resolution.rsct_installed && block2.confirmed_mode === null) {
+  if (resolution2.rsct_installed && block2.confirmed_mode === null) {
     hints.push(
       `Topology not yet confirmed (inferred '${block2.inferred_mode}', confidence ${block2.confidence}). Run /rsct-setup to confirm + persist it \u2014 the contract gate stays OFF until a 'multi-repo' mode is confirmed.`
     );
@@ -52331,18 +52518,18 @@ async function getTopologyHandler(rawInput) {
     }
   }
   if (contracts.note) hints.push(`contracts.json: ${contracts.note}.`);
-  const pathsCheck = input.paths === void 0 ? void 0 : checkPaths(resolution.root, resolution.config, input.paths);
+  const pathsCheck = input.paths === void 0 ? void 0 : checkPaths(resolution2.root, resolution2.config, input.paths);
   if (pathsCheck !== void 0) hints.push(describePathsCheck(pathsCheck));
   if (pathsCheck !== void 0 && input.impact !== true) {
     hints.push("Pass impact: true to also list the files that import these paths and the impact docs bound to them.");
   }
-  const pathsImpact = input.impact === true && input.paths !== void 0 ? impactOfPaths(resolution.root, input.paths) : void 0;
+  const pathsImpact = input.impact === true && input.paths !== void 0 ? impactOfPaths(resolution2.root, input.paths) : void 0;
   if (input.impact === true && input.paths === void 0) {
     hints.push("impact: true needs paths: pass the files you plan to change. No import walk ran.");
   }
   if (pathsImpact !== void 0) hints.push(describePathsImpact(pathsImpact));
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     app_name: appName,
     universe_available: block2.signals.universe_available,
     universe_path: universe_root,
@@ -52780,9 +52967,9 @@ var init_onboarding_detect = __esm({
 // src/tools/detect-onboarding.ts
 async function detectOnboardingHandler(rawInput) {
   const input = detectOnboardingInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const detection = detectOnboarding(resolution.config, resolution.root);
-  return { rsct_installed: resolution.rsct_installed, ...detection };
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const detection = detectOnboarding(resolution2.config, resolution2.root);
+  return { rsct_installed: resolution2.rsct_installed, ...detection };
 }
 var detectOnboardingInputSchema, detectOnboardingTool;
 var init_detect_onboarding = __esm({
@@ -52975,13 +53162,13 @@ var init_premise_check = __esm({
 // src/tools/check-premise.ts
 async function checkPremiseHandler(rawInput) {
   const input = checkPremiseInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const snapshot = readDecisions(resolution.root);
-  const antiSnapshot = readAntiDecisions(resolution.root);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const snapshot = readDecisions(resolution2.root);
+  const antiSnapshot = readAntiDecisions(resolution2.root);
   const subset = selectSubset(snapshot.premises, snapshot.adrs, input.against);
   const result = checkPremise(input.claim, subset, antiSnapshot.entries);
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     decisions_file: { exists: snapshot.exists, path: snapshot.path },
     anti_decisions_file: {
       exists: antiSnapshot.exists,
@@ -52996,7 +53183,7 @@ async function checkPremiseHandler(rawInput) {
     scanned_decisions: result.scanned,
     scanned_anti_decisions: result.scanned_anti_decisions,
     hints: buildHints5(
-      resolution.rsct_installed,
+      resolution2.rsct_installed,
       snapshot,
       antiSnapshot,
       result.recommendation,
@@ -53121,21 +53308,21 @@ var init_check_premise = __esm({
 // src/tools/check-branch.ts
 async function checkBranchHandler(rawInput) {
   const input = checkBranchInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const git2 = readGitState(resolution.root);
-  const { list, source } = effectiveProtectedList(resolution.config ?? void 0);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const git2 = readGitState(resolution2.root);
+  const { list, source } = effectiveProtectedList(resolution2.config ?? void 0);
   const branch = input.branch ?? git2.branch;
   const in_git_repo = git2.available;
   const is_protected = isProtectedBranch(branch, list);
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     in_git_repo,
     branch,
     is_protected,
     protected_list: list,
     source,
     hints: buildHints6({
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       in_git_repo,
       branch,
       is_protected,
@@ -53244,9 +53431,9 @@ var init_staged_scan = __esm({
 async function checkSecretsHandler(rawInput) {
   const input = checkSecretsInputSchema.parse(rawInput ?? {});
   const staged_only = input.staged_only ?? true;
-  const resolution = resolveProjectRoot(input.project_root);
-  const git2 = readGitState(resolution.root);
-  const extras = compileExtraPatterns(resolution.config?.secrets_extra_patterns ?? []);
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const git2 = readGitState(resolution2.root);
+  const extras = compileExtraPatterns(resolution2.config?.secrets_extra_patterns ?? []);
   let findings = [];
   let readError = null;
   const diffPresent = input.diff_override !== void 0 || git2.available;
@@ -53254,7 +53441,7 @@ async function checkSecretsHandler(rawInput) {
     findings = scanDiffForSecrets(input.diff_override, extras.compiled);
   } else {
     for (const which of staged_only ? ["staged"] : ["staged", "unstaged"]) {
-      const scan = await scanGitDiff(resolution.root, which, extras.compiled);
+      const scan = await scanGitDiff(resolution2.root, which, extras.compiled);
       if (!scan.ok) {
         readError = `${which} changes: ${scan.reason}`;
         break;
@@ -53263,7 +53450,7 @@ async function checkSecretsHandler(rawInput) {
     }
   }
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     in_git_repo: git2.available,
     staged_only,
     findings,
@@ -53271,7 +53458,7 @@ async function checkSecretsHandler(rawInput) {
     scanned_extra_patterns: extras.compiled.length,
     invalid_extra_patterns: extras.invalid,
     hints: buildHints7({
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       in_git_repo: git2.available,
       diff_present: diffPresent,
       read_error: readError,
@@ -53455,7 +53642,7 @@ var init_edit_guard = __esm({
 // src/tools/check-edit-scope.ts
 async function checkEditScopeHandler(rawInput) {
   const input = checkEditScopeInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   let phase_state_exists;
   let state;
   let parse_error;
@@ -53470,14 +53657,14 @@ async function checkEditScopeHandler(rawInput) {
     if (override.context_stale !== void 0) rebuilt.context_stale = override.context_stale;
     state = rebuilt;
   } else {
-    const read2 = readPhaseState(resolution.root);
+    const read2 = readPhaseState(resolution2.root);
     phase_state_exists = read2.exists;
     state = read2.state;
     parse_error = read2.parse_error;
   }
   const scope_globs = state?.scope_globs ?? [];
   const verdict = judgeEditScope({
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     filePath: input.file_path,
     state,
     stateExists: phase_state_exists
@@ -53485,7 +53672,7 @@ async function checkEditScopeHandler(rawInput) {
   const status = verdict.status;
   const matched_glob = verdict.status === "in_scope" ? verdict.matched_glob : null;
   const output = {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     phase_state_exists,
     spec_slug: state?.spec_slug ?? null,
     phase: state?.phase ?? null,
@@ -53494,7 +53681,7 @@ async function checkEditScopeHandler(rawInput) {
     matched_glob,
     scope_globs,
     hints: buildHints8({
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       phase_state_exists,
       state,
       parse_error,
@@ -53662,10 +53849,10 @@ function deriveAuditCeiling(projectRoot, config2) {
     deadCodeKeepDecisions: /* @__PURE__ */ new Set(),
     publicApiApprovals: /* @__PURE__ */ new Set()
   };
-  const auditPath = resolveAuditPath(projectRoot, config2?.audit);
+  const auditPath = readableAuditPath(projectRoot, config2?.audit);
   let raw;
   try {
-    if (!existsSync(auditPath)) return failClosed;
+    if (auditPath === null || !existsSync(auditPath)) return failClosed;
     raw = readFileSync(auditPath, "utf8");
   } catch {
     return failClosed;
@@ -64248,8 +64435,8 @@ ${JSON.stringify(symbolNames, null, 2)}`);
         var moduleRtn;
         var Module = moduleArg;
         var readyPromiseResolve, readyPromiseReject;
-        var readyPromise = new Promise((resolve21, reject2) => {
-          readyPromiseResolve = resolve21;
+        var readyPromise = new Promise((resolve22, reject2) => {
+          readyPromiseResolve = resolve22;
           readyPromiseReject = reject2;
         });
         var ENVIRONMENT_IS_WEB = typeof window == "object";
@@ -64331,13 +64518,13 @@ ${JSON.stringify(symbolNames, null, 2)}`);
             }
             readAsync = /* @__PURE__ */ __name(async (url) => {
               if (isFileURI(url)) {
-                return new Promise((resolve21, reject2) => {
+                return new Promise((resolve22, reject2) => {
                   var xhr = new XMLHttpRequest();
                   xhr.open("GET", url, true);
                   xhr.responseType = "arraybuffer";
                   xhr.onload = () => {
                     if (xhr.status == 200 || xhr.status == 0 && xhr.response) {
-                      resolve21(xhr.response);
+                      resolve22(xhr.response);
                       return;
                     }
                     reject2(xhr.status);
@@ -64560,10 +64747,10 @@ ${JSON.stringify(symbolNames, null, 2)}`);
           __name(receiveInstantiationResult, "receiveInstantiationResult");
           var info2 = getWasmImports();
           if (Module["instantiateWasm"]) {
-            return new Promise((resolve21, reject2) => {
+            return new Promise((resolve22, reject2) => {
               Module["instantiateWasm"](info2, (mod, inst) => {
                 receiveInstance(mod, inst);
-                resolve21(mod.exports);
+                resolve22(mod.exports);
               });
             });
           }
@@ -66510,8 +66697,8 @@ function collectSymbols(root) {
   const pragmas = /* @__PURE__ */ new Set();
   const flags2 = { unboundDynamic: false, directEval: false, commonJs: false, hasJsx: false, dualMode: false };
   const scopes = [];
-  const shadowsValue = (name2) => scopes.some((scope) => scope.values.has(name2));
-  const shadowsType = (name2) => scopes.some((scope) => scope.types.has(name2));
+  const shadowsValue = (name2) => scopes.some((scope2) => scope2.values.has(name2));
+  const shadowsType = (name2) => scopes.some((scope2) => scope2.types.has(name2));
   const reference = (name2, index) => {
     if (COMMONJS_NAMES.has(name2)) flags2.commonJs = true;
     references.push({ name: name2, owner: ownerAt(owners, index) });
@@ -66656,9 +66843,9 @@ function collectSymbols(root) {
       return 0;
     }
     let pushed = 0;
-    const push = (scope) => {
-      if (!scope) return;
-      scopes.push(scope);
+    const push = (scope2) => {
+      if (!scope2) return;
+      scopes.push(scope2);
       pushed++;
     };
     if (field === "body" && parentType !== void 0 && BODY_SCOPES.has(parentType)) push(varScope(node2()));
@@ -67780,7 +67967,7 @@ function createModuleResolver(args2) {
     }
     return [...files];
   };
-  const resolve21 = (fromRel, specifier) => {
+  const resolve22 = (fromRel, specifier) => {
     const { path: path2, query } = splitQuery(specifier);
     if (path2.startsWith(".")) {
       const files = filesAt(fromRel, path2);
@@ -67866,7 +68053,7 @@ function createModuleResolver(args2) {
     const source = settingsFor(fromRel)?.jsxImportSource;
     return source ? [`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`] : [];
   };
-  return { resolve: resolve21, prefixFiles, jsxFactories, jsxRuntimes };
+  return { resolve: resolve22, prefixFiles, jsxFactories, jsxRuntimes };
 }
 var DEPENDENCY_FIELDS, ASSET_EXTENSIONS, RUNTIME_SUFFIX, PACKAGE_ENTRY_FIELDS, CONFIG_NAMES, MAX_EXTENDS_DEPTH, BUILTINS;
 var init_module_resolution = __esm({
@@ -68070,14 +68257,14 @@ async function readCorpus2(input) {
     const text3 = markdown ? withoutCodeFences(source) : source;
     const code = markdown ? markdownCode(text3) : text3;
     for (const specifier of extractImports(code)) {
-      const resolution = resolver.resolve(rel, specifier);
-      if (resolution.kind === "files") {
-        for (const target of resolution.files) {
+      const resolution2 = resolver.resolve(rel, specifier);
+      if (resolution2.kind === "files") {
+        for (const target of resolution2.files) {
           corpus.taintedTargets.add(target);
           corpus.importedFiles.add(target);
         }
-      } else if (resolution.kind === "unknown") {
-        corpus.unresolved.push({ from: rel, specifier, within: resolution.within, names: "all" });
+      } else if (resolution2.kind === "unknown") {
+        corpus.unresolved.push({ from: rel, specifier, within: resolution2.within, names: "all" });
       }
     }
     if (COMPUTED_IMPORT.test(code)) corpus.unboundFiles.add(rel);
@@ -68103,15 +68290,15 @@ async function readCorpus2(input) {
     const symbols = scan.symbols;
     const edges = [];
     for (const edge of symbols.imports) {
-      const resolution = resolver.resolve(rel, edge.specifier);
-      if (resolution.kind === "unknown") {
+      const resolution2 = resolver.resolve(rel, edge.specifier);
+      if (resolution2.kind === "unknown") {
         const names2 = unresolvedNames(edge, symbols);
-        if (names2 === "all" || names2.size > 0) corpus.unresolved.push({ from: rel, specifier: edge.specifier, within: resolution.within, names: names2 });
+        if (names2 === "all" || names2.size > 0) corpus.unresolved.push({ from: rel, specifier: edge.specifier, within: resolution2.within, names: names2 });
         continue;
       }
-      if (resolution.kind !== "files") continue;
-      const kind = resolution.query ? "dynamic" : edge.kind;
-      for (const target of resolution.files) {
+      if (resolution2.kind !== "files") continue;
+      const kind = resolution2.query ? "dynamic" : edge.kind;
+      for (const target of resolution2.files) {
         corpus.importedFiles.add(target);
         if (kind === "dynamic") corpus.dynamicTargets.add(target);
         edges.push({ target, kind, names: edge.names, star: edge.starReexport, namespaceReexport: edge.namespaceReexport });
@@ -68134,14 +68321,14 @@ async function readCorpus2(input) {
       for (const name2 of resolver.jsxFactories(rel)) implicit.push({ name: name2, owner: null });
       const runtimeNames = JSX_RUNTIME_NAMES.map((name2) => ({ imported: name2, local: `${IMPLICIT_BINDING}${name2}` }));
       for (const specifier of resolver.jsxRuntimes(rel)) {
-        const resolution = resolver.resolve(rel, specifier);
-        if (resolution.kind === "files") {
-          for (const target of resolution.files) {
+        const resolution2 = resolver.resolve(rel, specifier);
+        if (resolution2.kind === "files") {
+          for (const target of resolution2.files) {
             corpus.importedFiles.add(target);
             edges.push({ target, kind: "import", names: runtimeNames, star: false, namespaceReexport: null });
           }
-        } else if (resolution.kind === "unknown") {
-          corpus.unresolved.push({ from: rel, specifier, within: resolution.within, names: new Set(JSX_RUNTIME_NAMES) });
+        } else if (resolution2.kind === "unknown") {
+          corpus.unresolved.push({ from: rel, specifier, within: resolution2.within, names: new Set(JSX_RUNTIME_NAMES) });
         }
       }
       for (const { local } of runtimeNames) implicit.push({ name: local, owner: null });
@@ -69070,8 +69257,9 @@ function evaluateSettingsDrift(args2) {
   if (args2.baseline === null || args2.currentHash === null) return SILENT;
   if (args2.currentHash === args2.baseline.hash) return { ...SILENT, verdict: "unchanged" };
   if (args2.staged) return { ...SILENT, verdict: "staged" };
-  const added = addedAllowEntries(args2.currentText, args2.headText);
-  const list = added.length > 0 ? added.map((e) => `  \u2022 ${e}`).join("\n") : "  (no new allow[] entries \u2014 the change is elsewhere in the file)";
+  const head = args2.head;
+  const added = head.state === "failed" ? [] : addedAllowEntries(args2.currentText, head.state === "present" ? head.text : null);
+  const list = head.state === "failed" ? `  (${headUnreadable(head.said)}, so the new allow[] entries cannot be listed)` : added.length > 0 ? added.map((e) => `  \u2022 ${e}`).join("\n") : "  (no new allow[] entries \u2014 the change is elsewhere in the file)";
   return {
     verdict: "drifted",
     added_entries: added,
@@ -69085,6 +69273,7 @@ var init_settings_drift = __esm({
   "src/lib/settings-drift.ts"() {
     init_esm_shims();
     init_io_utils();
+    init_git();
     SETTINGS_REL_PATH = ".claude/settings.json";
     SILENT = { verdict: "silent", added_entries: [], hint: null };
   }
@@ -69581,17 +69770,24 @@ function readRunAlone(state) {
 function describePending(pending) {
   return pending.map((p) => `${PHASE_LABEL[p.phase]} (done ${specLabel(p.completed_at, 40)})`).join(", ");
 }
+function homeUnknown(detail) {
+  return { state: "unknown", reason: `RSCT cannot tell whether a task run alone waits at the root of the repository, because ${detail ?? "git failed"}` };
+}
 function runAloneHome(projectRoot) {
-  if (anchorFor(projectRoot).status !== "relocated") return null;
-  const info2 = readWorktreeInfo(projectRoot);
-  if (!info2.in_git_repo || info2.toplevel === null || sameDirectory(info2.toplevel, projectRoot)) return null;
-  return info2.toplevel;
+  const anchor3 = anchorFor(projectRoot);
+  if (anchor3.status === "unavailable") return homeUnknown(anchor3.detail);
+  if (anchor3.status !== "relocated") return { state: "here" };
+  const where = worktreeTopOf(projectRoot);
+  if (where.state === "unknown") return homeUnknown(unconfirmedDetail(where));
+  if (where.state !== "repo" || sameDirectory(where.top, projectRoot)) return { state: "here" };
+  return { state: "home", home: where.top };
 }
 function readHomeRunAlone(projectRoot) {
   const home = runAloneHome(projectRoot);
-  if (home === null) return null;
-  const block2 = readRunAlone(readPhaseState(home).state);
-  return block2 === null ? null : { home, block: block2 };
+  if (home.state === "unknown") return { unknown: home.reason };
+  if (home.state === "here") return null;
+  const block2 = readRunAlone(readPhaseState(home.home).state);
+  return block2 === null ? null : { home: home.home, block: block2 };
 }
 function startWouldBeRefused(state, specRef, specSlug) {
   if (state.phase && state.phase !== "code" && !isStaleVerificationLabel(state)) return true;
@@ -69657,7 +69853,7 @@ function deferPhaseComplete(input, config2, internal = {}) {
     auditConfig: config2?.audit
   });
   if (validation.status === "rejected") {
-    const rejectKind = inferRejectKind(validation.reason);
+    const rejectKind = validation.reject_kind;
     const audit2 = appendAudit(
       input.projectRoot,
       {
@@ -69753,6 +69949,10 @@ async function approvePendingPhases(args2) {
   const promptFn = args2.promptFn ?? promptYesNo;
   const approved = [];
   const atHome = readHomeRunAlone(args2.projectRoot);
+  if (atHome !== null && "unknown" in atHome) {
+    const reason = `${atHome.unknown}. Nothing was approved and no dialog was shown.`;
+    return { ok: false, reject_kind: "anchor_unconfirmed", reason, hints: [reason], approved };
+  }
   if (atHome !== null) {
     const reason = `a run-alone record waits at the repository root (${atHome.home.replace(/\\/g, "/")}), not at the folder this REVIEW names \u2014 run the REVIEW from that root`;
     return { ok: false, reject_kind: "run_alone_pending", reason, hints: [reason], approved };
@@ -69861,7 +70061,6 @@ var init_run_alone = __esm({
     init_audit_log();
     init_dev_approval();
     init_gate_dialog();
-    init_git();
     init_install_advisory();
     init_os_dialog();
     init_phase_machine();
@@ -69885,9 +70084,12 @@ function plansDir(projectRoot) {
   return dir;
 }
 function planFolder(projectRoot) {
-  return relative(anchorFor(projectRoot).root, canonicalPath(projectRoot)).replace(/\\/g, "/") || ".";
+  const place = auditorPlace(projectRoot);
+  return place.ok ? relative(place.root, canonicalPath(projectRoot)).replace(/\\/g, "/") || "." : null;
 }
 function freezePlan(projectRoot, args2, deps = {}) {
+  const folder3 = planFolder(projectRoot);
+  if (folder3 === null) return { ok: false, reason: placeReason(projectRoot) };
   const artifact = readPlanArtifact(projectRoot, args2.planSlug, args2.specSlug);
   try {
     if (artifact !== null) {
@@ -69904,7 +70106,7 @@ function freezePlan(projectRoot, args2, deps = {}) {
     {
       plan_hash: artifact?.hash ?? null,
       plan_slug: args2.planSlug,
-      folder: planFolder(projectRoot),
+      folder: folder3,
       tier: args2.tier,
       files: { plan: artifact?.plan?.name ?? null, spec: artifact?.spec?.name ?? null }
     },
@@ -69919,13 +70121,16 @@ function partOf(value) {
   return typeof v.name === "string" && typeof v.text === "string" ? { name: v.name, text: v.text } : void 0;
 }
 function frozenPath(projectRoot, hash) {
-  return join(auditorStateDir(projectRoot), "plans", `${hash}.json`);
+  const dir = auditorStateDir(projectRoot);
+  return dir === null ? null : join(dir, "plans", `${hash}.json`);
 }
 function readFrozenPlan(projectRoot, hash) {
   if (!/^[0-9a-f]{64}$/.test(hash)) return { state: "mismatch" };
+  const path2 = frozenPath(projectRoot, hash);
+  if (path2 === null) return { state: "unreadable", reason: placeReason(projectRoot) };
   let text3;
   try {
-    text3 = readFileSync(frozenPath(projectRoot, hash), "utf8");
+    text3 = readFileSync(path2, "utf8");
   } catch (err2) {
     const code = errorCode(err2);
     if (code === "ENOENT") return { state: "missing" };
@@ -69945,10 +70150,12 @@ function readFrozenPlan(projectRoot, hash) {
 }
 function isolateFrozenPlan(projectRoot, hash, deps = {}) {
   const path2 = frozenPath(projectRoot, hash);
+  const dir = auditorStateDir(projectRoot);
+  if (path2 === null || dir === null) return null;
   try {
     const aside = asideName(path2, deps.now ?? /* @__PURE__ */ new Date());
     renameWithRetry(path2, aside);
-    return aside.slice(auditorStateDir(projectRoot).length + 1).replace(/\\/g, "/");
+    return aside.slice(dir.length + 1).replace(/\\/g, "/");
   } catch {
     return null;
   }
@@ -69982,7 +70189,9 @@ function loadAuditorState(projectRoot, deps = {}) {
     read2 = readAuditorRecords(projectRoot, deps);
   }
   if (read2.unreadable !== null) return { records: [], rejections: [], unreadable: read2.unreadable };
-  const rejections = readAnchoredRejections(projectIdentity(projectRoot), deps.home ?? auditorHome());
+  const project = projectIdentity(projectRoot);
+  if (project === null) return { records: [], rejections: [], unreadable: placeReason(projectRoot) };
+  const rejections = readAnchoredRejections(project, deps.home ?? auditorHome());
   const records = [...read2.records];
   const known = new Set(records.map((r) => r.sig));
   for (const anchored of rejections) {
@@ -70051,6 +70260,7 @@ function resolveTarget(projectRoot, deps) {
     };
   }
   const folder3 = planFolder(projectRoot);
+  if (folder3 === null) return { ok: false, status: "unreadable", message: `The auditor records could not be read (${placeReason(projectRoot)}).` };
   const frozenAt = lastIndexOf(read2.records, (r) => r.type === "plan_frozen" && r.spec_slug === specSlug && r.folder === folder3);
   const frozen = frozenAt < 0 ? void 0 : read2.records[frozenAt];
   const redo = "Start the code phase again (rsct_phase_code_start freezes the plan); when it asks for the pm, run the V again first.";
@@ -70715,9 +70925,11 @@ function planLock(projectRoot, specSlug, planSlug, verification, deps = {}) {
 }
 function readManifestEntries(projectRoot, hash) {
   if (!/^[0-9a-f]{64}$/.test(hash)) return null;
+  const dir = auditorStateDir(projectRoot);
+  if (dir === null) return null;
   let text3;
   try {
-    text3 = readFileSync(join(auditorStateDir(projectRoot), "manifests", hash), "utf8");
+    text3 = readFileSync(join(dir, "manifests", hash), "utf8");
   } catch {
     return null;
   }
@@ -70751,6 +70963,7 @@ function tokenProof(projectRoot, tree, deps = {}) {
   const state = loadAuditorState(projectRoot, recordDeps(deps));
   if (state.unreadable !== null) return { ok: false, reason: `the auditor records could not be read (${state.unreadable})` };
   const folder3 = planFolder(projectRoot);
+  if (folder3 === null) return { ok: false, reason: placeReason(projectRoot) };
   const frozenAt = lastIndexOf(state.records, (r) => r.type === "plan_frozen" && r.spec_slug === specSlug && r.folder === folder3);
   if (frozenAt < 0) return { ok: false, reason: `task '${specSlug}' has no frozen plan in the auditor records, so no verdict of it can cover this commit` };
   const task = state.records.slice(frozenAt + 1).filter((r) => r.spec_slug === specSlug);
@@ -70786,7 +70999,9 @@ function noticeLine(n) {
 }
 function pendingNotices(projectRoot, deps = {}) {
   if (!effectiveAuditor(projectRoot).enabled) return { text: "", shown: [] };
-  const all = readAuditorNotices(projectIdentity(projectRoot), deps.home ?? auditorHome());
+  const project = projectIdentity(projectRoot);
+  if (project === null) return { text: "Auditor: the notices of this repository cannot be read while git cannot confirm the repository.", shown: [] };
+  const all = readAuditorNotices(project, deps.home ?? auditorHome());
   if (all.length === 0) return { text: "", shown: [] };
   const shown4 = all.slice(0, NOTICES_SHOWN2);
   const lines3 = shown4.map((n) => `\u2022 ${specLabel(noticeLine(n), 400)}`);
@@ -70926,6 +71141,7 @@ function planTrailer(projectRoot, deps = {}) {
   const read2 = loadAuditorState(projectRoot, deps);
   if (read2.unreadable !== null) return { state: "unreadable", reason: read2.unreadable };
   const folder3 = planFolder(projectRoot);
+  if (folder3 === null) return { state: "unreadable", reason: placeReason(projectRoot) };
   const at = lastIndexOf(read2.records, (r) => r.type === "plan_frozen" && r.spec_slug === specSlug && r.folder === folder3);
   if (at < 0) return { state: "none" };
   const frozen = read2.records[at];
@@ -71091,7 +71307,8 @@ function planIdentity(projectRoot, planHash, records, deps = {}) {
 }
 function openItems(projectRoot, identity) {
   if (identity.planSlug === null || identity.folder === null) return null;
-  return progressOpenCount(resolve(anchorFor(projectRoot).root, identity.folder), identity.planSlug);
+  const place = auditorPlace(projectRoot);
+  return place.ok ? progressOpenCount(resolve(place.root, identity.folder), identity.planSlug) : null;
 }
 var PLAN_HASH, COMMIT_ID2, TRAILER_LINE, TRAILER_KEY, TRAILER_SHAPE, REMOTE_NAME3, BRANCH_NAME, LOG_BATCH;
 var init_auditor_link = __esm({
@@ -71104,7 +71321,6 @@ var init_auditor_link = __esm({
     init_git();
     init_phase_scope();
     init_plan();
-    init_repo_anchor();
     PLAN_HASH = /^[0-9a-f]{64}$/;
     COMMIT_ID2 = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
     TRAILER_LINE = /^RSCT-Plan: sha256:([0-9a-f]{64})$/;
@@ -71121,8 +71337,8 @@ function sameGrant(entry, token) {
 function isTokenMintRecorded(projectRoot, auditConfig, token) {
   let minted = false;
   try {
-    const path2 = decideAuditPath(projectRoot, auditConfig).path;
-    if (!existsSync(path2)) return false;
+    const path2 = readableAuditPath(projectRoot, auditConfig);
+    if (path2 === null || !existsSync(path2)) return false;
     for (const line2 of readFileSync(path2, "utf8").split("\n")) {
       if (!line2.includes(PLAN_AUTHORIZED_EVENT) && !line2.includes(PLAN_REVOKED_EVENT)) continue;
       let entry;
@@ -71260,18 +71476,21 @@ function textOrNull2(path2) {
     return null;
   }
 }
-function memorySwitches(projectRoot) {
-  const top = worktreeTop(projectRoot);
+function memoryUnreadable(because) {
+  return { unreadable: `the project memory switch could not be read, because ${because}, so the memory files this commit carries cannot be listed \u2014 the commit is refused rather than let through unchecked; retry, or the developer commits this by hand in their own terminal` };
+}
+function memorySwitches(top) {
+  const readHead2 = headFileReader(top);
   const known = /* @__PURE__ */ new Map();
   const on = (text3) => text3 !== null && remembers(text3) !== null;
   const read2 = (dir) => {
     const hit = known.get(dir);
     if (hit !== void 0) return hit;
     const file = join(dir, ".rsct.json");
-    const here = { copy: on(textOrNull2(file)), head: on(getFileAtHead(top, relative(top, file).replace(/\\/g, "/"))) };
+    const head = readHead2(relative(top, file).replace(/\\/g, "/"));
     const last = relative(top, dir) === "" || dirname(dir) === dir;
     const above = last ? { copy: false, head: false } : read2(dirname(dir));
-    const both = { copy: here.copy || above.copy, head: here.head || above.head };
+    const both = head.state === "failed" ? memoryUnreadable(headUnreadable(head.said)) : "unreadable" in above ? above : { copy: on(textOrNull2(file)) || above.copy, head: head.state === "present" && on(head.text) || above.head };
     known.set(dir, both);
     return both;
   };
@@ -71281,11 +71500,18 @@ function committedMemory(projectRoot, paths) {
   const listed3 = paths();
   const documents = (listed3 ?? []).filter(holdsMemoryDocuments);
   if (listed3 !== null && documents.length === 0) return { files: [], offByHand: false };
-  const switches = memorySwitches(projectRoot);
+  const where = worktreeTopOf(projectRoot);
+  if (where.state === "unknown") return memoryUnreadable(unconfirmedDetail(where));
+  const switches = memorySwitches(where.top);
   const session = switches(projectRoot);
+  if ("unreadable" in session) return session;
   if (listed3 === null) return session.copy || session.head ? null : { files: [], offByHand: false };
-  const top = worktreeTop(projectRoot);
-  const judged = documents.map((path2) => ({ path: path2, own: switches(dirname(join(top, path2))) }));
+  const judged = [];
+  for (const path2 of documents) {
+    const own2 = switches(dirname(join(where.top, path2)));
+    if ("unreadable" in own2) return own2;
+    judged.push({ path: path2, own: own2 });
+  }
   const on = judged.filter(({ own: own2 }) => session.copy || session.head || own2.copy || own2.head);
   return { files: on.map(({ path: path2 }) => path2), offByHand: !session.copy && on.every(({ own: own2 }) => !own2.copy) };
 }
@@ -71353,15 +71579,25 @@ function planTokenRejectReason(reason) {
 function sameToken(a, b) {
   return a !== null && a.plan_slug === b.plan_slug && a.branch === b.branch && a.authorized_at === b.authorized_at && a.actions_used === b.actions_used;
 }
+function settingsBaseline(projectRoot, config2) {
+  const path2 = readableAuditPath(projectRoot, config2?.audit);
+  return path2 === null ? null : readBaselineFromLog(readTextOrNull(path2) ?? "");
+}
+function settingsAtHead(projectRoot) {
+  const where = worktreeTopOf(projectRoot);
+  if (where.state === "unknown") return { state: "failed", said: where.said };
+  return headFileReader(where.top)(relative(where.top, join(projectRoot, SETTINGS_REL_PATH)).replace(/\\/g, "/"));
+}
 async function requestCommitHandler(rawInput, internal = {}) {
   const input = requestCommitInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config ?? void 0;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config ?? void 0;
   const gitExecutor = internal.gitExecutor ?? defaultGitExecutor;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
-  const gitState = internal.gitStateOverride ?? readGitState(projectRoot);
+  const refused2 = unconfirmedAnchorReason(projectRoot, "commit");
+  const gitState = internal.gitStateOverride ?? (refused2 === null ? readGitState(projectRoot) : NO_GIT_STATE);
   const branchLabel = gitState.branch ?? "<no-branch>";
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
   const recordApproval = internal.approvalRecorder ?? recordConsumedApproval;
@@ -71370,7 +71606,7 @@ async function requestCommitHandler(rawInput, internal = {}) {
   const withAdvisories = (hints2) => [...advisories, ...hints2];
   const installAdvisory = evaluateInstallAdvisory({
     projectRoot,
-    rsctInstalled: resolution.rsct_installed,
+    rsctInstalled: resolution2.rsct_installed,
     projectVersion: config2?.rsct_version ?? null,
     auditConfig: config2?.audit,
     tool: "rsct_request_commit",
@@ -71414,15 +71650,16 @@ async function requestCommitHandler(rawInput, internal = {}) {
   const earlyReject = (reject_kind, reason) => {
     return rejectWith(reject_kind, reason, { via: null, channel: null, signals: [] });
   };
-  if (resolution.rsct_installed) {
+  if (refused2 !== null) return earlyReject("anchor_unconfirmed", refused2);
+  if (resolution2.rsct_installed) {
     const stagedForDrift = internal.stagedPathsOverride ?? getStagedPaths(projectRoot);
     if (stagedForDrift === null) return earlyReject("staged_paths_unreadable", STAGED_PATHS_UNREADABLE);
     const drift = evaluateSettingsDrift({
       currentHash: hashSettingsFile(projectRoot),
-      baseline: readBaselineFromLog(readTextOrNull(resolveAuditPath(projectRoot, config2?.audit)) ?? ""),
+      baseline: settingsBaseline(projectRoot, config2),
       staged: stagedForDrift.includes(SETTINGS_REL_PATH),
       currentText: readTextOrNull(join(projectRoot, ".claude", "settings.json")),
-      headText: getFileAtHead(projectRoot, SETTINGS_REL_PATH)
+      head: settingsAtHead(projectRoot)
     });
     if (drift.hint) {
       advisories.push(drift.hint);
@@ -71482,7 +71719,10 @@ async function requestCommitHandler(rawInput, internal = {}) {
   const trailed = link.state === "linked" && !blankMessage(input.message);
   const message = link.state === "linked" && trailed ? withPlanTrailer(input.message, link.trailer) : input.message;
   const linkLines = link.state === "unreadable" ? [`\u26A0 Auditor: the records could not be read (${link.reason}), so this commit carries no RSCT-Plan line and no acceptance will know its plan.`] : [];
-  const runAlone = readRunAlone(readPhaseState(projectRoot).state) ?? readHomeRunAlone(projectRoot)?.block ?? null;
+  const localRunAlone = readRunAlone(readPhaseState(projectRoot).state);
+  const atHome = localRunAlone === null ? readHomeRunAlone(projectRoot) : null;
+  if (atHome !== null && "unknown" in atHome) return earlyReject("anchor_unconfirmed", `${atHome.unknown}. No commit was made and no dialog was shown.`);
+  const runAlone = localRunAlone ?? atHome?.block ?? null;
   if (runAlone !== null) {
     const reason = `a task run alone (spec '${runAlone.spec_slug}') is not approved yet${runAlone.pending.length > 0 ? ` \u2014 waiting for the developer: ${describePending(runAlone.pending)}` : ""}. Its REVIEW must be approved first: call rsct_phase_review_complete when the developer is back. No commit was made and no dialog was shown.`;
     const audit2 = appendAudit(
@@ -71655,6 +71895,7 @@ async function requestCommitHandler(rawInput, internal = {}) {
   });
   const memory = committedMemory(projectRoot, readPaths);
   if (universe === null || memory === null) return earlyReject("staged_paths_unreadable", STAGED_PATHS_UNREADABLE);
+  if ("unreadable" in memory) return earlyReject("staged_paths_unreadable", memory.unreadable);
   const auditorChange = auditorCommitFacts(
     projectRoot,
     readPaths(),
@@ -71780,7 +72021,7 @@ async function requestCommitHandler(rawInput, internal = {}) {
       const early = uncovered(rawOverrides, null, null, []);
       if (early) return early;
     }
-    const retentionLine = resolution.rsct_installed ? retentionDialogLine(previewRetention(projectRoot, config2?.audit, now)) : null;
+    const retentionLine = resolution2.rsct_installed ? retentionDialogLine(previewRetention(projectRoot, config2?.audit, now)) : null;
     const exceptions = commitExceptionLines(projectRoot, {
       branchLabel,
       branchProtected,
@@ -72315,7 +72556,7 @@ ${commitMessageView(message)}`
   }
   hints.push(...deadAtCommit.hints);
   hints.push(...bookkeepingHints);
-  const retentionHint = resolution.rsct_installed ? runRetention(internal.retention ?? pruneAuditLog, projectRoot, config2, now) : null;
+  const retentionHint = resolution2.rsct_installed ? runRetention(internal.retention ?? pruneAuditLog, projectRoot, config2, now) : null;
   if (retentionHint) hints.push(retentionHint);
   const afields = auditFields(audit);
   if (afields.audit_error !== null) {
@@ -72379,6 +72620,7 @@ var init_request_commit = __esm({
     init_project_root();
     init_plan();
     init_git();
+    init_repo_anchor();
     init_free_commit();
     init_review();
     init_review_gate();
@@ -72422,7 +72664,7 @@ var init_request_commit = __esm({
     }).strict();
     requestCommitTool = {
       name: "rsct_request_commit",
-      description: `\xA7C-gated commit. REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index \u2014 never the working tree \u2014 for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog \u2014 trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused \u2014 OR \u2014 when dev_approval is omitted \u2014 an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD, fetched upstream and the fetched default branch; in a multi-repo project the universe is fetched first, with no dialog, and when that fails the commit goes on and the dialog and hints say so (rsct_universe_sync); the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). With the project memory on ("memory" in any .rsct.json from the project folder or the file up to the repository top, in the working copy or in HEAD), the dialog lists the memory files the commit carries (documentation/knowledge/, documentation/decisions.md, docs/decisions.md), and a plan token never covers them (memory_changed). A commit that changes the "auditor" block of a .rsct.json gets a line in the dialog, and a plan token never covers one that switches the auditor off or loosens it (auditor_changed). With the auditor on, a task whose frozen plan has a hash (a plan or spec file) and a tier the auditor covers gets the line RSCT-Plan: sha256:<plan hash> at the end of the message, written by RSCT and shown in the dialog; a message that brings a line with that key itself is refused (plan_trailer_in_message), and a line a commit-msg hook removed is recorded and reported in the hints. With the auditor on, a plan token covers a commit only when every file it carries, at those exact bytes, is in a change of the current task, since its code start, that the auditor's reviewer approved or the developer released, and neither its qa nor its reviewer was the agent's own review (auditor_unreviewed): a file changed after the verdict, a submodule pointer, a file mode or a new executable file needs the dialog. The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed \u2014 dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down \u2014 a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.`,
+      description: `\xA7C-gated commit. While git cannot confirm which repository the folder belongs to, every commit is refused first, before any other check and any dialog (anchor_unconfirmed). REVIEW gate (every tier, every authorization path, checked before any dialog and again right before git commit): each staged code file must match a version stamped by a completed rsct_phase_review_complete and carry no comment (reject_kind review_missing / comments_present / migration_reverted); a pre-commit hook that slips in unreviewed code returns committed_with_drift and blocks further commits (review_drift) until a REVIEW covers it. Dead-code gate at the same two points (JavaScript/TypeScript): the STAGED bytes of each staged code file are scanned against the whole index \u2014 never the working tree \u2014 for a declared symbol nothing references, its own file included; one rejects (dead_code_staged) unless a completed REVIEW recorded the developer keeping it, which counts only when its audit line exists and the declaration bytes are unchanged. A hook that adds a dead symbol lands as committed_with_drift. Symbols the scan cannot settle are reported in hints, never passed silently. RUN ALONE: while a run_alone record exists in .rsct/phase-state.json (the developer chose run alone at rsct_phase_code_start), every commit is refused (run_alone_pending) before any dialog and before a batch token is read, until rsct_phase_review_complete approves each phase that closed on its own and the REVIEW itself. Commits with no code file pass both gates untouched, with two exceptions: an armed review_drift lock blocks them too, and an unreadable .rsct/phase-state.json rejects every commit (review_unreadable) until the file is repaired or deleted, because the REVIEW ledger and the drift record live in it. Authorization is EITHER a per-action dev_approval (validated for schema/skew/anti-reuse/fabrication) answered by the developer in a FORCED OS dialog \u2014 trust_allowed_for does not apply to commits, and with no dialog channel the commit is refused \u2014 OR \u2014 when dev_approval is omitted \u2014 an active plan-scoped batch token minted by rsct_plan_authorize (covers commit only; auto-revokes on branch switch / plan completion / expiry / exhaustion). Both paths run INV-5 branch and INV-6 secrets checks; the token path carries NO overrides, so a protected branch or any secret finding still rejects (fall back to a per-action dev_approval with the override). These checks and the contract gate run BEFORE the dialog: a check that needs an exception the request does not carry is refused before any dialog opens, and the dialog lists each exception it approves (the protected branch, each secret finding as file:line and rule, never the value, the contract surfaces and their declared consumers) before the agent's reasons and the commit message. The secrets scan reads the staged diff as git will commit it (attributes, diff drivers, repository config and git replace refs cannot hide content); the REVIEW sweep reads the staged tree recorded for the approval, not the live index; a commit that lands while git commit reports a failure (a commit made during the attempt) is checked as one that succeeded: what it carries is scanned for secrets, and unreviewed code or findings no dialog showed arm review_drift; a read that fails refuses (secrets_unreadable / staged_paths_unreadable / staged_state_unreadable). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git commit runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A plan token never covers a new or changed entry (programs_changed). The contract gate reads every .rsct.json from the project folder to the repository top (working tree and HEAD, at their strictest), the universe they name plus the one read at the last approved commit, and in each its working tree, HEAD, fetched upstream and the fetched default branch; in a multi-repo project the universe is fetched first, with no dialog, and when that fails the commit goes on and the dialog and hints say so (rsct_universe_sync); the dialog shows disagreements and what changed since the last approved commit, and a plan token never covers such a change (universe_changed). With the project memory on ("memory" in any .rsct.json from the project folder or the file up to the repository top, in the working copy or in HEAD), the dialog lists the memory files the commit carries (documentation/knowledge/, documentation/decisions.md, docs/decisions.md), and a plan token never covers them (memory_changed). A commit that changes the "auditor" block of a .rsct.json gets a line in the dialog, and a plan token never covers one that switches the auditor off or loosens it (auditor_changed). With the auditor on, a task whose frozen plan has a hash (a plan or spec file) and a tier the auditor covers gets the line RSCT-Plan: sha256:<plan hash> at the end of the message, written by RSCT and shown in the dialog; a message that brings a line with that key itself is refused (plan_trailer_in_message), and a line a commit-msg hook removed is recorded and reported in the hints. With the auditor on, a plan token covers a commit only when every file it carries, at those exact bytes, is in a change of the current task, since its code start, that the auditor's reviewer approved or the developer released, and neither its qa nor its reviewer was the agent's own review (auditor_unreviewed): a file changed after the verdict, a submodule pointer, a file mode or a new executable file needs the dialog. The staged tree, HEAD and branch are checked again right before git commit (staged_changed), and a commit that a git hook changed after the approval returns committed_with_drift with the changed paths, how many secret findings they carry and how to undo the commit; the code files among them are locked by review_drift as above. The branch is read from HEAD, so the first commit on a protected branch needs override_protected_branch too; a branch switched while the commit is prepared refuses (staged_changed). On rejection nothing is consumed \u2014 dev can add an override and retry with the same payload. Audit log entry written on every outcome. RETENTION: about once a day, a commit that LANDED also removes audit-log lines older than 10 days, from the top of the file down \u2014 a refused or unapproved call removes nothing. Kept whatever their age: the entries a gate can still use, the entries named as an override, skip, degraded check or bypass, and the newest of each repeating state record. The hints report every cut and an audit.pruned entry records it. The approval dialog forecasts the cut only when it reaches entries older than 20 days; a commit under a plan token shows no dialog and so no forecast.`,
       inputSchema: {
         type: "object",
         properties: {
@@ -72881,24 +73123,29 @@ function stringList(value) {
   return Array.isArray(value) && value.every((v) => typeof v === "string") ? value : void 0;
 }
 function headLists(projectRoot) {
-  const top = worktreeTop(projectRoot);
+  const where = worktreeTopOf(projectRoot);
+  if (where.state === "unknown") return { ok: false, reason: unconfirmedDetail(where) };
+  const top = where.top;
+  const readHead2 = headFileReader(top);
   const lists = [];
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
-    const text3 = getFileAtHead(top, relative(top, join(dir, ".rsct.json")).replace(/\\/g, "/"));
-    const parsed = text3 === null ? null : parsePackage(".rsct.json", { kind: "text", text: text3 });
+    const head = readHead2(relative(top, join(dir, ".rsct.json")).replace(/\\/g, "/"));
+    if (head.state === "failed") return { ok: false, reason: headUnreadable(head.said) };
+    const parsed = head.state === "present" ? parsePackage(".rsct.json", { kind: "text", text: head.text }) : null;
     if (parsed !== null) {
       const json = parsed.ok ? parsed.json : {};
       const branches = stringList(json.protected_branches);
       const extras = stringList(json.protected_patterns_extra);
       lists.push(effectiveProtectedList({ ...branches !== void 0 && { protected_branches: branches }, ...extras !== void 0 && { protected_patterns_extra: extras } }).list);
     }
-    if (relative(top, dir) === "" || dirname(dir) === dir) return lists;
+    if (relative(top, dir) === "" || dirname(dir) === dir) return { ok: true, lists };
   }
 }
 function integrationProtected(projectRoot, config2) {
-  const lists = headLists(projectRoot);
-  const atHead = lists.length > 0 ? lists : [effectiveProtectedList(void 0).list];
-  return effectiveProtectedList(config2 ?? void 0).list.filter((name2) => atHead.every((list) => list.includes(name2)));
+  const read2 = headLists(projectRoot);
+  if (!read2.ok) return { ok: false, reason: `the protected branches of the last commit could not be read, because ${read2.reason}` };
+  const atHead = read2.lists.length > 0 ? read2.lists : [effectiveProtectedList(void 0).list];
+  return { ok: true, list: effectiveProtectedList(config2 ?? void 0).list.filter((name2) => atHead.every((list) => list.includes(name2))) };
 }
 function blockTitles(rejection) {
   const findings = Array.isArray(rejection.findings) ? rejection.findings : [];
@@ -72915,7 +73162,8 @@ function resolveAcceptanceTarget(projectRoot, config2, source, deps = {}, execut
   const tree = tip === null ? null : readCommitTree(projectRoot, tip, executor);
   if (tip === null || tree === null) return { ok: false, status: "unreadable", message: `'${specLabel(source, 120)}' is not a commit RSCT can read: pass the branch or commit the merge, rebase or push integrates.` };
   const protectedList = integrationProtected(projectRoot, config2);
-  const base = integratedBase(projectRoot, protectedList, executor);
+  if (!protectedList.ok) return { ok: false, status: "unreadable", message: `RSCT cannot tell what is already integrated: ${protectedList.reason}.` };
+  const base = integratedBase(projectRoot, protectedList.list, executor);
   if (base === null) return { ok: false, status: "unreadable", message: "git could not list the remotes, so RSCT cannot tell what is already integrated." };
   const linked = linkedCommits(projectRoot, [tip], base.refs, read2.records, executor);
   if (!linked.ok) return { ok: false, status: "unreadable", message: `RSCT could not read the commits '${specLabel(source, 120)}' brings (${linked.reason}).` };
@@ -72935,7 +73183,7 @@ function resolveAcceptanceTarget(projectRoot, config2, source, deps = {}, execut
     return { ok: false, status: "not_required", message: `Every plan the commits of '${specLabel(source, 120)}' are linked to already has its acceptance for this tree.` };
   }
   const pick2 = candidates.find((c) => !c.rejected) ?? candidates[0];
-  const from = diffBase(projectRoot, tip, base, protectedList, executor);
+  const from = diffBase(projectRoot, tip, base, protectedList.list, executor);
   const entries = readRangeEntries(repo, from?.sha ?? null, tip);
   if (entries === null) return { ok: false, status: "unreadable", message: `git could not list what '${specLabel(source, 120)}' changes.` };
   const change = entries.map((e) => ({ status: e.status, path: e.path, blob: e.gitlink ? NESTED_REPOSITORY : e.blob }));
@@ -72989,7 +73237,8 @@ function acceptanceGate(projectRoot, config2, ask2, deps = {}, executor = defaul
   const cannot = (why) => gate({ reject_kind: "auditor_verdict_missing", reason: `${why}, so RSCT cannot tell which plans this ${ask2.action} brings need their acceptance. With the auditor on, the ${ask2.action} needs it. No dialog was shown.` });
   const read2 = loadAuditorState(projectRoot, recordDeps(deps));
   const protectedList = integrationProtected(projectRoot, config2);
-  const base = integratedBase(projectRoot, protectedList, executor);
+  if (!protectedList.ok) return cannot(protectedList.reason);
+  const base = integratedBase(projectRoot, protectedList.list, executor);
   if (base === null) return cannot("git could not list the remotes");
   const present = ask2.exclude.filter((ref) => resolvePinned(projectRoot, ref, executor) !== null);
   const linked = linkedCommits(projectRoot, [ask2.tip], [...present, ...base.refs], read2.unreadable === null ? read2.records : [], executor);
@@ -73129,13 +73378,14 @@ function shownList(label, items2) {
 }
 async function requestPushHandler(rawInput, internal = {}) {
   const input = requestPushInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config ?? void 0;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config ?? void 0;
   const gitExecutor = internal.gitExecutor ?? defaultGitExecutor;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
-  const gitState = internal.gitStateOverride ?? readGitState(projectRoot);
+  const refused2 = unconfirmedAnchorReason(projectRoot, "push");
+  const gitState = internal.gitStateOverride ?? (refused2 === null ? readGitState(projectRoot) : NO_GIT_STATE);
   const remote = input.remote ?? "origin";
   const branch = input.branch ?? gitState.branch;
   const branchLabel = branch ?? "<no-branch>";
@@ -73147,7 +73397,7 @@ async function requestPushHandler(rawInput, internal = {}) {
   const withAdvisories = (hints2) => [...advisories, ...hints2];
   const installAdvisory = evaluateInstallAdvisory({
     projectRoot,
-    rsctInstalled: resolution.rsct_installed,
+    rsctInstalled: resolution2.rsct_installed,
     projectVersion: config2?.rsct_version ?? null,
     auditConfig: config2?.audit,
     tool: "rsct_request_push",
@@ -73180,6 +73430,7 @@ async function requestPushHandler(rawInput, internal = {}) {
       hints: withAdvisories(opts.hints ?? [reason])
     };
   };
+  if (refused2 !== null) return reject2("anchor_unconfirmed", refused2);
   const remoteList = gitExecutor(projectRoot, ["remote"]);
   let remoteNames2 = null;
   if (remoteList.ok) {
@@ -73721,7 +73972,7 @@ var init_request_push = __esm({
     }).strict();
     requestPushTool = {
       name: "rsct_request_push",
-      description: "\xA7C-gated push. Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/\u2026', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). In a multi-repo project the linked universe is fetched before the dialog and the push is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the pushed commits touch. A push of the universe itself is refused (universe_push): the developer sends it. ACCEPTANCE (auditor on): the push to a branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing). To a branch that is not protected, a plan with open items in its progress file is skipped instead, with a line in the dialog. On rejection the approval is NOT consumed.",
+      description: "\xA7C-gated push. While git cannot confirm which repository the folder belongs to, every push is refused first, before any other check and any dialog (anchor_unconfirmed). Before any dialog: `remote` must be a CONFIGURED remote name (a URL or path is refused) and branch protection compares the RESOLVED push destination, so +main / HEAD:main / refs/heads/main are all recognised as main (a leading '-', a '*' glob refspec and an empty destination reject before git runs); a push with no branch resolved (HEAD not on a branch and no `branch` given) is refused; an armed review_drift lock refuses every push, as it refuses every commit; a protected destination needs pre_merge_ack and dev_approval.override_protected_branch, and there documentation/roadmap.md at the pushed commit is checked against the `## Roadmap item` line of the pushed branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog (on any other branch the dialog only shows whether the two agree); the push URLs are read (`git remote get-url --push --all`, git 2.7 or newer); and every commit the push carries is scanned for secrets (each commit's own diff, merge commits included; commits on the remote's tracking refs are skipped when every push URL names the same repository as the fetch URL and no other remote is named '<remote>/\u2026', otherwise the whole history is read; what the push sends must be a commit), so a finding needs dev_approval.override_secrets_check. A scan that cannot finish refuses (secrets_unreadable). The forced OS dialog then lists every push URL (credentials masked), the destination and commit, a FORCE or DELETE in words, the protected branch, each secret finding as file:line, rule and commit (never the value), the pre_merge_ack answers and the push options sent, and after the framework footer the agent's reasons and ack note. The push URLs are read again after the dialog (push_url_changed if they moved). The push runs `git push` with an explicit full refspec, --no-follow-tags, --recurse-submodules=check when the repository config would push or check submodules (=no otherwise), and exactly the push options shown. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). A push to a local path lists that repository's own too, and the coverage dry run of a protected push runs only when nothing in the list is new (programs_changed). In a multi-repo project the linked universe is fetched before the dialog and the push is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the pushed commits touch. A push of the universe itself is refused (universe_push): the developer sends it. ACCEPTANCE (auditor on): the push to a branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing). To a branch that is not protected, a plan with open items in its progress file is skipped instead, with a line in the dialog. On rejection the approval is NOT consumed.",
       inputSchema: {
         type: "object",
         properties: {
@@ -73753,13 +74004,14 @@ var init_request_push = __esm({
 // src/tools/request-merge.ts
 async function requestMergeHandler(rawInput, internal = {}) {
   const input = requestMergeInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config ?? void 0;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config ?? void 0;
   const gitExecutor = internal.gitExecutor ?? defaultGitExecutor;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
-  const gitState = internal.gitStateOverride ?? readGitState(projectRoot);
+  const refused2 = unconfirmedAnchorReason(projectRoot, "merge");
+  const gitState = internal.gitStateOverride ?? (refused2 === null ? readGitState(projectRoot) : NO_GIT_STATE);
   const targetBranch = gitState.branch;
   const targetLabel = targetBranch ?? "<no-branch>";
   const no_ff = input.no_ff ?? true;
@@ -73771,7 +74023,7 @@ async function requestMergeHandler(rawInput, internal = {}) {
   const withAdvisories = (hints2) => [...advisories, ...hints2];
   const installAdvisory = evaluateInstallAdvisory({
     projectRoot,
-    rsctInstalled: resolution.rsct_installed,
+    rsctInstalled: resolution2.rsct_installed,
     projectVersion: config2?.rsct_version ?? null,
     auditConfig: config2?.audit,
     tool: "rsct_request_merge",
@@ -73813,6 +74065,7 @@ async function requestMergeHandler(rawInput, internal = {}) {
       hints: withAdvisories(opts.hints ?? [reason])
     };
   };
+  if (refused2 !== null) return reject2("anchor_unconfirmed", refused2);
   const integratingPlan = findPlanByBranch(projectRoot, input.source_branch);
   const progressOpen = branchPlansHaveOpenItems(projectRoot, [input.source_branch]);
   const range = (internal.rangeReader ?? getRangePaths)(projectRoot, "HEAD", input.source_branch);
@@ -74223,7 +74476,7 @@ var init_request_merge = __esm({
     }).strict();
     requestMergeTool = {
       name: "rsct_request_merge",
-      description: "\xA7C-gated merge of `source_branch` into the current branch (default --no-ff). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). In a multi-repo project the linked universe is fetched before the dialog and the merge is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the merged commits touch. ACCEPTANCE (auditor on): the merge needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
+      description: "\xA7C-gated merge of `source_branch` into the current branch (default --no-ff). While git cannot confirm which repository the folder belongs to, every merge is refused first, before any other check and any dialog (anchor_unconfirmed). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at the source commit is checked against the `## Roadmap item` line of the source branch's plan (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from the source; an armed review_drift lock refuses, as it refuses every commit; a protected target, and --allow-unrelated-histories on any target (force-like), need dev_approval.override_protected_branch; the source is pinned to its commit; and every commit the merge brings is scanned for secrets (each commit's own diff, merge commits included), so a finding needs dev_approval.override_secrets_check. The forced OS dialog then lists the pinned source commit, the protected branch and unrelated histories, each secret finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A source that moved after the dialog refuses (source_moved). The merge runs on the pinned commit (with the usual merge message), and HEAD must still be on the branch and commit it was on at the dialog (target_moved otherwise). After the merge, the merge commit it wrote, if any, is scanned (the source's commits were scanned before the dialog, at the pinned commit); a finding the dialog did not show arms review_drift with its paths, so commits, merges, rebases and pushes are refused until a REVIEW covers them. This is the LOCAL merge-commit path; GitHub PR merges are equivalent for cleanup purposes. On a successful merge whose plan is complete, the hints suggest deleting the merged working branch + plan_/progress_/spec_ files (never automated). Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the source brings into a hooks folder kept in the work tree (a hook only the source changed in that exact version; one changed on both sides, that differs between merge bases, or that may receive content moved in from another file or folder, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). In a multi-repo project the linked universe is fetched before the dialog and the merge is refused when that fails (universe_not_synced: call rsct_universe_sync), and the dialog lists the contract surfaces the merged commits touch. ACCEPTANCE (auditor on): the merge needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
       inputSchema: {
         type: "object",
         properties: {
@@ -74259,9 +74512,9 @@ var init_request_merge = __esm({
 // src/tools/plan-authorize.ts
 async function planAuthorizeHandler(rawInput, internal = {}) {
   const input = planAuthorizeInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config ?? void 0;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config ?? void 0;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
@@ -74271,7 +74524,7 @@ async function planAuthorizeHandler(rawInput, internal = {}) {
   const branchLabel = branch ?? "<no-branch>";
   const installAdvisory = evaluateInstallAdvisory({
     projectRoot,
-    rsctInstalled: resolution.rsct_installed,
+    rsctInstalled: resolution2.rsct_installed,
     projectVersion: config2?.rsct_version ?? null,
     auditConfig: config2?.audit,
     tool: "rsct_plan_authorize",
@@ -74623,9 +74876,9 @@ var init_plan_authorize = __esm({
 // src/tools/plan-revoke.ts
 async function planRevokeHandler(rawInput, internal = {}) {
   const input = planRevokeInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const now = internal.now ?? /* @__PURE__ */ new Date();
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
   const existing = readPhaseState(projectRoot);
@@ -74750,9 +75003,9 @@ var init_plan_revoke = __esm({
 // src/tools/plan-dispose.ts
 async function planDisposeHandler(rawInput, internal = {}) {
   const input = planDisposeInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const now = internal.now ?? /* @__PURE__ */ new Date();
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
   const write = stampPlanDisposition(projectRoot, {
@@ -74857,13 +75110,14 @@ var init_plan_dispose = __esm({
 // src/tools/request-rebase.ts
 async function requestRebaseHandler(rawInput, internal = {}) {
   const input = requestRebaseInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config ?? void 0;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config ?? void 0;
   const promptFn = internal.promptFn ?? promptYesNo;
   const gitExecutor = internal.gitExecutor ?? defaultGitExecutor;
   const now = internal.now ?? /* @__PURE__ */ new Date();
-  const gitState = internal.gitStateOverride ?? readGitState(projectRoot);
+  const refused2 = unconfirmedAnchorReason(projectRoot, input.mode ?? "rebase");
+  const gitState = internal.gitStateOverride ?? (refused2 === null ? readGitState(projectRoot) : NO_GIT_STATE);
   const currentBranch = gitState.branch;
   const currentLabel = currentBranch ?? "<no-branch>";
   const mode = input.mode ?? "rebase";
@@ -74917,6 +75171,7 @@ async function requestRebaseHandler(rawInput, internal = {}) {
       hints: opts.hints ?? [reason]
     });
   };
+  if (refused2 !== null) return reject2("anchor_unconfirmed", refused2);
   const currentPlan = currentBranch ? findPlanByBranch(projectRoot, currentBranch) : null;
   const progressOpen = branchPlansHaveOpenItems(projectRoot, [currentBranch, ...mode === "squash" ? [input.ref] : []]);
   const range = mode === "rebase" ? (internal.rangeReader ?? getRangePaths)(projectRoot, input.ref, "HEAD") : (internal.rangeReader ?? getRangePaths)(projectRoot, "HEAD", input.ref);
@@ -74941,7 +75196,7 @@ async function requestRebaseHandler(rawInput, internal = {}) {
   }
   const installAdvisory = evaluateInstallAdvisory({
     projectRoot,
-    rsctInstalled: resolution.rsct_installed,
+    rsctInstalled: resolution2.rsct_installed,
     projectVersion: config2?.rsct_version ?? null,
     auditConfig: config2?.audit,
     tool: "rsct_request_rebase",
@@ -75239,7 +75494,7 @@ var init_request_rebase = __esm({
     }).strict();
     requestRebaseTool = {
       name: "rsct_request_rebase",
-      description: "\xA7C-gated rebase / squash \u2014 the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing \u2014 rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). ACCEPTANCE (auditor on): the rebase or squash of a protected branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
+      description: "\xA7C-gated rebase / squash \u2014 the history-rewriting integration paths, ALWAYS per-action (never covered by a plan token). While git cannot confirm which repository the folder belongs to, every rebase and squash is refused first, before any other check and any dialog (anchor_unconfirmed). Before any dialog: pre_merge_ack is checked; documentation/roadmap.md at its commit is checked against the `## Roadmap item` line of the plan of the branch being integrated (the current one for rebase, `ref` for squash) (roadmap_not_updated, roadmap_line_invalid), and items that go back or disappear are listed in the dialog; HEAD must be on a branch with a commit (detached_head otherwise) and differ from `ref`; an armed review_drift lock refuses; rewriting a PROTECTED branch needs dev_approval.override_protected_branch; `ref` is pinned to its commit; and for mode='rebase' every commit on either side since the merge base is scanned for secrets (each commit's own diff), so a finding needs dev_approval.override_secrets_check. The forced OS dialog lists the pinned commit, the protected branch, each finding as file:line, rule and commit (never the value) and the pre_merge_ack answers, and after the framework footer the agent's reasons and ack note. A `ref` that moved after the dialog refuses (source_moved), and so does a HEAD no longer on the branch and commit it was on at the dialog (target_moved). mode='rebase' runs `git rebase` on the pinned commit and then scans the rewritten commits again: a finding the dialog did not show arms review_drift with its paths. mode='squash' runs `git merge --squash <ref>` (stages a squashed change WITHOUT committing \u2014 rsct_request_commit scans it when it is committed). Conflicts surface as mutation_failed with git's stderr; content resolved by hand during `git rebase --continue` is outside RSCT, and the push gate scans it again; nothing is force-pushed. Before the dialog it also lists every file in the hooks folder git runs and every configured key that runs a program (ssh command, credential helper, filters, merge drivers, signing, remote programs, transport helpers, the gc hook), with its origin and URL credentials masked, and the hooks the ref brings into a hooks folder kept in the work tree (a hook only the ref changed in that exact version, and for a rebase each version the replayed commits carry; one changed on both sides, that differs between merge bases, that may receive content moved in from another file or folder, or that a rebase merges, as merged while git runs, its content not known before), marking what is new or changed since the last approved call; the list is read again right before git runs (programs_moved), and a list that cannot be read refuses (programs_unreadable). ACCEPTANCE (auditor on): the rebase or squash of a protected branch needs the auditor's acceptance of each plan whose commits it brings (an RSCT-Plan line, or a link recorded on this machine), beyond the remote default branch; with no verdict it is refused before any dialog (auditor_acceptance_missing: call rsct_auditor_run with role 'acceptance' and source), a rejection is refused too (auditor_acceptance_rejected) unless dev_approval.override_auditor_acceptance takes it to the dialog, which never covers a missing verdict, and records it cannot read refuse (auditor_verdict_missing).",
       inputSchema: {
         type: "object",
         properties: {
@@ -75577,17 +75832,17 @@ ${head}${overflow}`,
     });
   }
   const context = scopeContext(input.projectRoot);
-  const scope = declaredDecisionCoverage(input.projectRoot, input.declaredPaths, { decisions, antiDecisions }, context);
-  hints.push(...scope.hints);
-  if (scope.hits.length > 0) {
+  const scope2 = declaredDecisionCoverage(input.projectRoot, input.declaredPaths, { decisions, antiDecisions }, context);
+  hints.push(...scope2.hints);
+  if (scope2.hits.length > 0) {
     findings.push({
       id: nextId("gap"),
       category: "gap",
       severity: "address-now",
-      title: `Decisions bound to the declared paths (${scope.hits.length}): ${hitLabels(scope.hits)}`,
+      title: `Decisions bound to the declared paths (${scope2.hits.length}): ${hitLabels(scope2.hits)}`,
       detail: `Their "Applies to" line binds these decisions to the paths this spec declares, so they govern the change even when no claim shares words with them. Read each entry before code-phase:
-${hitDetailLines(scope.hits)}`,
-      affected_paths: [...new Set(scope.hits.map((hit) => hit.path))],
+${hitDetailLines(scope2.hits)}`,
+      affected_paths: [...new Set(scope2.hits.map((hit) => hit.path))],
       source: "decision-scope"
     });
   }
@@ -75674,9 +75929,9 @@ var init_verification_checklist = __esm({
 // src/tools/phase-verification-start.ts
 async function phaseVerificationStartHandler(rawInput) {
   const input = phaseVerificationStartInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const phaseStatePathStr = phaseStatePath(projectRoot);
   const requestedPersona = input.persona ?? null;
   const walk2 = walkReverseDeps({
@@ -75726,7 +75981,7 @@ async function phaseVerificationStartHandler(rawInput) {
     return {
       status: "skipped_tier",
       findings_run_id: null,
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       spec_ref: input.spec_ref,
       spec_tier: input.spec_tier,
       requested_persona: requestedPersona,
@@ -75768,7 +76023,7 @@ async function phaseVerificationStartHandler(rawInput) {
     return {
       status: "phase_already_active",
       findings_run_id: null,
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       spec_ref: input.spec_ref,
       spec_tier: input.spec_tier,
       requested_persona: requestedPersona,
@@ -75804,7 +76059,7 @@ async function phaseVerificationStartHandler(rawInput) {
     return {
       status: "state_write_failed",
       findings_run_id: null,
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       spec_ref: input.spec_ref,
       spec_tier: input.spec_tier,
       requested_persona: requestedPersona,
@@ -75839,7 +76094,7 @@ async function phaseVerificationStartHandler(rawInput) {
     return {
       status: "previous_task_pending",
       findings_run_id: null,
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       spec_ref: input.spec_ref,
       spec_tier: input.spec_tier,
       requested_persona: requestedPersona,
@@ -75962,7 +76217,7 @@ async function phaseVerificationStartHandler(rawInput) {
   return {
     status: writeResult.ok ? "verified" : "state_write_failed",
     findings_run_id: writeResult.ok ? findingsRunId : null,
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     spec_ref: input.spec_ref,
     spec_tier: input.spec_tier,
     requested_persona: requestedPersona,
@@ -76075,9 +76330,9 @@ var init_phase_verification_start = __esm({
 // src/tools/phase-verification-complete.ts
 async function phaseVerificationCompleteHandler(rawInput, internal = {}) {
   const input = phaseVerificationCompleteInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
@@ -76611,19 +76866,19 @@ function classify(description) {
 }
 async function classifyTaskHandler(rawInput) {
   const input = classifyTaskInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const { tier, signals, reasoning } = classify(input.task_description);
   const recommended = [...RECOMMENDED_PHASES[tier]];
   const stampHints = [];
-  if (resolution.rsct_installed) {
-    const stamp3 = stampClassifyVerdict(resolution.root, {
+  if (resolution2.rsct_installed) {
+    const stamp3 = stampClassifyVerdict(resolution2.root, {
       tier,
       signalsSummary: signals.join(" | ")
     });
     appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       { event: "classify.verdict", tool: "rsct_classify_task", tier, recorded: stamp3.ok },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     if (!stamp3.ok) {
       stampHints.push(
@@ -76633,7 +76888,7 @@ async function classifyTaskHandler(rawInput) {
   }
   let activePlan = null;
   if (input.use_active_plan_slug) {
-    const plan = findActivePlan(resolution.root);
+    const plan = findActivePlan(resolution2.root);
     if (plan) activePlan = { slug: plan.slug, status: plan.status };
   }
   const hints = [...stampHints];
@@ -76988,11 +77243,11 @@ function isKnownPhase(value) {
 }
 async function phaseStatusHandler(rawInput) {
   const input = phaseStatusInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const read2 = readPhaseState(resolution.root);
-  const worktree = readWorktreeInfo(resolution.root);
-  const hints = [];
-  if (!resolution.rsct_installed) {
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const read2 = readPhaseState(resolution2.root);
+  const worktree = worktreeInfoFor(resolution2.root);
+  const hints = [...unconfirmedHints(resolution2.root)];
+  if (!resolution2.rsct_installed) {
     hints.push(
       "Project is not rsct-managed \u2014 phase machine state will be unknown. Run /rsct-setup before relying on this tool."
     );
@@ -77002,7 +77257,7 @@ async function phaseStatusHandler(rawInput) {
       "No .rsct/phase-state.json yet \u2014 no active phase. Call rsct_classify_task to choose a tier, then rsct_phase_<phase>_start."
     );
     return {
-      rsct_installed: resolution.rsct_installed,
+      rsct_installed: resolution2.rsct_installed,
       phase_state_exists: false,
       active_phase: null,
       spec_slug: null,
@@ -77069,7 +77324,7 @@ async function phaseStatusHandler(rawInput) {
     const checkedAt = /* @__PURE__ */ new Date();
     const expiryMs = tokenExpiryMs(token, checkedAt);
     const expired = expiryMs === null || expiryMs <= checkedAt.getTime();
-    const recorded = !expired && isTokenMintRecorded(resolution.root, resolution.config?.audit, token);
+    const recorded = !expired && isTokenMintRecorded(resolution2.root, resolution2.config?.audit, token);
     const expiresAt = expiryMs === null ? token.expires_at : new Date(expiryMs).toISOString();
     planAuth = {
       plan_slug: token.plan_slug,
@@ -77095,7 +77350,7 @@ async function phaseStatusHandler(rawInput) {
     );
   }
   return {
-    rsct_installed: resolution.rsct_installed,
+    rsct_installed: resolution2.rsct_installed,
     phase_state_exists: true,
     active_phase: active,
     spec_slug: state?.spec_slug ?? null,
@@ -77120,7 +77375,7 @@ var init_phase_status = __esm({
     init_phase_scope();
     init_run_alone();
     init_findings();
-    init_git();
+    init_repo_anchor();
     init_plan_authorization();
     init_plan_token_record();
     init_phase_machine();
@@ -77144,16 +77399,16 @@ var init_phase_status = __esm({
 // src/tools/phase-research-start.ts
 async function phaseResearchStartHandler(rawInput) {
   const input = phaseResearchStartInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "research",
     specRef: input.spec_ref
   };
   if (input.spec_slug !== void 0) args2.specSlug = input.spec_slug;
   if (input.scope_globs !== void 0) args2.scopeGlobs = input.scope_globs;
   if (input.persona !== void 0) args2.persona = input.persona;
-  return startPhaseGeneric(args2, resolution.config);
+  return startPhaseGeneric(args2, resolution2.config);
 }
 var phaseResearchStartInputSchema, phaseResearchStartTool;
 var init_phase_research_start = __esm({
@@ -77199,15 +77454,15 @@ var init_phase_research_start = __esm({
 // src/tools/phase-research-complete.ts
 async function phaseResearchCompleteHandler(rawInput, internal = {}) {
   const input = phaseResearchCompleteInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   return gatePhaseComplete(
     {
-      projectRoot: resolution.root,
+      projectRoot: resolution2.root,
       phase: "research",
       specRef: input.spec_ref,
       devApproval: input.dev_approval
     },
-    resolution.config,
+    resolution2.config,
     internal
   );
 }
@@ -77248,16 +77503,16 @@ var init_phase_research_complete = __esm({
 // src/tools/phase-spec-start.ts
 async function phaseSpecStartHandler(rawInput) {
   const input = phaseSpecStartInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "spec",
     specRef: input.spec_ref
   };
   if (input.spec_slug !== void 0) args2.specSlug = input.spec_slug;
   if (input.scope_globs !== void 0) args2.scopeGlobs = input.scope_globs;
   if (input.persona !== void 0) args2.persona = input.persona;
-  return startPhaseGeneric(args2, resolution.config);
+  return startPhaseGeneric(args2, resolution2.config);
 }
 var phaseSpecStartInputSchema, phaseSpecStartTool;
 var init_phase_spec_start = __esm({
@@ -77318,20 +77573,20 @@ async function phaseSpecCompleteHandler(rawInput, internal = {}) {
   const removed = detectRemovedOptions(rawInput, PHASE_SPEC_COMPLETE_REMOVED_OPTIONS);
   if (removed) return removed;
   const input = phaseSpecCompleteInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "spec",
     specRef: input.spec_ref,
     devApproval: input.dev_approval
   };
-  const precheck = precheckPhaseComplete(args2, resolution.config, internal);
+  const precheck = precheckPhaseComplete(args2, resolution2.config, internal);
   if (precheck) return precheck;
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
-  const anchored = anchorPlan(resolution.root, input.plan_slug ?? planSlugOf(input.spec_ref));
+  const anchored = anchorPlan(resolution2.root, input.plan_slug ?? planSlugOf(input.spec_ref));
   if (!anchored.ok) {
     const audit = appendAudit(
-      resolution.root,
+      resolution2.root,
       {
         event: "spec.complete.rejected",
         tool: "rsct_phase_spec_complete",
@@ -77340,7 +77595,7 @@ async function phaseSpecCompleteHandler(rawInput, internal = {}) {
         reject_kind: anchored.kind,
         reason: anchored.reason
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     return {
       status: "rejected",
@@ -77360,7 +77615,7 @@ async function phaseSpecCompleteHandler(rawInput, internal = {}) {
   }
   const { anchor: anchor3 } = anchored;
   const dialog = anchorDialog(anchor3);
-  const result = await gatePhaseComplete(args2, resolution.config, {
+  const result = await gatePhaseComplete(args2, resolution2.config, {
     ...internal,
     dialogFacts: dialog.facts,
     ...dialog.detail !== null && { dialogDetail: dialog.detail },
@@ -77368,7 +77623,7 @@ async function phaseSpecCompleteHandler(rawInput, internal = {}) {
   });
   if (result.status === "completed" && anchor3.line.relation === "outside") {
     appendAudit(
-      resolution.root,
+      resolution2.root,
       {
         event: "roadmap.outside",
         tool: "rsct_phase_spec_complete",
@@ -77377,7 +77632,7 @@ async function phaseSpecCompleteHandler(rawInput, internal = {}) {
         reason: anchor3.line.reason,
         channel: result.channel
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
   }
   return result;
@@ -77758,7 +78013,7 @@ function evaluatePlanTrackingGate(args2) {
 }
 async function phaseCodeStartHandler(rawInput, internal = {}) {
   const input = phaseCodeStartInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const notEvaluatedPlanTracking = {
     status: "not_evaluated",
     spec_tier: input.spec_tier,
@@ -77770,14 +78025,14 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
     hint: "plan-tracking gate not evaluated (an earlier gate rejected first)."
   };
   const evidenceGate = evaluateEvidenceGate({
-    projectRoot: resolution.root,
-    config: resolution.config,
+    projectRoot: resolution2.root,
+    config: resolution2.config,
     specTier: input.spec_tier,
     toolName: "rsct_phase_code_start"
   });
   if (evidenceGate.status === "absent") {
     const audit = appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.rejected",
         tool: "rsct_phase_code_start",
@@ -77785,7 +78040,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         spec_tier: input.spec_tier,
         reject_kind: "classify_evidence_absent"
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     return {
@@ -77816,16 +78071,16 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
       hints: [evidenceGate.hint]
     };
   }
-  const auditor = effectiveAuditor(resolution.root);
-  const current2 = auditor.enabled ? readPhaseState(resolution.root).state : null;
+  const auditor = effectiveAuditor(resolution2.root);
+  const current2 = auditor.enabled ? readPhaseState(resolution2.root).state : null;
   const verified = current2?.verification;
   const ownVerification = verified !== void 0 && verified.spec_ref === input.spec_ref ? verified : void 0;
   const checkedPlan = ownVerification?.plan_slug ?? null;
   const auditorRefusal = (reject_kind, reason) => {
     const audit = appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       { event: `code.start.${reject_kind}`, tool: "rsct_phase_code_start", spec_ref: input.spec_ref },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     return {
@@ -77862,7 +78117,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
       `The V of '${input.spec_ref}' checked plan_${checkedPlan}.md, and this code start names ${input.plan_slug === void 0 ? "no master plan" : `plan_${input.plan_slug}.md`}. With the auditor on, the code start names the master plan its V named: pass plan_slug '${checkedPlan}', or run the V again with the other plan.`
     );
   }
-  const pmLock = auditor.enabled ? planLock(resolution.root, input.spec_slug ?? current2?.spec_slug ?? input.spec_ref, input.plan_slug ?? null, ownVerification, internal.auditorDeps) : null;
+  const pmLock = auditor.enabled ? planLock(resolution2.root, input.spec_slug ?? current2?.spec_slug ?? input.spec_ref, input.plan_slug ?? null, ownVerification, internal.auditorDeps) : null;
   if (pmLock !== null) return auditorRefusal(pmLock.reject_kind, pmLock.reason);
   const requestedBypasses = [];
   if (input.override_verification_skip) requestedBypasses.push("verification_skip");
@@ -77870,13 +78125,13 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   if (input.override_plan_tracking) requestedBypasses.push("plan_tracking");
   const rawApproval = DevApprovalSchema.safeParse(input.dev_approval);
   const bypassGate = await gateCeremonyBypass({
-    projectRoot: resolution.root,
-    config: resolution.config,
+    projectRoot: resolution2.root,
+    config: resolution2.config,
     toolName: "rsct_phase_code_start",
     specRef: input.spec_ref,
     specTier: input.spec_tier,
     bypasses: requestedBypasses,
-    states: bypassStates(resolution.root, input),
+    states: bypassStates(resolution2.root, input),
     agentReason: rawApproval.success ? rawApproval.data.reason : null,
     devApproval: input.dev_approval,
     ...internal.promptFn !== void 0 && { promptFn: internal.promptFn },
@@ -77884,7 +78139,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   });
   if (bypassGate.status === "rejected") {
     const audit = appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.rejected",
         tool: "rsct_phase_code_start",
@@ -77894,7 +78149,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         reason: bypassGate.reason,
         bypasses_requested: requestedBypasses
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     return {
@@ -77926,13 +78181,13 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
     };
   }
   const classifyGate = evaluateClassifyGate({
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     specTier: input.spec_tier,
     overrideClassifyDowngrade: input.override_classify_downgrade
   });
   if (classifyGate.status === "rejected_downgrade") {
     const audit = appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.rejected",
         tool: "rsct_phase_code_start",
@@ -77942,7 +78197,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         tier_max_recorded: classifyGate.tier_max_recorded,
         classified_at: classifyGate.classified_at
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     const placeholderVGate = {
@@ -77970,7 +78225,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   }
   if (classifyGate.status === "overridden") {
     appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.classify_downgrade_override",
         tool: "rsct_phase_code_start",
@@ -77978,11 +78233,11 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         spec_tier: input.spec_tier,
         tier_max_recorded: classifyGate.tier_max_recorded
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
   }
   const planTrackingGate = evaluatePlanTrackingGate({
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     planSlug: input.plan_slug,
     specSlug: input.spec_slug,
     specTier: input.spec_tier,
@@ -77990,7 +78245,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   });
   if (PLAN_TRACKING_REJECTS.has(planTrackingGate.status)) {
     const audit = appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.rejected",
         tool: "rsct_phase_code_start",
@@ -78001,7 +78256,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         plan_slug: planTrackingGate.plan_slug,
         is_multi_phase: planTrackingGate.is_multi_phase
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     const placeholderVGate = {
@@ -78029,7 +78284,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   }
   if (planTrackingGate.status === "overridden") {
     appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.plan_tracking_override",
         tool: "rsct_phase_code_start",
@@ -78038,11 +78293,11 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         plan_slug: planTrackingGate.plan_slug,
         is_multi_phase: planTrackingGate.is_multi_phase
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
   }
   const gate = evaluateVerificationGate({
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     specRef: input.spec_ref,
     specTier: input.spec_tier,
     overrideVerificationSkip: input.override_verification_skip
@@ -78050,7 +78305,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   if (gate.status === "rejected_required" || gate.status === "rejected_incomplete") {
     const rejectKind = gate.status === "rejected_required" ? "verification_required" : "verification_incomplete";
     const audit = appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.rejected",
         tool: "rsct_phase_code_start",
@@ -78061,7 +78316,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         v_spec_ref: gate.v_spec_ref,
         v_completed_at: gate.v_completed_at
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     return {
@@ -78081,7 +78336,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   }
   if (gate.status === "overridden") {
     appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.verification_override",
         tool: "rsct_phase_code_start",
@@ -78090,13 +78345,13 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         v_block_found: gate.v_block_found,
         v_spec_ref: gate.v_spec_ref
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
   }
-  const bootstrap = evaluateBootstrapMarker({ projectRoot: resolution.root });
+  const bootstrap = evaluateBootstrapMarker({ projectRoot: resolution2.root });
   if (bootstrap.status !== "fresh") {
     appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "code.start.bootstrap_warning",
         tool: "rsct_phase_code_start",
@@ -78105,16 +78360,16 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         bootstrap_at: bootstrap.bootstrap_at,
         age_ms: bootstrap.age_ms
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
   }
   let runAlonePatch = null;
   if (input.run_alone) {
-    const currentRead = readPhaseState(resolution.root);
+    const currentRead = readPhaseState(resolution2.root);
     const current3 = currentRead.state ?? {};
     const rejectRunAlone = (rejectKind, reason) => {
       const audit = appendAuditEntry(
-        resolution.root,
+        resolution2.root,
         {
           event: rejectKind === "dialog_no" || rejectKind === "dialog_failed" || rejectKind === "force_dialog_no_channel" || rejectKind === "no_channel" ? "run_alone.declined" : "code.start.rejected",
           tool: "rsct_phase_code_start",
@@ -78123,7 +78378,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
           reject_kind: rejectKind,
           reason
         },
-        resolution.config?.audit
+        resolution2.config?.audit
       );
       const fields = auditFields(audit);
       return {
@@ -78148,19 +78403,20 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         `A run-alone record already exists for spec '${existingBlock.spec_slug}'${existingBlock.pending.length > 0 ? ` with phases waiting for the developer (${existingBlock.pending.map((p) => p.phase).join(", ")})` : ""}. It ends when a REVIEW is approved with nothing pending, or with rsct_phase_abandon while a phase is active. Start the code phase without run_alone, or finish that run first.`
       );
     }
-    const home = runAloneHome(resolution.root);
-    if (home !== null) {
+    const home = runAloneHome(resolution2.root);
+    if (home.state === "unknown") return rejectRunAlone("anchor_unconfirmed", `${home.reason}. Run alone was not started and no dialog was shown.`);
+    if (home.state === "home") {
       return rejectRunAlone(
         "run_alone_not_at_root",
-        `Run alone is only available at the root of the repository or worktree (${home.replace(/\\/g, "/")}): the record must live where every commit and REVIEW of this repository reads it. Start it from that root.`
+        `Run alone is only available at the root of the repository or worktree (${home.home.replace(/\\/g, "/")}): the record must live where every commit and REVIEW of this repository reads it. Start it from that root.`
       );
     }
     if (currentRead.parse_error === void 0 && !startWouldBeRefused(current3, input.spec_ref, input.spec_slug)) {
       const specSlug = input.spec_slug ?? current3.spec_slug ?? input.spec_ref;
       const choice = await gateRunAloneChoice({
-        projectRoot: resolution.root,
-        config: resolution.config,
-        rsctInstalled: resolution.rsct_installed,
+        projectRoot: resolution2.root,
+        config: resolution2.config,
+        rsctInstalled: resolution2.rsct_installed,
         specSlug,
         devApproval: input.dev_approval,
         ...internal.promptFn !== void 0 && { promptFn: internal.promptFn },
@@ -78175,14 +78431,14 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
     }
   }
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "code",
     specRef: input.spec_ref
   };
   if (input.spec_slug !== void 0) args2.specSlug = input.spec_slug;
   if (input.scope_globs !== void 0) args2.scopeGlobs = input.scope_globs;
   if (input.persona !== void 0) args2.persona = input.persona;
-  const result = startPhaseGeneric(args2, resolution.config, runAlonePatch ? { patch: runAlonePatch } : {});
+  const result = startPhaseGeneric(args2, resolution2.config, runAlonePatch ? { patch: runAlonePatch } : {});
   const extras = {
     verification_gate: gate,
     classify_gate: classifyGate,
@@ -78192,7 +78448,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   const baseHints = result.hints ?? [];
   if (runAlonePatch && result.status === "started") {
     appendAuditEntry(
-      resolution.root,
+      resolution2.root,
       {
         event: "run_alone.approved",
         tool: "rsct_phase_code_start",
@@ -78200,7 +78456,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
         spec_slug: result.spec_slug,
         spec_tier: input.spec_tier
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     baseHints.push(
       `Run alone approved by the developer: rsct_phase_code_complete and rsct_phase_test_complete close with no dialog; each waits for the developer, who approves it at rsct_phase_review_complete before any commit. Follow the approved plan; stop when the review work is done.`
@@ -78211,7 +78467,7 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
   }
   if (auditor.enabled && result.status === "started") {
     const tier = effectiveTier(ownVerification?.spec_tier, input.spec_tier);
-    const frozen = freezePlan(resolution.root, { planSlug: input.plan_slug ?? null, specSlug: result.spec_slug ?? input.spec_ref, tier }, internal.auditorDeps ?? {});
+    const frozen = freezePlan(resolution2.root, { planSlug: input.plan_slug ?? null, specSlug: result.spec_slug ?? input.spec_ref, tier }, internal.auditorDeps ?? {});
     const planned = tier === "standard" || tier === "complex";
     baseHints.push(
       !frozen.ok ? `\u26A0 Auditor: the plan could not be frozen (${frozen.reason}); the auditor's locks ask for a new rsct_phase_code_start before they open.` : frozen.hash === null ? `${planned ? "\u26A0 " : ""}Auditor: no plan or spec file was found for this task (tier ${tier}), so the auditor has no plan to check the work against.` : `Auditor: this task's plan is frozen (sha256 ${frozen.hash.slice(0, 12)}, tier ${tier}); the auditor's roles read this copy, never the live plan.`
@@ -78222,9 +78478,9 @@ async function phaseCodeStartHandler(rawInput, internal = {}) {
     return { ...result, ...extras, hints: baseHints };
   }
   const record2 = (internal.approvalRecorder ?? recordConsumedApproval)(rawApproval.data, {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     ...internal.now !== void 0 && { now: internal.now },
-    auditConfig: resolution.config?.audit
+    auditConfig: resolution2.config?.audit
   });
   if (!record2.ok) {
     baseHints.push(
@@ -78350,14 +78606,14 @@ var init_phase_code_start = __esm({
 // src/tools/phase-code-complete.ts
 async function phaseCodeCompleteHandler(rawInput, internal = {}) {
   const input = phaseCodeCompleteInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "code",
     specRef: input.spec_ref,
     devApproval: input.dev_approval
   };
-  return deferPhaseComplete(args2, resolution.config, internal) ?? gatePhaseComplete(args2, resolution.config, internal);
+  return deferPhaseComplete(args2, resolution2.config, internal) ?? gatePhaseComplete(args2, resolution2.config, internal);
 }
 var phaseCodeCompleteInputSchema, phaseCodeCompleteTool;
 var init_phase_code_complete = __esm({
@@ -78392,9 +78648,9 @@ var init_phase_code_complete = __esm({
 // src/tools/phase-review-start.ts
 async function phaseReviewStartHandler(rawInput, internal = {}) {
   const input = phaseReviewStartInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "review",
     specRef: input.spec_ref
   };
@@ -78403,10 +78659,10 @@ async function phaseReviewStartHandler(rawInput, internal = {}) {
   if (input.persona !== void 0) args2.persona = input.persona;
   const declared = input.findings ?? [];
   const runId = declared.length > 0 ? computeRunId(declared) : null;
-  const previous = readPhaseState(resolution.root).state;
+  const previous = readPhaseState(resolution2.root).state;
   const hadFindings = previous?.review_findings !== void 0;
   const declaredAt = (internal.now ?? /* @__PURE__ */ new Date()).toISOString();
-  const headSha = getHeadShaFull(resolution.root);
+  const headSha = getHeadShaFull(resolution2.root);
   const patch = (state) => {
     if (runId === null) {
       delete state.review_findings;
@@ -78427,14 +78683,14 @@ async function phaseReviewStartHandler(rawInput, internal = {}) {
       state.review = reopened;
     }
   };
-  const result = await startPhaseGeneric(args2, resolution.config, {
+  const result = await startPhaseGeneric(args2, resolution2.config, {
     ...internal,
     patch
   });
   if (hadFindings && result.status === "started") {
     const discarded = readFindingsBaseline(previous?.review_findings?.findings) ?? [];
     const audit = (internal.auditWriter ?? appendAuditEntry)(
-      resolution.root,
+      resolution2.root,
       {
         event: "review.findings_replaced",
         tool: "rsct_phase_review_start",
@@ -78445,7 +78701,7 @@ async function phaseReviewStartHandler(rawInput, internal = {}) {
         discarded_ids: discarded.map((f) => f.id),
         declared_count: declared.length
       },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     if (fields.audit_error) result.audit_error = fields.audit_error;
@@ -78455,14 +78711,14 @@ async function phaseReviewStartHandler(rawInput, internal = {}) {
   }
   const persisted = result.status === "started" && result.phase_state_written;
   if (persisted) {
-    const started = recordReviewStart(resolution.root, internal.auditorDeps);
+    const started = recordReviewStart(resolution2.root, internal.auditorDeps);
     if (started !== null) result.hints.push(started);
   }
   const evidence_mix = summarizeEvidence(persisted ? declared : null);
   if (persisted && declared.length > 0) {
     result.hints.push(`Evidence: ${describeEvidenceMix(evidence_mix)}.`);
   }
-  const sweep = await computeWorkingSweep(resolution.root, { sqlDialect: resolution.config?.sql_dialect });
+  const sweep = await computeWorkingSweep(resolution2.root, { sqlDialect: resolution2.config?.sql_dialect });
   const comment_sweep = sweep.ok ? {
     files: sweep.files.map((f) => ({
       path: f.path,
@@ -78481,8 +78737,8 @@ async function phaseReviewStartHandler(rawInput, internal = {}) {
     const removed = comment_sweep.files.reduce((n, f) => n + f.removed.length, 0);
     result.hints.push(`Comment sweep: ${comment_sweep.files.length} touched code file(s), ${remaining} still with comments, ${removed} comment(s) removed so far (each needs a disposition at _complete).`);
   }
-  if (persisted && readRunAlone(readPhaseState(resolution.root).state)?.active === true) {
-    result.hints.push(stopPointHint(effectiveAuditor(resolution.root).enabled));
+  if (persisted && readRunAlone(readPhaseState(resolution2.root).state)?.active === true) {
+    result.hints.push(stopPointHint(effectiveAuditor(resolution2.root).enabled));
   }
   return {
     ...result,
@@ -78677,9 +78933,9 @@ function reject(args2) {
 }
 async function phaseReviewCompleteHandler(rawInput, internal = {}) {
   const input = phaseReviewCompleteInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
@@ -78859,7 +79115,7 @@ async function phaseReviewCompleteHandler(rawInput, internal = {}) {
     if (validation.status === "rejected") {
       return reject({
         ...base,
-        rejectKind: inferRejectKind(validation.reason),
+        rejectKind: validation.reject_kind,
         reason: validation.reason,
         hints: [`Approval rejected before any dialog: ${validation.reason}`],
         comment_sweep: summary
@@ -79164,7 +79420,6 @@ var init_phase_review_complete = __esm({
     init_review_gate();
     init_free_commit();
     init_dev_approval();
-    init_request_gate();
     init_run_alone();
     init_gate_dialog();
     init_auditor_locks();
@@ -79297,16 +79552,16 @@ async function phaseTestStartHandler(rawInput) {
   const removed = detectRemovedOptions(rawInput, PHASE_TEST_START_REMOVED_OPTIONS);
   if (removed) return removed;
   const input = phaseTestStartInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "test",
     specRef: input.spec_ref
   };
   if (input.spec_slug !== void 0) args2.specSlug = input.spec_slug;
   if (input.scope_globs !== void 0) args2.scopeGlobs = input.scope_globs;
   if (input.persona !== void 0) args2.persona = input.persona;
-  return startPhaseGeneric(args2, resolution.config);
+  return startPhaseGeneric(args2, resolution2.config);
 }
 var PHASE_TEST_START_REMOVED_OPTIONS, phaseTestStartInputSchema, phaseTestStartTool;
 var init_phase_test_start = __esm({
@@ -79346,21 +79601,21 @@ var init_phase_test_start = __esm({
 // src/tools/phase-test-complete.ts
 async function phaseTestCompleteHandler(rawInput, internal = {}) {
   const input = phaseTestCompleteInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const args2 = {
-    projectRoot: resolution.root,
+    projectRoot: resolution2.root,
     phase: "test",
     specRef: input.spec_ref,
     devApproval: input.dev_approval
   };
-  const precheck = precheckPhaseComplete(args2, resolution.config, internal);
+  const precheck = precheckPhaseComplete(args2, resolution2.config, internal);
   if (precheck) return precheck;
-  const lock = phaseLock(resolution.root, internal.auditorDeps);
+  const lock = phaseLock(resolution2.root, internal.auditorDeps);
   if (lock !== null) {
     const audit = (internal.auditWriter ?? appendAuditEntry)(
-      resolution.root,
+      resolution2.root,
       { event: "test.complete.rejected", tool: "rsct_phase_test_complete", spec_ref: input.spec_ref, reject_kind: lock.reject_kind },
-      resolution.config?.audit
+      resolution2.config?.audit
     );
     const fields = auditFields(audit);
     return {
@@ -79380,12 +79635,12 @@ async function phaseTestCompleteHandler(rawInput, internal = {}) {
       hints: [lock.reason]
     };
   }
-  const deferred = deferPhaseComplete(args2, resolution.config, internal);
+  const deferred = deferPhaseComplete(args2, resolution2.config, internal);
   if (deferred !== null) return deferred;
-  const notices = pendingNotices(resolution.root, internal.auditorDeps);
+  const notices = pendingNotices(resolution2.root, internal.auditorDeps);
   const facts = [internal.dialogFacts, notices.text].filter((t) => t !== void 0 && t.length > 0).join("\n\n");
-  const result = await gatePhaseComplete(args2, resolution.config, facts.length > 0 ? { ...internal, dialogFacts: facts } : internal);
-  if (windowShown(result.status !== "rejected", result.channel, result.reject_kind)) markNoticesShown(resolution.root, notices.shown, internal.auditorDeps);
+  const result = await gatePhaseComplete(args2, resolution2.config, facts.length > 0 ? { ...internal, dialogFacts: facts } : internal);
+  if (windowShown(result.status !== "rejected", result.channel, result.reject_kind)) markNoticesShown(resolution2.root, notices.shown, internal.auditorDeps);
   return result;
 }
 var phaseTestCompleteInputSchema, phaseTestCompleteTool;
@@ -79423,9 +79678,9 @@ var init_phase_test_complete = __esm({
 // src/tools/phase-abandon.ts
 async function phaseAbandonHandler(rawInput, internal = {}) {
   const input = phaseAbandonInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
@@ -79823,9 +80078,9 @@ function mapGhReason(reason) {
 }
 async function captureIssueHandler(rawInput, internal = {}) {
   const input = captureIssueInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   const promptFn = internal.promptFn ?? promptYesNo;
   const now = internal.now ?? /* @__PURE__ */ new Date();
   const appendAudit = internal.auditWriter ?? appendAuditEntry;
@@ -80985,9 +81240,9 @@ function buildResumeBlock(input) {
 }
 async function tutorStepHandler(rawInput) {
   const input = tutorStepInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
-  const projectRoot = resolution.root;
-  const config2 = resolution.config;
+  const resolution2 = resolveProjectRoot(input.project_root);
+  const projectRoot = resolution2.root;
+  const config2 = resolution2.config;
   if (input.step_kind === "read-batch" && !input.batch_commands) ;
   const auditPath = resolveAuditPath(projectRoot, config2?.audit);
   const priorCount = countPriorSteps(auditPath, input.spec_ref);
@@ -81139,7 +81394,7 @@ async function sessionRecordHandler(rawInput, internal = {}) {
     };
   }
   const folder3 = prepareMemoryFolder(projectRoot);
-  if (!folder3.ok) return { ...seen, status: "not_ignored", reason: folder3.reason, hints: ["Nothing was written. Tell the developer."] };
+  if (!folder3.ok) return { ...seen, status: folder3.kind, reason: folder3.reason, hints: ["Nothing was written. Tell the developer."] };
   const gate = await gateRequest({
     toolName: "rsct_session_record",
     approval: input.dev_approval,
@@ -81173,6 +81428,7 @@ async function sessionRecordHandler(rawInput, internal = {}) {
   const approved = { ...seen, channel: gate.channel, fabrication_signals: gate.fabrication_signals };
   if (!saved.ok) return { ...approved, status: "write_failed", reason: saved.error, hints: ["The developer said Yes, but the file could not be written."] };
   const used = recordApproval(gate.approval, { projectRoot, now, auditConfig: config2?.audit });
+  const origin = auditOrigin(projectRoot);
   const audit = auditFields(
     appendAudit(
       projectRoot,
@@ -81184,7 +81440,7 @@ async function sessionRecordHandler(rawInput, internal = {}) {
         head_sha: getHeadShaFull(projectRoot),
         since: facts.since,
         until: facts.until,
-        worktrees: [auditOrigin(projectRoot).worktree, ...facts.lost.map((one2) => one2.worktree)],
+        worktrees: [...origin === null ? [] : [origin.worktree], ...facts.lost.map((one2) => one2.worktree)],
         channel: gate.channel,
         fabrication_signals: gate.fabrication_signals
       },
@@ -81262,7 +81518,9 @@ async function memorySearchHandler(rawInput) {
     maxChars: input.max_chars,
     protectedBranches: effectiveProtectedList(config2 ?? void 0).list
   });
-  return { status: found.results.length + found.left_out_total.pieces === 0 ? "nothing_found" : "found", ...found, notice: NOTICE, hints: hintsFor2(found) };
+  const anchor3 = anchorFor(root);
+  const unconfirmed2 = anchor3.status === "unavailable" ? [`\u26A0 The session records were read from the project folder, not from the top of the repository, because ${anchor3.detail}.`] : [];
+  return { status: found.results.length + found.left_out_total.pieces === 0 ? "nothing_found" : "found", ...found, notice: NOTICE, hints: [...unconfirmed2, ...hintsFor2(found)] };
 }
 function hintsFor2(found) {
   const { searched, left_out_total: left, not_read: notRead, always_whole: whole } = found;
@@ -81281,6 +81539,7 @@ var init_memory_search2 = __esm({
     init_v3();
     init_branch_protection();
     init_memory_search();
+    init_repo_anchor();
     init_project_root();
     MIN_SEARCH_CHARS = 4e3;
     MAX_PATHS = 200;
@@ -81348,7 +81607,11 @@ function evaluateMcpHealth(projectRoot, opts = {}) {
       reasons.push("phase_state_lock_stale");
     }
   }
-  const auditPath = resolveAuditPath(projectRoot, opts.config?.audit);
+  const auditPath = readableAuditPath(projectRoot, opts.config?.audit);
+  if (auditPath === null) {
+    reasons.push("audit_history_unknown");
+    return { healthy: false, reasons };
+  }
   let historyOk = false;
   try {
     if (existsSync(auditPath)) {
@@ -81374,8 +81637,9 @@ var init_health = __esm({
 });
 function explainHealth(faults, historyAbsent) {
   if (faults.length > 0) {
-    const commits = faults.includes("phase_state_corrupt") ? "rsct_request_commit refuses every commit until .rsct/phase-state.json is repaired or deleted." : "Commits still work; they go through the per-action \xA7C path.";
-    return `The RSCT mechanical layer has at least one genuine fault rather than a fresh-install condition: ${faults.join(", ")}. A corrupt config, a torn phase-state or a stale lock means a writer failed mid-write \u2014 worth looking at directly. ${commits}`;
+    const commits = faults.includes("audit_history_unknown") ? "git could not confirm which repository this folder belongs to, so the audit history cannot be located, and commits, pushes, merges and rebases are refused until git answers." : faults.includes("phase_state_corrupt") ? "rsct_request_commit refuses every commit until .rsct/phase-state.json is repaired or deleted." : "Commits still work; they go through the per-action \xA7C path.";
+    const writers = faults.some((f) => f !== "audit_history_unknown") ? " A corrupt config, a torn phase-state or a stale lock means a writer failed mid-write \u2014 worth looking at directly." : "";
+    return `The RSCT mechanical layer has at least one genuine fault rather than a fresh-install condition: ${faults.join(", ")}.${writers} ${commits}`;
   }
   if (historyAbsent) {
     return "No fault in the RSCT mechanical layer. This project has no audit history yet \u2014 expected on a fresh install; commits go through the per-action \xA7C path.";
@@ -81384,14 +81648,14 @@ function explainHealth(faults, historyAbsent) {
 }
 async function auditHandler(rawInput, deps = {}) {
   const input = auditInputSchema.parse(rawInput ?? {});
-  const resolution = resolveProjectRoot(input.project_root);
+  const resolution2 = resolveProjectRoot(input.project_root);
   const now = deps.now ?? /* @__PURE__ */ new Date();
-  const hints = [];
+  const hints = [...unconfirmedHints(resolution2.root)];
   let install_drift = null;
-  if (resolution.rsct_installed) {
+  if (resolution2.rsct_installed) {
     const drift = getInstallDriftNotice({
-      projectRoot: resolution.root,
-      projectVersion: resolution.config?.rsct_version ?? null,
+      projectRoot: resolution2.root,
+      projectVersion: resolution2.config?.rsct_version ?? null,
       mcpVersion: RSCT_MCP_VERSION
     });
     install_drift = {
@@ -81401,10 +81665,10 @@ async function auditHandler(rawInput, deps = {}) {
     };
   }
   let mechanical_health = null;
-  if (resolution.rsct_installed) {
-    const health = evaluateMcpHealth(resolution.root, {
+  if (resolution2.rsct_installed) {
+    const health = evaluateMcpHealth(resolution2.root, {
       now,
-      config: resolution.config
+      config: resolution2.config
     });
     const faults = health.reasons.filter((r) => r !== "audit_history_absent");
     mechanical_health = {
@@ -81413,7 +81677,7 @@ async function auditHandler(rawInput, deps = {}) {
       explanation: explainHealth(faults, health.reasons.includes("audit_history_absent"))
     };
   }
-  const state = readPhaseState(resolution.root).state;
+  const state = readPhaseState(resolution2.root).state;
   let open_phase = null;
   if (state?.phase) {
     const startedAt = state.phase === "verification" ? state.verification?.started_at ?? null : state.started_at ?? null;
@@ -81424,10 +81688,10 @@ async function auditHandler(rawInput, deps = {}) {
       age_days: Number.isNaN(startedMs) ? null : Math.floor((now.getTime() - startedMs) / DAY_MS3)
     };
   }
-  const plans = listPlans(resolution.root, { now });
-  if (!resolution.rsct_installed) {
+  const plans = listPlans(resolution2.root, { now });
+  if (!resolution2.rsct_installed) {
     hints.push(
-      existsSync(join(resolution.root, ".rsct.json")) ? "A .rsct.json is PRESENT here but was rejected \u2014 unreadable, malformed, or carrying a value outside the enforced bounds \u2014 so RSCT is treating this project as unmanaged and neither install drift nor mechanical-layer health is reported. A malformed or out-of-bounds file is also recorded in .rsct/audit.log (an unreadable one is not). Worth reading before assuming it is only a typo." : "This project is not rsct-managed (no .rsct.json), so install drift and mechanical-layer health are not reported. Plans found at the root are still listed."
+      existsSync(join(resolution2.root, ".rsct.json")) ? "A .rsct.json is PRESENT here but was rejected \u2014 unreadable, malformed, or carrying a value outside the enforced bounds \u2014 so RSCT is treating this project as unmanaged and neither install drift nor mechanical-layer health is reported. A malformed or out-of-bounds file is also recorded in .rsct/audit.log (an unreadable one is not). Worth reading before assuming it is only a typo." : "This project is not rsct-managed (no .rsct.json), so install drift and mechanical-layer health are not reported. Plans found at the root are still listed."
     );
   }
   if (open_phase && open_phase.age_days !== null && open_phase.age_days >= 7) {
@@ -81437,8 +81701,8 @@ async function auditHandler(rawInput, deps = {}) {
   }
   return {
     mcp_server: { name: "rsct-mcp", version: RSCT_MCP_VERSION },
-    rsct_installed: resolution.rsct_installed,
-    project: { root: resolution.root },
+    rsct_installed: resolution2.rsct_installed,
+    project: { root: resolution2.root },
     install_drift,
     mechanical_health,
     open_phase,
@@ -81457,6 +81721,7 @@ var init_audit = __esm({
     init_phase_scope();
     init_plan();
     init_health();
+    init_repo_anchor();
     init_version();
     init_version_drift();
     auditInputSchema = external_exports.object({
@@ -81644,7 +81909,9 @@ function check(projectRoot, code, toolName, subject2, caller, deps) {
   }
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), now);
   if (!secret.ok) return { ok: false, outcome: { status: "unreadable", message: `The machine secret is not available (${secret.reason}).` } };
-  const verified = verifyCaller(secret, caller, { tool_name: toolName, code_sha256: codeSha256, subject: subject2, project: projectIdentity(projectRoot) }, now);
+  const project = projectIdentity(projectRoot);
+  if (project === null) return { ok: false, outcome: refused(`RSCT refused this call: ${placeReason(projectRoot)}.`) };
+  const verified = verifyCaller(secret, caller, { tool_name: toolName, code_sha256: codeSha256, subject: subject2, project }, now);
   if (!verified.ok) return { ok: false, outcome: refused(`RSCT refused this call: ${verified.reason}.`) };
   if (callerUsed(read2.records, verified.caller.sig)) return { ok: false, outcome: refused("RSCT refused this call: its caller was already used.") };
   if (startedRecord(read2.records, state.index, codeSha256) === void 0) return { ok: false, outcome: refused("RSCT refused this call: no subagent was started with this code.") };
@@ -82117,7 +82384,7 @@ async function main() {
       };
     }
     try {
-      const result = await handler(request.params.arguments ?? {});
+      const result = await inCallScope(() => handler(request.params.arguments ?? {}));
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }]
       };
@@ -82183,6 +82450,7 @@ var init_server3 = __esm({
     init_resources();
     init_version();
     init_client_info();
+    init_call_scope();
     SERVER_NAME = "rsct-mcp";
     SERVER_VERSION = RSCT_MCP_VERSION;
     logger = (0, import_pino.default)(
