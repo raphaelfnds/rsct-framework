@@ -23,7 +23,7 @@ import {
 } from './phase-scope.js'
 import { memoryEnabled, type RsctConfig } from './project-root.js'
 import { anchorFor, sameDirectory } from './repo-anchor.js'
-import { gateRequest, inferRejectKind, type GateRejectKind } from './request-gate.js'
+import { gateRequest, type GateRejectKind } from './request-gate.js'
 import { specLabel } from './dialog-text.js'
 
 const PHASE_LABEL: Record<RunAlonePendingEntry['phase'], string> = { code: 'code', test: 'tests' }
@@ -157,7 +157,7 @@ export function deferPhaseComplete(
     auditConfig: config?.audit,
   })
   if (validation.status === 'rejected') {
-    const rejectKind = inferRejectKind(validation.reason)
+    const rejectKind = validation.reject_kind
     const audit = appendAudit(
       input.projectRoot,
       {

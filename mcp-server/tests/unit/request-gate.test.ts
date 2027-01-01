@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { gateRequest } from '../../src/lib/request-gate.js'
 import { recordConsumedApproval } from '../../src/lib/dev-approval.js'
+import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
 
 let tmpRoot: string
@@ -76,6 +78,29 @@ describe('gateRequest — validate-stage rejections', () => {
     })
     expect(r.status).toBe('rejected')
     if (r.status === 'rejected') expect(r.reject_kind).toBe('expired')
+  })
+})
+
+describe('gateRequest — while git cannot confirm the repository', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    clearAnchorCache()
+  })
+
+  it('refuses with reject_kind=anchor_unconfirmed and never opens the dialog', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpRoot, stdio: 'ignore' })
+    clearAnchorCache()
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    const r = await gateRequest({
+      toolName: 'rsct_request_commit',
+      approval: approval(),
+      dialog: DIALOG_OPTS,
+      projectRoot: tmpRoot,
+      now: FIXED_NOW,
+      promptFn: NEVER_CALLED_DIALOG,
+    })
+    expect(r.status).toBe('rejected')
+    if (r.status === 'rejected') expect(r.reject_kind, 'mutation: the kind read from the reason text again').toBe('anchor_unconfirmed')
   })
 })
 

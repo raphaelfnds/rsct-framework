@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import {
   validateDevApproval,
   recordConsumedApproval,
 } from '../../src/lib/dev-approval.js'
+import { anchorFor, clearAnchorCache } from '../../src/lib/repo-anchor.js'
 
 let tmpRoot: string
 
@@ -244,6 +246,42 @@ describe('lib/dev-approval — recordConsumedApproval', () => {
     if (!result.ok) {
       expect(typeof result.error).toBe('string')
     }
+  })
+})
+
+describe('lib/dev-approval — while git cannot confirm the repository', () => {
+  beforeEach(() => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpRoot, stdio: 'ignore' })
+    clearAnchorCache()
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    expect(anchorFor(tmpRoot).cause, 'precondition: git refuses the folder').toBe('not_trusted')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    clearAnchorCache()
+  })
+
+  it('refuses the approval with its own kind and git words, before reading the approvals already used', () => {
+    const result = validateDevApproval(validApproval(), { projectRoot: tmpRoot, now: FIXED_NOW })
+    expect(result.status, 'mutation: the check of the anchor dropped from the validation').toBe('rejected')
+    if (result.status === 'rejected') {
+      expect(result.reject_kind).toBe('anchor_unconfirmed')
+      expect(result.reason).toMatch(/dubious ownership/)
+    }
+  })
+
+  it('still names a malformed or an expired approval first', () => {
+    const malformed = validateDevApproval({ only: 'one field' }, { projectRoot: tmpRoot, now: FIXED_NOW })
+    const expired = validateDevApproval(validApproval({ timestamp: '2026-06-03T11:00:00.000Z' }), { projectRoot: tmpRoot, now: FIXED_NOW })
+    expect(malformed.status === 'rejected' && malformed.reject_kind, 'mutation: the anchor checked before the schema').toBe('schema')
+    expect(expired.status === 'rejected' && expired.reject_kind, 'mutation: the anchor checked before the time').toBe('expired')
+  })
+
+  it('records nothing, in the folder or anywhere else', () => {
+    const result = recordConsumedApproval(validApproval(), { projectRoot: tmpRoot, now: FIXED_NOW })
+    expect(result.ok, 'mutation: the approval recorded at the folder while git fails').toBe(false)
+    if (!result.ok) expect(result.error).toMatch(/dubious ownership/)
+    expect(existsSync(join(tmpRoot, '.rsct'))).toBe(false)
   })
 })
 
