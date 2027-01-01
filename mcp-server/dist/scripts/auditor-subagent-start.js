@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'module';
-import { isAbsolute, resolve, join, dirname, relative, basename, sep } from 'path';
+import { isAbsolute, resolve, join, dirname, relative, basename, sep, delimiter } from 'path';
 import 'url';
 import { AsyncLocalStorage } from 'async_hooks';
 import { readFileSync, lstatSync, readdirSync, realpathSync, openSync, constants, fstatSync, readSync, closeSync, statSync, mkdirSync, writeFileSync, rmSync, appendFileSync, existsSync, copyFileSync, truncateSync } from 'fs';
@@ -106,14 +106,131 @@ var init_canonical_path = __esm({
     init_esm_shims();
   }
 });
-function gitReadC(cwd2, args, input2) {
+function hasGitEntry(dir) {
+  try {
+    return lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== void 0;
+  } catch {
+    return true;
+  }
+}
+function unused(dir) {
+  return { ok: false, failure: { cause: "unused_git", said: null, at: dir.replace(/\\/g, "/") } };
+}
+function gitfileTarget(file, base) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  const line = text.replace(/[\r\n]+$/, "");
+  if (!line.startsWith("gitdir: ")) return null;
+  const named = line.slice("gitdir: ".length);
+  if (named.length === 0) return null;
+  return isAbsolute(named) ? named : resolve(base, named);
+}
+function designated(dir) {
+  const entry = join(dir, ".git");
+  try {
+    const seen = lstatSync(entry);
+    if (seen.isDirectory()) return entry;
+    if (seen.isFile()) return gitfileTarget(entry, dir);
+    const real = (realpathSync.native ?? realpathSync)(entry);
+    const target = statSync(real);
+    if (target.isDirectory()) return real;
+    return target.isFile() ? gitfileTarget(real, dir) : null;
+  } catch {
+    return null;
+  }
+}
+function sameNode(a, b) {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.ino !== 0n && x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+function sameFolder(a, b) {
+  return sameDirectory(a, b) || sameNode(a, b);
+}
+function designates(dir, gitDir) {
+  const target = designated(dir);
+  return target !== null && sameFolder(target, gitDir);
+}
+function checkRepoAnswer(real, toplevel, gitDir) {
+  for (let dir = real; ; ) {
+    if (hasGitEntry(dir)) return designates(dir, gitDir) ? CONFIRMED : unused(dir);
+    if (sameFolder(dir, toplevel)) return CONFIRMED;
+    const up = dirname(dir);
+    if (up === dir) return { ok: false, failure: { cause: "unexpected_answer", said: null } };
+    dir = up;
+  }
+}
+function mountPointOf(stderr) {
+  const line = stderr.split("\n").find((text) => text.startsWith("fatal: not a git repository (or any ") && text.includes(MOUNT_POINT));
+  if (line === void 0) return null;
+  const start = line.indexOf(MOUNT_POINT) + MOUNT_POINT.length;
+  const end = line.lastIndexOf(")");
+  return end > start ? line.slice(start, end) : null;
+}
+function ceilingEntry(entry) {
+  if (entry.length === 0 || !isAbsolute(entry)) return null;
+  const trimmed = entry.replace(/[\\/]+$/, "");
+  return trimmed.length === 0 || /^[A-Za-z]:$/.test(trimmed) ? entry : trimmed;
+}
+function spelledAlike(a, b) {
+  const norm = (p) => {
+    const abs = resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" ? abs.toLowerCase() : abs;
+  };
+  return norm(a) === norm(b);
+}
+function ceilingStopsBefore(real, dir, ceilings) {
+  if (ceilings === void 0 || ceilings.length === 0) return false;
+  const between = [];
+  for (let d = dirname(real); ; d = dirname(d)) {
+    between.push(d);
+    if (d === dir || dirname(d) === d) break;
+  }
+  return ceilings.split(delimiter).map(ceilingEntry).some((ceiling) => ceiling !== null && between.some((d) => spelledAlike(d, ceiling) || sameDirectory(d, ceiling)));
+}
+function checkNotARepoAnswer(real, stderr, probe, ceilings) {
+  if (hasGitEntry(real)) return unused(real);
+  const mount = mountPointOf(stderr);
+  for (let dir = dirname(real); dir !== real; ) {
+    if (mount !== null && (spelledAlike(dir, mount) || sameDirectory(dir, mount))) return CONFIRMED;
+    if (hasGitEntry(dir)) {
+      const seen = probe(dir);
+      if (seen.kind === "failed") return { ok: false, failure: seen.failure };
+      if (seen.kind === "stopped") return CONFIRMED;
+      if (seen.kind === "answered" && designates(dir, seen.gitDir)) return CONFIRMED;
+      return ceilingStopsBefore(real, dir, ceilings) ? CONFIRMED : unused(dir);
+    }
+    const up = dirname(dir);
+    if (up === dir) return CONFIRMED;
+    dir = up;
+  }
+  return CONFIRMED;
+}
+var CONFIRMED, MOUNT_POINT;
+var init_git_discovery = __esm({
+  "src/lib/git-discovery.ts"() {
+    init_esm_shims();
+    init_canonical_path();
+    CONFIRMED = { ok: true };
+    MOUNT_POINT = "parent up to mount point ";
+  }
+});
+function gitReadC(cwd2, args, input2, env) {
   try {
     const stdout = runGitText(args, {
       cwd: cwd2,
       input: input2 ?? "",
       stdio: ["pipe", "pipe", "pipe"],
       timeout: GIT_READ_TIMEOUT_MS,
-      env: { ...process.env, LC_ALL: "C" },
+      env: env ?? { ...process.env, LC_ALL: "C" },
       windowsHide: true,
       maxBuffer: GIT_READ_MAX_BUFFER
     });
@@ -149,22 +266,47 @@ function failureOf(res) {
 function failedLayout(res) {
   return { state: "unknown", ...failureOf(res) };
 }
+function envWithCeiling(ceiling) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name.toUpperCase() !== "GIT_CEILING_DIRECTORIES" && name.toUpperCase() !== "LC_ALL") env[name] = value;
+  }
+  return { ...env, LC_ALL: "C", ...ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling } };
+}
+function probeFolder(from, dir) {
+  const up = dirname(dir);
+  const res = gitReadC(from, ["-C", dir, "rev-parse", "--git-dir"], void 0, envWithCeiling(up === dir ? null : up));
+  if (res.ok) {
+    const lines = res.stdout.replace(/\r/g, "").replace(/\n$/, "").split("\n");
+    if (lines.length !== 1 || lines[0].length === 0) return { kind: "failed", failure: { cause: "unexpected_answer", said: null } };
+    return { kind: "answered", gitDir: resolve(dir, lines[0]) };
+  }
+  if (notARepository(res)) return { kind: "skipped" };
+  if (res.status === 128 && STOPS_AT_THE_FOLDER.some((words) => words.test(res.stderr))) return { kind: "stopped" };
+  return { kind: "failed", failure: failureOf(res) };
+}
+function checkedLayout(check, layout) {
+  return check.ok ? layout : { state: "unknown", ...check.failure };
+}
 function readRepositoryLayout(projectRoot) {
   if (!isDirectory(projectRoot)) return { state: "unknown", cause: "folder_missing", said: null };
   const res = gitReadC(projectRoot, LAYOUT_ARGS);
-  if (!res.ok) return notARepository(res) ? { state: "not_a_repo" } : failedLayout(res);
+  const real = canonicalPath(projectRoot);
+  if (!res.ok) {
+    if (!notARepository(res)) return failedLayout(res);
+    return checkedLayout(checkNotARepoAnswer(real, res.stderr, (dir) => probeFolder(projectRoot, dir), process.env.GIT_CEILING_DIRECTORIES), { state: "not_a_repo" });
+  }
   const unexpected = { state: "unknown", cause: "unexpected_answer", said: null };
   const lines = res.stdout.replace(/\r/g, "").replace(/\n$/, "").split("\n");
   if (lines.length !== 4 || lines.some((line) => line.length === 0)) return unexpected;
   if (lines[0] === "false") return { state: "unknown", cause: "no_work_tree", said: null };
   if (lines[0] !== "true") return unexpected;
-  const real = canonicalPath(projectRoot);
   const gitDir = resolve(real, lines[1]);
   const commonDir = resolve(real, lines[2]);
   const toplevel = lines[3].replace(/\\/g, "/");
   if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected;
   const isWorktree = !sameDirectory(gitDir, commonDir);
-  return { state: "repo", toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null };
+  return checkedLayout(checkRepoAnswer(real, toplevel, gitDir), { state: "repo", toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null });
 }
 function readMainWorktree(cwd2) {
   const res = gitReadC(cwd2, ["worktree", "list", "--porcelain"]);
@@ -174,7 +316,8 @@ function readMainWorktree(cwd2) {
   if (root.length === 0 || !isDirectory(root)) return { ok: false, cause: "unexpected_answer", said: null };
   return { ok: true, root: root.replace(/\\/g, "/") };
 }
-function headFileReader(top) {
+function headFileReader(place) {
+  const top = place.top;
   let stop = null;
   let born = null;
   const fail = (said) => {
@@ -186,7 +329,7 @@ function headFileReader(top) {
     if (born === null) {
       const inside = gitReadC(top, ["rev-parse", "--is-inside-work-tree"]);
       if (!inside.ok) {
-        if (notARepository(inside)) return stop = { state: "absent" };
+        if (notARepository(inside) && place.state === "not_a_repo") return stop = { state: "absent" };
         return fail(gitSaid(inside));
       }
       if (inside.stdout.trim() !== "true") return fail("git found no work tree here");
@@ -242,12 +385,13 @@ function readHeadBirth(projectRoot, executor = defaultGitExecutor) {
   if (shown.exitCode === 1) return { status: "unborn", branch: ref.slice("refs/heads/".length) };
   return { status: "unknown", detail: `git show-ref exited ${shown.exitCode}` };
 }
-var GATE_READ_CONFIG, CONTENT_DIFF_FLAGS, NAME_DIFF_FLAGS, GIT_READ_MAX_BUFFER, NOT_A_REPOSITORY, LAYOUT_ARGS, LS_TREE_ENTRY, GIT_READ_TIMEOUT_MS, CAPTURED_MESSAGE_MAX, defaultGitExecutor;
+var GATE_READ_CONFIG, CONTENT_DIFF_FLAGS, NAME_DIFF_FLAGS, GIT_READ_MAX_BUFFER, NOT_A_REPOSITORY, LAYOUT_ARGS, STOPS_AT_THE_FOLDER, LS_TREE_ENTRY, GIT_READ_TIMEOUT_MS, CAPTURED_MESSAGE_MAX, defaultGitExecutor;
 var init_git = __esm({
   "src/lib/git.ts"() {
     init_esm_shims();
     init_git_launch();
     init_canonical_path();
+    init_git_discovery();
     GATE_READ_CONFIG = [
       "-c",
       "diff.relative=false",
@@ -274,6 +418,15 @@ var init_git = __esm({
     GIT_READ_MAX_BUFFER = 16 * 1024 * 1024;
     NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)/m;
     LAYOUT_ARGS = ["rev-parse", "--is-inside-work-tree", "--git-dir", "--git-common-dir", "--show-toplevel"];
+    STOPS_AT_THE_FOLDER = [
+      /^fatal: detected dubious ownership in repository at /m,
+      /^fatal: invalid gitfile format: /m,
+      /^fatal: error opening '/m,
+      /^fatal: not a git repository: /m,
+      /^fatal: gitfile does not point to a valid repository: /m,
+      /^fatal: Expected git repo version /m,
+      /^fatal: unknown repository extension/m
+    ];
     LS_TREE_ENTRY = /^\d+ (\w+) ([0-9a-f]{40,64})\t/;
     GIT_READ_TIMEOUT_MS = 3e4;
     CAPTURED_MESSAGE_MAX = 200;
@@ -313,28 +466,46 @@ function protectRelocatedState(projectRoot) {
   } catch {
   }
 }
-function resolveRaw(projectRoot, deps) {
-  const layout = (deps.readLayout ?? readRepositoryLayout)(projectRoot);
+function withMain(projectRoot, layout, deps) {
   if (layout.state !== "repo") return layout;
   const identity = layout.commonDir.replace(/\\/g, "/");
   const main = layout.isWorktree ? (deps.readMainWorktree ?? readMainWorktree)(projectRoot) : { ok: true, root: layout.toplevel };
   return { state: "repo", layout, identity, main };
 }
-function settles(r) {
-  return r.state === "not_a_repo" || r.state === "repo" && r.main.ok;
+function sameLayout(a, b) {
+  return a.isWorktree === b.isWorktree && sameDirectory(a.toplevel, b.toplevel) && sameDirectory(a.gitDir, b.gitDir) && sameDirectory(a.commonDir, b.commonDir);
+}
+function initializedHere(projectRoot, fresh) {
+  return fresh.state === "repo" && fresh.main.ok && sameDirectory(fresh.main.root, projectRoot);
+}
+function compared(projectRoot, kept) {
+  const layout = readRepositoryLayout(projectRoot);
+  if (layout.state === "unknown") return { answer: layout, keep: false };
+  if (kept?.state === "not_a_repo" && layout.state === "not_a_repo") return { answer: kept, keep: false };
+  if (kept?.state === "repo" && layout.state === "repo" && sameLayout(kept.layout, layout)) return { answer: kept, keep: false };
+  const fresh = withMain(projectRoot, layout, {});
+  if (fresh.state === "repo" && !fresh.main.ok) return { answer: fresh, keep: false };
+  if (kept === void 0) return { answer: fresh, keep: true };
+  if (kept.state === "not_a_repo" && initializedHere(projectRoot, fresh)) return { answer: fresh, keep: true };
+  return { answer: CHANGED, keep: false };
 }
 function resolution(projectRoot) {
   const key = canonicalPath(projectRoot);
   const mine = thisCall.get(key);
   if (mine !== void 0) return mine;
-  const answer = settled.get(key) ?? resolveRaw(projectRoot, {});
+  const { answer, keep } = compared(projectRoot, reference.get(key));
+  if (keep) reference.set(key, answer);
   thisCall.set(key, answer);
-  if (settles(answer)) settled.set(key, answer);
   return answer;
+}
+function failureWords(failure) {
+  if (failure.cause !== "unused_git") return FAILURE_WORDS[failure.cause];
+  const at = failure.at === void 0 ? "" : ` at ${failure.at}`;
+  return `a .git${at} that git did not use (git cannot read it, or it is not a repository)`;
 }
 function unconfirmedDetail(failure) {
   const said = failure.said === null ? "" : ` \u2014 git said: "${failure.said}"`;
-  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said}`;
+  return `git could not confirm which repository this folder belongs to: ${failureWords(failure)}${said}`;
 }
 function unconfirmed(here, failure) {
   return { status: "unavailable", root: here, identity: null, detail: unconfirmedDetail(failure), cause: failure.cause };
@@ -363,7 +534,7 @@ function worktreeTopOf(projectRoot) {
   const top = canonicalPath(r.state === "repo" ? r.layout.toplevel : projectRoot).replace(/\\/g, "/");
   return { state: r.state, top };
 }
-var SHARED_ANCHORS, SHARED_STATE_IGNORE, settled, thisCall, NOT_A_REPOSITORY_DETAIL, FAILURE_WORDS;
+var SHARED_ANCHORS, SHARED_STATE_IGNORE, reference, thisCall, CHANGED, NOT_A_REPOSITORY_DETAIL, FAILURE_WORDS;
 var init_repo_anchor = __esm({
   "src/lib/repo-anchor.ts"() {
     init_esm_shims();
@@ -374,10 +545,12 @@ var init_repo_anchor = __esm({
     SHARED_ANCHORS = ["audit.log", "approvals-seen.json", "approvals-seen.json.tmp", "reports/"];
     SHARED_STATE_IGNORE = `${[...SHARED_ANCHORS, ".gitignore"].join("\n")}
 `;
-    settled = /* @__PURE__ */ new Map();
+    reference = /* @__PURE__ */ new Map();
     thisCall = callMemo();
+    CHANGED = { state: "unknown", cause: "repository_changed", said: null };
     NOT_A_REPOSITORY_DETAIL = "not a git repository \u2014 no repository identity exists, so the shared anchors stay at the project root";
     FAILURE_WORDS = {
+      repository_changed: "the repository this folder belongs to changed since the server started; restart Claude Code to use the new one",
       git_failed: "git failed",
       git_missing: "git could not be started (is it installed and on the PATH?)",
       folder_missing: "the folder does not exist",
@@ -738,7 +911,7 @@ function effectiveAuditor(projectRoot, readHead2 = headFileReader) {
   const place = worktreeTopOf(projectRoot);
   if (place.state === "unknown") return assumedOn(unconfirmedDetail(place));
   const top = place.top;
-  const atHead = readHead2(top);
+  const atHead = readHead2(place);
   const found = [];
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const file = join(dir, ".rsct.json");
