@@ -156,7 +156,7 @@ describe('resolveRepositoryAnchor — degraded paths never brick', () => {
     mkdirSync(plain, { recursive: true })
 
     const a = resolveRepositoryAnchor(plain, {
-      worktreeInfo: () => ({ in_git_repo: false, is_worktree: false, toplevel: null, name: null }),
+      worktreeInfo: () => ({ in_git_repo: false, is_worktree: false, toplevel: null, name: null, state: 'not_a_repo', said: null }),
     })
     expect(a.status).toBe('not-applicable')
     expect(sameDirectory(a.root, plain)).toBe(true)
@@ -172,7 +172,7 @@ describe('resolveRepositoryAnchor — degraded paths never brick', () => {
 
     const a = resolveRepositoryAnchor(repo, {
       gitRead: () => null,
-      worktreeInfo: () => ({ in_git_repo: true, is_worktree: false, toplevel: repo, name: null }),
+      worktreeInfo: () => ({ in_git_repo: true, is_worktree: false, toplevel: repo, name: null, state: 'repo', said: null }),
     })
     expect(a.status).toBe('unavailable')
     expect(sameDirectory(a.root, repo)).toBe(true)
@@ -186,7 +186,7 @@ describe('resolveRepositoryAnchor — degraded paths never brick', () => {
 
     const a = resolveRepositoryAnchor(repo, {
       gitRead: (_cwd, args) => (args[1] === '--git-common-dir' ? '.git' : null),
-      worktreeInfo: () => ({ in_git_repo: true, is_worktree: false, toplevel: null, name: null }),
+      worktreeInfo: () => ({ in_git_repo: true, is_worktree: false, toplevel: null, name: null, state: 'repo', said: null }),
     })
     expect(a.status).toBe('unavailable')
     expect(a.identity).not.toBeNull()

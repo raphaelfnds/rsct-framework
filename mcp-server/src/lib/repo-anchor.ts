@@ -1,7 +1,10 @@
-import { resolve, dirname, basename, join } from 'node:path'
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { resolve, dirname, join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { readWorktreeInfo, safeGitRead } from './git.js'
 import { DIALOG_PATH_LIMIT, specLabel } from './dialog-text.js'
+import { canonicalPath, sameDirectory } from './canonical-path.js'
+
+export { canonicalPath, sameDirectory }
 
 export const LOCAL_ANCHORS = ['phase-state.json', 'phase-state.lock', 'scripts'] as const
 
@@ -31,31 +34,6 @@ export interface RepositoryAnchor {
   root: string
   identity: string | null
   detail: string | null
-}
-
-export function canonicalPath(p: string): string {
-  let current = resolve(p)
-  const tail: string[] = []
-  for (;;) {
-    try {
-      const real = (realpathSync.native ?? realpathSync)(current)
-      return tail.length > 0 ? join(real, ...tail.reverse()) : real
-    } catch {
-      const parent = dirname(current)
-      if (parent === current) return resolve(p)
-      tail.push(basename(current))
-      current = parent
-    }
-  }
-}
-
-function comparable(p: string): string {
-  const abs = canonicalPath(p).replace(/\\/g, '/').replace(/\/+$/, '')
-  return process.platform === 'win32' ? abs.toLowerCase() : abs
-}
-
-export function sameDirectory(a: string, b: string): boolean {
-  return comparable(a) === comparable(b)
 }
 
 export interface AnchorDeps {
