@@ -139,7 +139,7 @@ function buildHints(input: HintInputs): string[] {
     )
   }
   if (!input.in_git_repo && !input.diff_present && input.unconfirmed !== null) {
-    hints.push(`${unconfirmedDetail(input.unconfirmed)} — nothing was scanned.`, ...failureHints(input.unconfirmed.cause))
+    hints.push(`${unconfirmedDetail(input.unconfirmed)} — nothing was scanned. Pass \`diff_override\` for what-if checks.`, ...failureHints(input.unconfirmed.cause))
   } else if (!input.in_git_repo && !input.diff_present) {
     hints.push(
       'Not inside a git repository — secrets scan returned empty. Pass `diff_override` for what-if checks.',

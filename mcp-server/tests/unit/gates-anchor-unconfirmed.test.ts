@@ -139,7 +139,7 @@ describe('a .git git passed over, and a repository that changed', () => {
     const secrets = await checkSecretsHandler({ project_root: root })
     expect(secrets.read_error, 'mutation: a folder git passed over scanned as an empty diff').not.toBeNull()
     expect(secrets.hints.join('\n'), 'mutation: check-secrets says the scan of a folder outside git came back empty').not.toContain('secrets scan returned empty')
-    expect(secrets.hints.join('\n')).toContain(`${words} (git cannot read it, or it is not a repository) — nothing was scanned.`)
+    expect(secrets.hints.join('\n'), 'mutation: the what-if way out left out of the failure').toContain(`${words} (git cannot read it, or it is not a repository) — nothing was scanned. Pass \`diff_override\` for what-if checks.`)
   })
 
   it('refuses the four gates once the repository of the start went away, and says to restart', async () => {
