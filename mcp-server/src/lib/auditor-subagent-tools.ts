@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { effectiveAuditor } from './auditor-project.js'
 import { parseVerdict, type AuditorVerdict } from './auditor-provider.js'
-import { appendAuditorRecord, canonicalJson, projectIdentity, type AuditorRecord } from './auditor-records.js'
+import { appendAuditorRecord, canonicalJson, placeReason, projectIdentity, type AuditorRecord } from './auditor-records.js'
 import { findingLines, recordDeps, removeReport, stamp, writeReport, type AuditorRunDeps, type ShownFinding } from './auditor-run.js'
 import { loadAuditorState, noteTampered } from './auditor-state.js'
 import { addAuditorNotice, anchorRejection, auditorHome, ensureMachineSecret } from './auditor-store.js'
@@ -90,7 +90,9 @@ function check(projectRoot: string, code: string, toolName: string, subject: str
   }
   const secret = ensureMachineSecret(deps.home ?? auditorHome(), now)
   if (!secret.ok) return { ok: false, outcome: { status: 'unreadable', message: `The machine secret is not available (${secret.reason}).` } }
-  const verified = verifyCaller(secret, caller, { tool_name: toolName, code_sha256: codeSha256, subject, project: projectIdentity(projectRoot) }, now)
+  const project = projectIdentity(projectRoot)
+  if (project === null) return { ok: false, outcome: refused(`RSCT refused this call: ${placeReason(projectRoot)}.`) }
+  const verified = verifyCaller(secret, caller, { tool_name: toolName, code_sha256: codeSha256, subject, project }, now)
   if (!verified.ok) return { ok: false, outcome: refused(`RSCT refused this call: ${verified.reason}.`) }
   if (callerUsed(read.records, verified.caller.sig)) return { ok: false, outcome: refused('RSCT refused this call: its caller was already used.') }
   if (startedRecord(read.records, state.index, codeSha256) === undefined) return { ok: false, outcome: refused('RSCT refused this call: no subagent was started with this code.') }

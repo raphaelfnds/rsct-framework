@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { declaresAuditor, frontmatterText, SUBAGENT_NAME } from './auditor-frontmatter.js'
 import { AUDITOR_DEFINITION_BODY, auditorDefinitionText, definitionBodySha256, EMBEDDED_DEFINITION_SHA256 } from './auditor-definition.js'
-import { auditorStateDir, canonicalJson, ensureAuditorFolder, ensureAuditorStateDir, makeFolder, type AuditorRecord, type MachineSecret } from './auditor-records.js'
+import { auditorStateDir, canonicalJson, ensureAuditorFolder, ensureAuditorStateDir, makeFolder, placeReason, type AuditorRecord, type MachineSecret } from './auditor-records.js'
 import { errorCode, readRegular } from './notion-store.js'
 import { canonicalPath, worktreeTop } from './repo-anchor.js'
 
@@ -70,8 +70,9 @@ export interface PendingPackage {
 const PENDING_BYTES_LIMIT = 64 * 1024 * 1024
 const WAITING_BYTES_LIMIT = 1024
 
-export function pendingDir(projectRoot: string): string {
-  return join(auditorStateDir(projectRoot), 'pending')
+export function pendingDir(projectRoot: string): string | null {
+  const dir = auditorStateDir(projectRoot)
+  return dir === null ? null : join(dir, 'pending')
 }
 
 export function pendingSha(pending: PendingPackage): string {
@@ -189,7 +190,9 @@ function pendingShape(value: unknown): value is PendingPackage {
 
 export function readPending(projectRoot: string, codeSha256: string): PendingRead {
   if (!SHA_SHAPE.test(codeSha256)) return { state: 'absent' }
-  const path = join(pendingDir(projectRoot), `${codeSha256}.json`)
+  const dir = pendingDir(projectRoot)
+  if (dir === null) return { state: 'unreadable', reason: placeReason(projectRoot) }
+  const path = join(dir, `${codeSha256}.json`)
   const read = readRegular(path, PENDING_BYTES_LIMIT)
   if (read.kind === 'absent') return { state: 'absent' }
   if (read.kind === 'too_large') return { state: 'unreadable', reason: 'larger than 64 MB' }
@@ -226,7 +229,10 @@ function listed(home: string, dir: string): string[] {
 }
 
 export function sweepPending(projectRoot: string, records: readonly AuditorRecord[], now: Date): void {
-  for (const name of listed(auditorStateDir(projectRoot), pendingDir(projectRoot))) {
+  const home = auditorStateDir(projectRoot)
+  const pending = pendingDir(projectRoot)
+  if (home === null || pending === null) return
+  for (const name of listed(home, pending)) {
     const m = /^([0-9a-f]{64})\.json$/.exec(name)
     if (m === null) continue
     const state = codeState(records, m[1]!, now).state
@@ -247,8 +253,10 @@ export function sweepPending(projectRoot: string, records: readonly AuditorRecor
 }
 
 export function pendingWrittenWithin(projectRoot: string, codeSha256: string, now: Date): boolean {
+  const dir = pendingDir(projectRoot)
+  if (dir === null) return true
   try {
-    return now.getTime() - lstatSync(join(pendingDir(projectRoot), `${codeSha256}.json`)).mtimeMs <= SUBAGENT_TTL_MS
+    return now.getTime() - lstatSync(join(dir, `${codeSha256}.json`)).mtimeMs <= SUBAGENT_TTL_MS
   } catch {
     return true
   }
@@ -282,12 +290,16 @@ function removeWaiting(projectRoot: string, codeSha256: string): void {
 
 export function removePending(projectRoot: string, codeSha256: string): void {
   if (!SHA_SHAPE.test(codeSha256)) return
-  removeIn(auditorStateDir(projectRoot), pendingDir(projectRoot), `${codeSha256}.json`)
+  const home = auditorStateDir(projectRoot)
+  const pending = pendingDir(projectRoot)
+  if (home === null || pending === null) return
+  removeIn(home, pending, `${codeSha256}.json`)
   removeWaiting(projectRoot, codeSha256)
 }
 
 export function pendingNames(projectRoot: string): string[] | null {
   const dir = pendingDir(projectRoot)
+  if (dir === null) return null
   try {
     const info = lstatSync(dir)
     if (!info.isDirectory()) return null

@@ -2,10 +2,10 @@ import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { planArtifactHash, readPlanArtifact, type PlanPart } from './auditor-hash.js'
 import { AUDITOR_TIERS, type AuditorTier } from './auditor-project.js'
-import { appendAuditorRecord, asideName, auditorStateDir, canonicalJson, ensureAuditorStateDir, makeFolder, type AuditorDeps } from './auditor-records.js'
+import { appendAuditorRecord, asideName, auditorPlace, auditorStateDir, canonicalJson, ensureAuditorStateDir, makeFolder, placeReason, type AuditorDeps } from './auditor-records.js'
 import { errorCode, renameWithRetry } from './notion-store.js'
 import { tierRank } from './phase-scope.js'
-import { anchorFor, canonicalPath } from './repo-anchor.js'
+import { canonicalPath } from './repo-anchor.js'
 
 export function effectiveTier(...tiers: Array<string | null | undefined>): AuditorTier {
   const known = tiers.filter((t): t is AuditorTier => typeof t === 'string' && (AUDITOR_TIERS as readonly string[]).includes(t))
@@ -20,8 +20,9 @@ function plansDir(projectRoot: string): string {
   return dir
 }
 
-export function planFolder(projectRoot: string): string {
-  return relative(anchorFor(projectRoot).root, canonicalPath(projectRoot)).replace(/\\/g, '/') || '.'
+export function planFolder(projectRoot: string): string | null {
+  const place = auditorPlace(projectRoot)
+  return place.ok ? relative(place.root, canonicalPath(projectRoot)).replace(/\\/g, '/') || '.' : null
 }
 
 export function freezePlan(
@@ -29,6 +30,8 @@ export function freezePlan(
   args: { planSlug: string | null; specSlug: string; tier: AuditorTier },
   deps: AuditorDeps = {},
 ): { ok: true; hash: string | null } | { ok: false; reason: string } {
+  const folder = planFolder(projectRoot)
+  if (folder === null) return { ok: false, reason: placeReason(projectRoot) }
   const artifact = readPlanArtifact(projectRoot, args.planSlug, args.specSlug)
   try {
     if (artifact !== null) {
@@ -44,7 +47,7 @@ export function freezePlan(
     {
       plan_hash: artifact?.hash ?? null,
       plan_slug: args.planSlug,
-      folder: planFolder(projectRoot),
+      folder,
       tier: args.tier,
       files: { plan: artifact?.plan?.name ?? null, spec: artifact?.spec?.name ?? null },
     },
@@ -62,15 +65,18 @@ function partOf(value: unknown): PlanPart | null | undefined {
 
 export type FrozenCopy = { state: 'present'; plan: PlanPart | null; spec: PlanPart | null } | { state: 'missing' } | { state: 'mismatch' } | { state: 'unreadable'; reason: string }
 
-function frozenPath(projectRoot: string, hash: string): string {
-  return join(auditorStateDir(projectRoot), 'plans', `${hash}.json`)
+function frozenPath(projectRoot: string, hash: string): string | null {
+  const dir = auditorStateDir(projectRoot)
+  return dir === null ? null : join(dir, 'plans', `${hash}.json`)
 }
 
 export function readFrozenPlan(projectRoot: string, hash: string): FrozenCopy {
   if (!/^[0-9a-f]{64}$/.test(hash)) return { state: 'mismatch' }
+  const path = frozenPath(projectRoot, hash)
+  if (path === null) return { state: 'unreadable', reason: placeReason(projectRoot) }
   let text: string
   try {
-    text = readFileSync(frozenPath(projectRoot, hash), 'utf8')
+    text = readFileSync(path, 'utf8')
   } catch (err) {
     const code = errorCode(err)
     if (code === 'ENOENT') return { state: 'missing' }
@@ -91,10 +97,12 @@ export function readFrozenPlan(projectRoot: string, hash: string): FrozenCopy {
 
 export function isolateFrozenPlan(projectRoot: string, hash: string, deps: AuditorDeps = {}): string | null {
   const path = frozenPath(projectRoot, hash)
+  const dir = auditorStateDir(projectRoot)
+  if (path === null || dir === null) return null
   try {
     const aside = asideName(path, deps.now ?? new Date())
     renameWithRetry(path, aside)
-    return aside.slice(auditorStateDir(projectRoot).length + 1).replace(/\\/g, '/')
+    return aside.slice(dir.length + 1).replace(/\\/g, '/')
   } catch {
     return null
   }

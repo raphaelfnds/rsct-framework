@@ -150,7 +150,7 @@ function records(type?: string): Array<Record<string, unknown>> {
 }
 
 function pendingFile(c: string): string {
-  return join(auditorStateDir(root), 'pending', `${sha256(c)}.json`)
+  return join(auditorStateDir(root)!, 'pending', `${sha256(c)}.json`)
 }
 
 const APPROVE = { role: 'qa', roadmap_item: 'RM-001', findings: [], decision: 'approve', previous_blocks: [] }
@@ -225,7 +225,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     expect(existsSync(join(root, String(v!.report))), 'mutation: no report').toBe(true)
     expect(existsSync(pendingFile(c)), 'mutation: the code not consumed').toBe(false)
     expect(await run(), 'mutation: the next run does not return the level 2 verdict').toMatchObject({ status: 'approved', level: 2 })
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: the developer not told the subagent did the role').toMatchObject([{ level: 2, cause: 'unconfigured' }])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: the developer not told the subagent did the role').toMatchObject([{ level: 2, cause: 'unconfigured' }])
     expect(pendingNotices(root, { home }).text).toContain('the rsct-auditor subagent did the role in its place')
     expect(await auditorSelfReviewHandler({ project_root: root }, deps()), 'mutation: self review taken over a verdict').toMatchObject({ status: 'already_audited' })
   })
@@ -255,7 +255,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     bind()
     await readAll(c)
     expect(await answer(c, { ...APPROVE, findings: [BLOCK], decision: 'reject' })).toMatchObject({ status: 'recorded', decision: 'reject' })
-    expect(readAnchoredRejections(projectIdentity(root), home), 'mutation: the rejection not anchored in the key folder').toHaveLength(1)
+    expect(readAnchoredRejections(projectIdentity(root)!, home), 'mutation: the rejection not anchored in the key folder').toHaveLength(1)
     expect(await run(), 'mutation: the rejection lost').toMatchObject({ status: 'rejected', level: 2 })
   })
 
@@ -275,7 +275,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     rmSync(kept, { recursive: true })
     const kept2 = await run()
     expect(kept2.message, 'mutation: the warning kept once the rejection is anchored').not.toContain('could not be kept')
-    expect(readAnchoredRejections(projectIdentity(root), home), 'mutation: the next run does not anchor the rejection again').toHaveLength(1)
+    expect(readAnchoredRejections(projectIdentity(root)!, home), 'mutation: the next run does not anchor the rejection again').toHaveLength(1)
   })
 
   it('refuses a caller used twice, a caller signed for another page, and a subagent the code was not bound to', async () => {
@@ -303,7 +303,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     bind()
     const secret = readMachineSecret(home)
     if (!secret.ok) throw new Error(secret.reason)
-    const forged = signCaller(secret.secret, { agent_id: 'b0b0b0b0b0b0', agent_type: 'rsct-auditor', code_sha256: sha256(c), tool_name: PACKAGE_TOOL, subject: '1', project: projectIdentity(root), ts: NOW.toISOString() })
+    const forged = signCaller(secret.secret, { agent_id: 'b0b0b0b0b0b0', agent_type: 'rsct-auditor', code_sha256: sha256(c), tool_name: PACKAGE_TOOL, subject: '1', project: projectIdentity(root)!, ts: NOW.toISOString() })
     expect(await auditorPackageHandler({ project_root: root, code: c, page: 1, caller: forged }, deps()), 'mutation: a caller of another subagent served').toMatchObject({ status: 'refused' })
     const pages = Number((await page(c, 1)).pages)
     const past = await page(c, pages + 1)
@@ -379,7 +379,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     expect(records('fallback').filter((r) => r.code_sha256 === sha256(b)), 'mutation: the resume while a start waits not recorded').toMatchObject([{ cause: 'subagent_resumed', declared_by: 'hook' }])
     const late = decideCallerHook({ tool_name: PACKAGE_TOOL, agent_id: AGENT, agent_type: 'rsct-auditor', session_id: SESSION, tool_input: { project_root: root, code: b, page: 1 } }, root, hookDeps())
     expect(late.exitCode, 'mutation: the resumed auditor reaches the tools with the new code').toBe(2)
-    expect(readAuditorNotices(projectIdentity(root), home).filter((n) => n.level === 3), 'mutation: a resume counted as a fall').toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home).filter((n) => n.level === 3), 'mutation: a resume counted as a fall').toEqual([])
     expect((await run()).status, 'mutation: no new code after the resume').toBe('subagent')
   })
 
@@ -444,7 +444,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     const out = await runAuditor(root, null, deps(), stale, { subagentFailed: 'it stopped' })
     expect(out, 'mutation: a declaration closed a code the verdict already closed').toMatchObject({ status: 'approved', level: 2 })
     expect(records('fallback').filter((r) => r.declared_by === 'agent'), 'mutation: a fall recorded after the verdict').toEqual([])
-    expect(readAuditorNotices(projectIdentity(root), home).filter((n) => n.level === 3), 'mutation: the developer told of a fall after the verdict').toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home).filter((n) => n.level === 3), 'mutation: the developer told of a fall after the verdict').toEqual([])
   })
 
   it('a second declaration made on records read before the first records nothing', async () => {
@@ -457,14 +457,14 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     const out = await runAuditor(root, null, deps(), stale, { subagentFailed: 'the second' })
     expect(out, 'mutation: a fall declared twice').toMatchObject({ status: 'no_subagent' })
     expect(records('fallback').filter((r) => r.declared_by === 'agent')).toHaveLength(1)
-    expect(readAuditorNotices(projectIdentity(root), home).filter((n) => n.level === 3), 'mutation: the developer told twice').toHaveLength(1)
+    expect(readAuditorNotices(projectIdentity(root)!, home).filter((n) => n.level === 3), 'mutation: the developer told twice').toHaveLength(1)
   })
 
   it('removes an unreadable pending file with no record once it is older than the code\'s time', async () => {
     subagentMode()
     testing()
     const name = 'cd'.repeat(32)
-    const path = join(auditorStateDir(root), 'pending', `${name}.json`)
+    const path = join(auditorStateDir(root)!, 'pending', `${name}.json`)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, '{ cut', 'utf8')
     const at = new Date(NOW.getTime() + 60 * 60_000)
@@ -539,7 +539,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     testing()
     const a = await code()
     writeFileSync(pendingFile(a), '{"format":1}', 'utf8')
-    const log = join(auditorStateDir(root), 'records.jsonl')
+    const log = join(auditorStateDir(root)!, 'records.jsonl')
     chmodSync(log, 0o400)
     try {
       const out = await run()
@@ -586,7 +586,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     start(c)
     bind()
     writeFileSync(pendingFile(c), '{"format":1}', 'utf8')
-    const log = join(auditorStateDir(root), 'records.jsonl')
+    const log = join(auditorStateDir(root)!, 'records.jsonl')
     chmodSync(log, 0o400)
     try {
       expect(await page(c, 1)).toMatchObject({ status: 'refused', message: expect.stringContaining('could not be recorded') })
@@ -603,7 +603,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     start(c)
     bind()
     await readAll(c)
-    const log = join(auditorStateDir(root), 'records.jsonl')
+    const log = join(auditorStateDir(root)!, 'records.jsonl')
     const reports = join(root, '.rsct', 'reports')
     const before = existsSync(reports) ? readdirSync(reports) : []
     chmodSync(log, 0o400)
@@ -619,7 +619,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     subagentMode()
     testing()
     const c = await code()
-    const log = join(auditorStateDir(root), 'records.jsonl')
+    const log = join(auditorStateDir(root)!, 'records.jsonl')
     chmodSync(log, 0o400)
     try {
       const out = await auditorPackageHandler({ project_root: root, code: c, page: 1 }, deps())
@@ -707,7 +707,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     expect(between.reads, 'the close did not land inside the call').toBeNull()
     expect(out, 'mutation: a verdict taken for a code closed while it was checked').toMatchObject({ status: 'refused' })
     expect(records('verdict'), 'mutation: a verdict recorded after the close').toEqual([])
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: a level-2 notice for a verdict never kept').toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: a level-2 notice for a verdict never kept').toEqual([])
   })
 
   it('tells the subagent to pass the word on when the notice for the developer cannot be written', async () => {
@@ -734,7 +734,7 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     const b = String(second.code)
     expect(b).not.toBe(a)
     expect(existsSync(pendingFile(a)), 'mutation: a code still open swept').toBe(true)
-    const stray = join(auditorStateDir(root), 'pending', `${'e'.repeat(64)}.json`)
+    const stray = join(auditorStateDir(root)!, 'pending', `${'e'.repeat(64)}.json`)
     writeFileSync(stray, '{}', 'utf8')
     expect((await run({}, deps(new Date(NOW.getTime() + 35 * 60_000)))).code).toBe(b)
     expect(existsSync(pendingFile(a)), 'mutation: the pending file of an ended code kept').toBe(false)
@@ -768,11 +768,11 @@ describe('level 2: the rsct-auditor subagent does the role when the auditor fail
     const declared = await run({ subagent_failed: 'the hooks do not run in this session' })
     expect(declared, 'mutation: a declaration refused after a close by the tool').toMatchObject({ status: 'fallback', level: 3, causes: [{ level: 2, cause: 'subagent_unavailable' }] })
     expect(records('fallback').at(-1), 'mutation: the declaration not recorded').toMatchObject({ cause: 'subagent_unavailable', declared_by: 'agent', code_sha256: sha256(c) })
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: the developer not told').toMatchObject([{ level: 3, declared_by: 'agent' }])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: the developer not told').toMatchObject([{ level: 3, declared_by: 'agent' }])
     const twice = await run({ subagent_failed: 'again' })
     expect(twice, 'mutation: a second declaration recorded again').toMatchObject({ status: 'no_subagent', message: expect.stringContaining('already recorded') })
     expect(twice.message).toContain('rsct_auditor_self_review')
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: a second notice for the same fall').toHaveLength(1)
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: a second notice for the same fall').toHaveLength(1)
     expect(records('fallback').filter((r) => r.declared_by === 'agent')).toHaveLength(1)
     expect((await auditorSelfReviewHandler({ project_root: root }, deps())).status, 'mutation: the own review still closed after the declaration').toBe('package')
   })
@@ -809,7 +809,7 @@ describe('level 2 never stops the work', () => {
     expect(out.message).toContain('rsct_auditor_self_review')
     expect(records('fallback').at(-1), 'mutation: the fall not labelled as declared by the agent').toMatchObject({ from_level: 2, to_level: 3, cause: 'subagent_unavailable', declared_by: 'agent', reason: 'the Agent tool is not available here', code_sha256: sha256(c) })
     expect(existsSync(pendingFile(c)), 'mutation: the code left open').toBe(false)
-    expect(readAuditorNotices(projectIdentity(root), home).at(-1), 'mutation: the developer not told it was declared').toMatchObject({ level: 3, declared_by: 'agent' })
+    expect(readAuditorNotices(projectIdentity(root)!, home).at(-1), 'mutation: the developer not told it was declared').toMatchObject({ level: 3, declared_by: 'agent' })
     expect(pendingNotices(root, { home }).text).toContain('declared by the agent')
     expect(await auditorSelfReviewHandler({ project_root: root }, deps()), 'mutation: self review refused after the declared fall').toMatchObject({ status: 'package' })
   })
@@ -842,7 +842,7 @@ describe('level 2 never stops the work', () => {
     expect(out.code).not.toBe(c)
     expect(records('fallback').find((r) => r.code_sha256 === sha256(c)), 'mutation: the expiry not recorded').toMatchObject({ cause: 'subagent_timeout' })
     expect(existsSync(pendingFile(c))).toBe(false)
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: a notice written for a code that only expired').toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: a notice written for a code that only expired').toEqual([])
     expect(await auditorSelfReviewHandler({ project_root: root }, deps(later)), 'mutation: the own review opened by an expiry before any page').toMatchObject({ status: 'not_yet' })
   })
 
@@ -855,7 +855,7 @@ describe('level 2 never stops the work', () => {
     await page(c, 1)
     const later = new Date(NOW.getTime() + 31 * 60_000)
     expect(await run({}, deps(later)), 'mutation: a new draw after the package was read').toMatchObject({ status: 'fallback', level: 3, causes: [{ level: 1 }, { level: 2, cause: 'subagent_stopped_after_package' }] })
-    expect(readAuditorNotices(projectIdentity(root), home).at(-1), 'mutation: the developer not told').toMatchObject({ level: 3 })
+    expect(readAuditorNotices(projectIdentity(root)!, home).at(-1), 'mutation: the developer not told').toMatchObject({ level: 3 })
     expect(await auditorSelfReviewHandler({ project_root: root }, deps(later))).toMatchObject({ status: 'package' })
   })
 
@@ -865,7 +865,7 @@ describe('level 2 never stops the work', () => {
     await code()
     const later = new Date(NOW.getTime() + 31 * 60_000)
     expect(await run({ subagent_failed: 'it never started' }, deps(later)), 'mutation: a declaration on an expired code refused').toMatchObject({ status: 'fallback', level: 3, causes: [{ level: 2, cause: 'subagent_unavailable' }] })
-    expect(readAuditorNotices(projectIdentity(root), home).at(-1)).toMatchObject({ level: 3, declared_by: 'agent' })
+    expect(readAuditorNotices(projectIdentity(root)!, home).at(-1)).toMatchObject({ level: 3, declared_by: 'agent' })
   })
 
   it('a code a hook or a tool closes before any page was read leaves level 2 open: no own review, no passage, no notice', async () => {
@@ -875,7 +875,7 @@ describe('level 2 never stops the work', () => {
     const hash = String(first.artifact_hash)
     const standing = () => {
       const read = readAuditorRecords(root, { home, now: NOW })
-      return roleStanding({ records: read.records, rejections: readAnchoredRejections(projectIdentity(root), home) } as Parameters<typeof roleStanding>[0], 'feat', 'qa', hash)
+      return roleStanding({ records: read.records, rejections: readAnchoredRejections(projectIdentity(root)!, home) } as Parameters<typeof roleStanding>[0], 'feat', 'qa', hash)
     }
     expect(start(String(first.code), { model: 'haiku' }).exitCode, 'mutation: a start with another parameter allowed').toBe(2)
     expect(records('fallback').at(-1)).toMatchObject({ cause: 'subagent_call_refused', declared_by: 'hook' })
@@ -890,7 +890,7 @@ describe('level 2 never stops the work', () => {
     expect(records('fallback').at(-1)).toMatchObject({ cause: 'no_caller', code_sha256: sha256(c) })
     expect(await auditorSelfReviewHandler({ project_root: root }, deps()), 'mutation: a tool close opens the own review').toMatchObject({ status: 'not_yet' })
     expect(standing().ok).toBe(false)
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: a notice written for a close that is not a fall').toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: a notice written for a close that is not a fall').toEqual([])
     expect((await run()).status, 'mutation: no new code after a tool close').toBe('subagent')
   })
 
@@ -930,7 +930,7 @@ describe('level 2 never stops the work', () => {
     const out = await runAuditor(root, null, deps(), stale)
     expect(out, 'mutation: a verdict written meanwhile read as a package changed by hand').toMatchObject({ status: 'approved', level: 2 })
     expect(records('tampered'), 'mutation: a false tampering recorded').toEqual([])
-    expect(readAuditorNotices(projectIdentity(root), home).every((n) => n.level === 2), 'mutation: a false fall to level 3 noticed').toBe(true)
+    expect(readAuditorNotices(projectIdentity(root)!, home).every((n) => n.level === 2), 'mutation: a false fall to level 3 noticed').toBe(true)
   })
 
   it('closes a code two subagents were bound to, at the hook and at the tool', async () => {
@@ -997,7 +997,7 @@ describe('level 2 never stops the work', () => {
     rmSync(pendingFile(c))
     expect(await page(c, 1), 'mutation: a page served after the package was deleted').toMatchObject({ status: 'refused' })
     expect(records('tampered'), 'mutation: a deleted package not caught').toMatchObject([{ what: 'pending', code_sha256: sha256(c) }])
-    expect(readAuditorNotices(projectIdentity(root), home).filter((n) => n.kind === 'tampered'), 'mutation: the developer not told the package was deleted').toMatchObject([{ cause: 'pending' }])
+    expect(readAuditorNotices(projectIdentity(root)!, home).filter((n) => n.kind === 'tampered'), 'mutation: the developer not told the package was deleted').toMatchObject([{ cause: 'pending' }])
   })
 
   it('sets aside a package changed by hand and drops its code', async () => {
@@ -1039,11 +1039,11 @@ describe('level 2 is skipped, each time with its own cause', () => {
     testing()
     await fallsWith('hooks_missing')
     const falls = records('fallback').length
-    const notices = readAuditorNotices(projectIdentity(root), home).length
+    const notices = readAuditorNotices(projectIdentity(root)!, home).length
     const out = await run({ subagent_failed: 'it cannot run' })
     expect(out, 'mutation: the agent sent back to the run after both levels fell').toMatchObject({ status: 'no_subagent', message: expect.stringContaining('rsct_auditor_self_review') })
     expect(records('fallback'), 'mutation: the falls recorded again').toHaveLength(falls)
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: a second notice for the same fall').toHaveLength(notices)
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: a second notice for the same fall').toHaveLength(notices)
   })
 
   it('without the definition', async () => {
@@ -1106,8 +1106,8 @@ describe('level 2 is skipped, each time with its own cause', () => {
   it('when the package cannot be kept', async () => {
     subagentMode()
     testing()
-    mkdirSync(auditorStateDir(root), { recursive: true })
-    writeFileSync(join(auditorStateDir(root), 'pending'), 'not a folder', 'utf8')
+    mkdirSync(auditorStateDir(root)!, { recursive: true })
+    writeFileSync(join(auditorStateDir(root)!, 'pending'), 'not a folder', 'utf8')
     await fallsWith('pending_unwritable')
   })
 
@@ -1117,6 +1117,6 @@ describe('level 2 is skipped, each time with its own cause', () => {
     mkdirSync(join(root, '.rsct', 'auditor'), { recursive: true })
     writeFileSync(join(root, '.rsct', 'auditor', 'waiting'), 'not a folder', 'utf8')
     await fallsWith('pending_unwritable')
-    expect(existsSync(join(auditorStateDir(root), 'pending')) ? readdirSync(join(auditorStateDir(root), 'pending')) : [], 'mutation: the package written without its marker').toEqual([])
+    expect(existsSync(join(auditorStateDir(root)!, 'pending')) ? readdirSync(join(auditorStateDir(root)!, 'pending')) : [], 'mutation: the package written without its marker').toEqual([])
   })
 })

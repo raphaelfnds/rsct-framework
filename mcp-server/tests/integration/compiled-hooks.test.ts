@@ -450,8 +450,8 @@ describe('compiled auditor hooks, launched as the installed hooks', () => {
     expect(launch(CALLER_GUARD, root, '{ not json', home).status, 'mutation: an unreadable call to the package passes').toBe(2)
     expect(launch(AGENT_GUARD, root, '{ not json', home).status, 'mutation: an unreadable Agent call refused with no code waiting').toBe(0)
     expect(launch(START_HOOK, root, '{ not json', home).status).toBe(0)
-    mkdirSync(pendingDir(root), { recursive: true })
-    writeFileSync(join(pendingDir(root), `${'a'.repeat(64)}.json`), '{ not json')
+    mkdirSync(pendingDir(root)!, { recursive: true })
+    writeFileSync(join(pendingDir(root)!, `${'a'.repeat(64)}.json`), '{ not json')
     expect(launch(AGENT_GUARD, root, '{ not json', home).status, 'mutation: an unreadable call passes while a code may be waiting').toBe(2)
   })
 

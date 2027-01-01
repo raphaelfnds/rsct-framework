@@ -9,7 +9,7 @@ import { effectiveTier, isolateFrozenPlan, planFolder, readFrozenPlan } from './
 import { evalIdentity, evalStanding, identityOf, standingDetail } from './auditor-eval.js'
 import { effectiveAuditor, type AuditorTier, type EffectiveAuditor } from './auditor-project.js'
 import { auditorFailureMessage, createAuditorProvider, requestVerdict, VERDICT_JSON_SCHEMA, type AuditorRole, type AuditorVerdict } from './auditor-provider.js'
-import { appendAuditorRecord, ensureAuditorStateDir, fellFrom, lastIndexOf, makeFolder, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { appendAuditorRecord, ensureAuditorStateDir, fellFrom, lastIndexOf, makeFolder, placeReason, projectIdentity, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
 import { loadAuditorState, noteTampered } from './auditor-state.js'
 import type { SourceDeps } from './auditor-sources.js'
 import { addAuditorNotice, anchorRejection, auditorHome, ensureMachineSecret, readAuditorConfig, takeDailyCall, type AnchoredRejection } from './auditor-store.js'
@@ -157,6 +157,7 @@ export function resolveTarget(projectRoot: string, deps: AuditorRunDeps): { ok: 
     }
   }
   const folder = planFolder(projectRoot)
+  if (folder === null) return { ok: false, status: 'unreadable', message: `The auditor records could not be read (${placeReason(projectRoot)}).` }
   const frozenAt = lastIndexOf(read.records, (r) => r.type === 'plan_frozen' && r.spec_slug === specSlug && r.folder === folder)
   const frozen = frozenAt < 0 ? undefined : read.records[frozenAt]!
   const redo = 'Start the code phase again (rsct_phase_code_start freezes the plan); when it asks for the pm, run the V again first.'

@@ -549,7 +549,10 @@ export function readAuditorNotices(repo: string, home: string = auditorHome()): 
   return read.kind === 'object' ? (noticeRepos(read.value)[repo] ?? []) : []
 }
 
-export function addAuditorNotice(repo: string, notice: AuditorNotice, home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+const REPOSITORY_UNKNOWN = 'the repository is not known while git cannot confirm it'
+
+export function addAuditorNotice(repo: string | null, notice: AuditorNotice, home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+  if (repo === null) return { ok: false, reason: REPOSITORY_UNKNOWN }
   let dir: string
   try {
     dir = ensureKeyFolder('auditor', home)
@@ -581,7 +584,8 @@ export function noticeKey(n: AuditorNotice): string {
   return [n.at, n.kind ?? 'fallback', n.spec_slug, n.role, n.artifact_hash, n.cause].join('\0')
 }
 
-export function clearAuditorNotices(repo: string, shown: readonly AuditorNotice[], home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+export function clearAuditorNotices(repo: string | null, shown: readonly AuditorNotice[], home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+  if (repo === null) return { ok: false, reason: REPOSITORY_UNKNOWN }
   if (shown.length === 0) return { ok: true }
   const dir = auditorDir(home)
   const lock = join(dir, 'notices.lock')
@@ -635,7 +639,8 @@ export function readAnchoredRejections(repo: string, home: string = auditorHome(
   return read.kind === 'object' ? (rejectionRepos(read.value)[repo] ?? []) : []
 }
 
-export function anchorRejection(repo: string, record: Record<string, unknown>, home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+export function anchorRejection(repo: string | null, record: Record<string, unknown>, home: string = auditorHome()): { ok: true } | { ok: false; reason: string } {
+  if (repo === null) return { ok: false, reason: REPOSITORY_UNKNOWN }
   if (!isRejection(record)) return { ok: false, reason: 'not a rejection' }
   let dir: string
   try {

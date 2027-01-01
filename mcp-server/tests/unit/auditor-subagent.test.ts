@@ -144,16 +144,16 @@ function pendingFor(code: string = CODE, over: Partial<PendingPackage> = {}): Pe
   }
 }
 
-const pendingFile = (code: string = CODE) => join(pendingDir(project), `${hex(code)}.json`)
+const pendingFile = (code: string = CODE) => join(pendingDir(project)!, `${hex(code)}.json`)
 
 describe('the pending package on disk', () => {
   it('writes the canonical JSON under the sha256 of the code and reads it back with its sha', () => {
     const pending = pendingFor()
     const out = writePending(project, pending)
     expect(out).toEqual({ ok: true, sha: pendingSha(pending) })
-    expect(pendingDir(project)).toBe(join(auditorStateDir(project), 'pending'))
+    expect(pendingDir(project)!).toBe(join(auditorStateDir(project)!, 'pending'))
     expect(readFileSync(pendingFile(), 'utf8'), 'mutation: the file named after the code itself, or not canonical JSON').toBe(`${canonicalJson(pending)}\n`)
-    expect(existsSync(join(pendingDir(project), `${CODE}.json`)), 'mutation: the code itself left on disk as a name').toBe(false)
+    expect(existsSync(join(pendingDir(project)!, `${CODE}.json`)), 'mutation: the code itself left on disk as a name').toBe(false)
     const read = readPending(project, CODE_SHA)
     expect(read, 'mutation: the package read back changed').toEqual({ state: 'present', pending, sha: pendingSha(pending) })
     expect(pendingSha(pending), 'mutation: the sha taken from something else than the canonical JSON').toBe(hex(canonicalJson(pending)))
@@ -167,24 +167,24 @@ describe('the pending package on disk', () => {
   it.skipIf(!POSIX)('refuses a pending folder that is a link, and writes nothing behind it', () => {
     const target = join(base, 'elsewhere')
     mkdirSync(target)
-    mkdirSync(auditorStateDir(project), { recursive: true })
-    symlinkSync(target, pendingDir(project))
+    mkdirSync(auditorStateDir(project)!, { recursive: true })
+    symlinkSync(target, pendingDir(project)!)
     const out = writePending(project, pendingFor())
     expect(out.ok, 'mutation: the link followed').toBe(false)
     expect(readdirSync(target), 'mutation: the package written through the link').toEqual([])
   })
 
   it('refuses a pending path that is not a folder', () => {
-    put(pendingDir(project), 'a file\n')
+    put(pendingDir(project)!, 'a file\n')
     const out = writePending(project, pendingFor())
     expect(out.ok).toBe(false)
     expect(out.ok ? '' : out.reason, 'mutation: the kind of the pending path not checked').toContain('is not a folder')
-    expect(readFileSync(pendingDir(project), 'utf8')).toBe('a file\n')
+    expect(readFileSync(pendingDir(project)!, 'utf8')).toBe('a file\n')
   })
 
   it('reads a missing package, or a malformed sha, as absent, and creates nothing', () => {
     expect(readPending(project, CODE_SHA)).toEqual({ state: 'absent' })
-    put(join(auditorStateDir(project), 'x.json'), JSON.stringify(pendingFor()))
+    put(join(auditorStateDir(project)!, 'x.json'), JSON.stringify(pendingFor()))
     expect(readPending(project, '../x'), 'mutation: the sha not checked before the path is built').toEqual({ state: 'absent' })
     expect(readPending(project, CODE_SHA.toUpperCase())).toEqual({ state: 'absent' })
     rmSync(join(base, 'proj', '.rsct'), { recursive: true, force: true })
@@ -201,7 +201,7 @@ describe('the pending package on disk', () => {
 
   it.skipIf(!POSIX)('reads a package that is a link as unreadable', () => {
     const real = put(join(base, 'real.json'), `${canonicalJson(pendingFor())}\n`)
-    mkdirSync(pendingDir(project), { recursive: true })
+    mkdirSync(pendingDir(project)!, { recursive: true })
     symlinkSync(real, pendingFile())
     expect(readPending(project, CODE_SHA), 'mutation: the link followed').toMatchObject({ state: 'unreadable' })
   })
@@ -245,7 +245,7 @@ describe('the pending package on disk', () => {
 
   it('removes a package by the sha of its code, and ignores a malformed sha', () => {
     writePending(project, pendingFor())
-    const decoy = put(join(auditorStateDir(project), 'x.json'), 'keep\n')
+    const decoy = put(join(auditorStateDir(project)!, 'x.json'), 'keep\n')
     removePending(project, '../x')
     expect(existsSync(decoy), 'mutation: the sha not checked before the path is built').toBe(true)
     removePending(project, CODE_SHA.toUpperCase())
@@ -258,7 +258,7 @@ describe('the pending package on disk', () => {
   it('lists only names that are a sha256 and .json', () => {
     expect(pendingNames(project), 'mutation: a missing folder read as broken').toEqual([])
     writePending(project, pendingFor())
-    const dir = pendingDir(project)
+    const dir = pendingDir(project)!
     put(join(dir, `${'b'.repeat(64)}.json.tmp`), '')
     put(join(dir, `${'C'.repeat(64)}.json`), '')
     put(join(dir, `${'d'.repeat(63)}.json`), '')
@@ -267,15 +267,15 @@ describe('the pending package on disk', () => {
   })
 
   it('reads a pending path that is not a folder as null', () => {
-    put(pendingDir(project), 'a file\n')
+    put(pendingDir(project)!, 'a file\n')
     expect(pendingNames(project), 'mutation: a file read as an empty folder').toBeNull()
   })
 
   it.skipIf(!POSIX)('reads a pending folder that is a link as null', () => {
     const target = join(base, 'elsewhere')
     put(join(target, `${CODE_SHA}.json`), '')
-    mkdirSync(auditorStateDir(project), { recursive: true })
-    symlinkSync(target, pendingDir(project))
+    mkdirSync(auditorStateDir(project)!, { recursive: true })
+    symlinkSync(target, pendingDir(project)!)
     expect(pendingNames(project), 'mutation: the link followed').toBeNull()
   })
 })
@@ -302,7 +302,7 @@ describe('the marker of a waiting code', () => {
   it('puts the marker under the project folder, with its own ignore file, when the anchor is the repository above it', () => {
     initSweepRepo(base)
     clearAnchorCache()
-    expect(auditorStateDir(project), 'the anchor is the repository above the project').toBe(join(base, '.rsct', 'auditor'))
+    expect(auditorStateDir(project)!, 'the anchor is the repository above the project').toBe(join(base, '.rsct', 'auditor'))
     expect(writePending(project, pendingFor()).ok).toBe(true)
     expect(existsSync(join(base, '.rsct', 'auditor', 'pending', `${CODE_SHA}.json`)), 'the package stays under the anchor').toBe(true)
     expect(existsSync(markerFile()), 'mutation: the marker written under the anchor').toBe(true)
@@ -311,7 +311,7 @@ describe('the marker of a waiting code', () => {
   })
 
   it('leaves no marker behind when the package cannot be written', () => {
-    put(pendingDir(project), 'a file\n')
+    put(pendingDir(project)!, 'a file\n')
     const out = writePending(project, pendingFor())
     expect(out.ok).toBe(false)
     expect(existsSync(markerFile()), 'mutation: the marker kept after the package failed').toBe(false)
@@ -438,7 +438,7 @@ describe('the marker of a waiting code', () => {
     put(join(waitingDir(project), fresh), markerAt(LATER))
     put(join(waitingDir(project), open), markerAt(LATER))
     const records = [pendingRec(closed), rec('verdict', { code_sha256: closed }), pendingRec(expired, { until: EARLIER }), pendingRec(open)]
-    expect(existsSync(pendingDir(project)), 'the sweep runs with no pending folder').toBe(false)
+    expect(existsSync(pendingDir(project)!), 'the sweep runs with no pending folder').toBe(false)
     sweepPending(project, records, NOW)
     expect(readdirSync(waitingDir(project)).sort(), 'mutation: the sweep leaves the markers alone, or removes one still counting').toEqual([fresh, open].sort())
   })
@@ -449,9 +449,9 @@ describe('the marker of a waiting code', () => {
     const keptJson = put(join(elsewhere, `${CODE_SHA}.json`), 'not a package\n')
     utimesSync(kept, NOW, at(-CEILING - 60_000))
     utimesSync(keptJson, NOW, at(-CEILING - 60_000))
-    mkdirSync(auditorStateDir(project), { recursive: true })
+    mkdirSync(auditorStateDir(project)!, { recursive: true })
     symlinkSync(elsewhere, waitingDir(project), 'junction')
-    symlinkSync(elsewhere, pendingDir(project), 'junction')
+    symlinkSync(elsewhere, pendingDir(project)!, 'junction')
     sweepPending(project, [], NOW)
     expect(readdirSync(elsewhere).sort(), 'mutation: the sweep lists and removes through a linked folder, with both checks of the folder gone').toEqual([CODE_SHA, `${CODE_SHA}.json`].sort())
   })
@@ -459,7 +459,7 @@ describe('the marker of a waiting code', () => {
   it('is not removed through a marker folder that is a link when the pending folder is plain', () => {
     const elsewhere = join(base, 'elsewhere')
     const kept = put(join(elsewhere, CODE_SHA), 'not a marker\n')
-    const pendingPath = put(join(pendingDir(project), `${CODE_SHA}.json`), 'a package\n')
+    const pendingPath = put(join(pendingDir(project)!, `${CODE_SHA}.json`), 'a package\n')
     symlinkSync(elsewhere, waitingDir(project), 'junction')
     sweepPending(project, [pendingRec(), rec('verdict', { code_sha256: CODE_SHA })], NOW)
     expect(existsSync(pendingPath), 'the package of the closed code is swept').toBe(false)
@@ -483,7 +483,7 @@ describe('the marker of a waiting code', () => {
   it('removes and sweeps the package under the anchor when the project folder has no marker folder', () => {
     initSweepRepo(base)
     clearAnchorCache()
-    expect(auditorStateDir(project), 'the anchor is the repository above the project').toBe(join(base, '.rsct', 'auditor'))
+    expect(auditorStateDir(project)!, 'the anchor is the repository above the project').toBe(join(base, '.rsct', 'auditor'))
     const closed = put(join(base, '.rsct', 'auditor', 'pending', `${CODE_SHA}.json`), 'a package\n')
     const other = put(join(base, '.rsct', 'auditor', 'pending', `${OTHER_SHA}.json`), 'a package\n')
     expect(existsSync(join(project, '.rsct')), 'the project folder has no marker folder').toBe(false)
@@ -496,7 +496,7 @@ describe('the marker of a waiting code', () => {
   it('leaves the package behind a .rsct/auditor of the anchor that is a link', () => {
     initSweepRepo(base)
     clearAnchorCache()
-    expect(auditorStateDir(project), 'the anchor is the repository above the project').toBe(join(base, '.rsct', 'auditor'))
+    expect(auditorStateDir(project)!, 'the anchor is the repository above the project').toBe(join(base, '.rsct', 'auditor'))
     const elsewhere = join(base, 'elsewhere')
     const kept = put(join(elsewhere, 'pending', `${CODE_SHA}.json`), 'not a package\n')
     utimesSync(kept, NOW, at(-CEILING - 60_000))

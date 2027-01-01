@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { effectiveAuditor } from './auditor-project.js'
-import { appendAuditorRecordWith, projectIdentity, readAuditorRecordsWith, type AuditorRecord, type MachineSecret } from './auditor-records.js'
+import { appendAuditorRecordWith, auditorPlace, placeReason, projectIdentity, readAuditorRecordsWith, type AuditorRecord, type MachineSecret } from './auditor-records.js'
 import { readMachineSecret } from './auditor-secret.js'
 import { resolveProjectRootFromArgs } from './hook-project-root.js'
 import {
@@ -66,8 +66,16 @@ export function hookProjectRoot(input: HookInput, env: NodeJS.ProcessEnv, cwd: s
   return resolveProjectRootFromArgs({ argv: [], env, cwd: typeof input.cwd === 'string' && input.cwd.length > 0 ? input.cwd : cwd })
 }
 
+function codesFolder(projectRoot: string): string {
+  return pendingDir(projectRoot) ?? 'the auditor state folder'
+}
+
 function unlistable(projectRoot: string): HookDecision {
-  return deny(`a message cannot be checked: the folder of the auditor codes (${pendingDir(projectRoot)}) cannot be listed. Make it a plain folder RSCT can read, or delete it.`)
+  return deny(`a message cannot be checked: the folder of the auditor codes (${codesFolder(projectRoot)}) cannot be listed. Make it a plain folder RSCT can read, or delete it.`)
+}
+
+function markersOnly(projectRoot: string, waiting: readonly string[], reason: string): HookDecision {
+  return waiting.length === 0 ? PASS : deny(`a message cannot be checked while an auditor code is waiting (markers in ${waitingDir(projectRoot)}): ${reason}.`)
 }
 
 function markersRefused(projectRoot: string): string {
@@ -79,13 +87,15 @@ function unlistableWaiting(projectRoot: string): HookDecision {
 }
 
 function codesIn(projectRoot: string): string {
-  return `codes in ${pendingDir(projectRoot)}, markers in ${waitingDir(projectRoot)}`
+  return `codes in ${codesFolder(projectRoot)}, markers in ${waitingDir(projectRoot)}`
 }
 
 export function sendMessageOnError(projectRoot: string, now: Date = new Date()): HookDecision {
   try {
     const waiting = waitingNames(projectRoot, now)
     if (waiting === null) return unlistableWaiting(projectRoot)
+    const place = auditorPlace(projectRoot)
+    if (!place.ok) return markersOnly(projectRoot, waiting, place.reason)
     const names = pendingNames(projectRoot)
     if (names === null) return unlistable(projectRoot)
     if (names.length === 0 && waiting.length === 0) return PASS
@@ -221,6 +231,8 @@ export function decideSendMessage(input: HookInput, projectRoot: string, deps: A
     waiting = null
   }
   if (waiting === null) return unlistableWaiting(projectRoot)
+  const place = auditorPlace(projectRoot)
+  if (!place.ok) return markersOnly(projectRoot, waiting, place.reason)
   if (names !== null && names.length === 0 && waiting.length === 0) return PASS
   const marked = waiting
   try {
@@ -285,13 +297,15 @@ export function decideCallerHook(input: HookInput, projectRoot: string, deps: Au
     }
     const bound = boundRecord(state.records, code.index, codeSha256)
     if (bound === undefined || bound.agent_id !== input.agent_id) return deny('this subagent is not the one RSCT started with this code.')
+    const project = projectIdentity(projectRoot)
+    if (project === null) return deny(`the call cannot be checked: ${placeReason(projectRoot)}.`)
     const caller = signCaller(state.secret, {
       agent_id: input.agent_id,
       agent_type: SUBAGENT_NAME,
       code_sha256: codeSha256,
       tool_name: tool,
       subject: callerSubject(tool, ti),
-      project: projectIdentity(projectRoot),
+      project,
       ts: now.toISOString(),
     })
     return { exitCode: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'RSCT auditor subagent', updatedInput: { ...ti, caller } } }) }

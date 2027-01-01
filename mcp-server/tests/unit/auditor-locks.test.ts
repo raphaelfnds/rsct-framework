@@ -10,7 +10,9 @@ import { freezePlan } from '../../src/lib/auditor-plan.js'
 import { appendAuditorRecord, auditorStateDir, projectIdentity, readAuditorRecords, type AuditorRecord, type AuditorRecordType } from '../../src/lib/auditor-records.js'
 import type { AuditorRunDeps } from '../../src/lib/auditor-run.js'
 import { loadAuditorState } from '../../src/lib/auditor-state.js'
-import { addAuditorNotice, anchorRejection, readAuditorNotices, type AnchoredRejection } from '../../src/lib/auditor-store.js'
+import { addAuditorNotice, anchorRejection, auditorDir, readAuditorNotices, type AnchoredRejection } from '../../src/lib/auditor-store.js'
+import { pendingDir, pendingNames, readPending, removePending, sweepPending, waitingDir } from '../../src/lib/auditor-subagent.js'
+import { auditorContext } from '../../src/tools/load-context.js'
 import { DIALOG_TEXT_LIMIT, type DialogOptions, type DialogResult } from '../../src/lib/os-dialog.js'
 import type { PlanAuthorizationBlock } from '../../src/lib/phase-scope.js'
 import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
@@ -259,21 +261,21 @@ describe('the plan the roles read', () => {
   it('sets aside a frozen copy that no longer matches, records it and tells the developer', () => {
     const hash = frozen()
     phase('test')
-    const copy = join(auditorStateDir(root), 'plans', `${hash}.json`)
+    const copy = join(auditorStateDir(root)!, 'plans', `${hash}.json`)
     writeFileSync(copy, readFileSync(copy, 'utf8').replace('UTC', 'local'), 'utf8')
     const lock = phaseLock(root, deps())
     expect(lock, 'mutation: a changed copy read').toMatchObject({ reject_kind: 'auditor_plan_changed' })
     expect(lock?.reason).toContain('set aside')
     expect(existsSync(copy), 'mutation: the changed copy left in place').toBe(false)
-    expect(readdirSync(join(auditorStateDir(root), 'plans')).some((n) => n.startsWith(`${hash}.json.tampered-`))).toBe(true)
+    expect(readdirSync(join(auditorStateDir(root)!, 'plans')).some((n) => n.startsWith(`${hash}.json.tampered-`))).toBe(true)
     expect(records('tampered'), 'mutation: the tampering not recorded').toMatchObject([{ what: 'frozen_plan' }])
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: the developer not told').toMatchObject([{ kind: 'tampered', cause: 'frozen_plan' }])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: the developer not told').toMatchObject([{ kind: 'tampered', cause: 'frozen_plan' }])
   })
 
   it('refuses a frozen copy that is gone, without calling it tampering', () => {
     const hash = frozen()
     phase('test')
-    rmSync(join(auditorStateDir(root), 'plans', `${hash}.json`))
+    rmSync(join(auditorStateDir(root)!, 'plans', `${hash}.json`))
     const lock = phaseLock(root, deps())
     expect(lock, 'mutation: a gone copy audited anyway').toMatchObject({ reject_kind: 'auditor_plan_changed' })
     expect(lock?.reason).toContain('gone')
@@ -443,11 +445,11 @@ describe('state changed by hand', () => {
     approved('qa', 'a'.repeat(64))
     rejected('reviewer', 'b'.repeat(64))
     rec('fallback', { role: 'qa', artifact_hash: 'c'.repeat(64), from_level: 1, to_level: 2, cause: 'quota' })
-    const file = join(auditorStateDir(root), 'records.jsonl')
+    const file = join(auditorStateDir(root)!, 'records.jsonl')
     const foreign = JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8').split('\n')[1]!) as Record<string, unknown>, project: 'f'.repeat(64) })
     appendFileSync(file, `${foreign}\n`)
     const before = readFileSync(file, 'utf8')
-    appendFileSync(file, `${JSON.stringify({ v: 1, type: 'verdict', at: NOW.toISOString(), project: projectIdentity(root), secret_id: records()[0]!.secret_id, spec_slug: 'feat', role: 'qa', artifact_hash: 'd'.repeat(64), decision: 'approve', sig: '0'.repeat(64) })}\n`)
+    appendFileSync(file, `${JSON.stringify({ v: 1, type: 'verdict', at: NOW.toISOString(), project: projectIdentity(root)!, secret_id: records()[0]!.secret_id, spec_slug: 'feat', role: 'qa', artifact_hash: 'd'.repeat(64), decision: 'approve', sig: '0'.repeat(64) })}\n`)
     const state = loadAuditorState(root, { home, now: NOW })
     const types = state.records.map((r) => `${r.type}:${String(r.decision ?? '')}`)
     expect(types, 'mutation: an approval kept after the file was tampered').not.toContain('verdict:approve')
@@ -456,15 +458,15 @@ describe('state changed by hand', () => {
     expect(types, 'mutation: a rejection dropped with the tampered file').toContain('verdict:reject')
     expect(types).toContain('tampered:')
     expect(readFileSync(file, 'utf8').split('\n'), 'mutation: a line of another repository dropped when the file was set aside').toContain(foreign)
-    const aside = readdirSync(auditorStateDir(root)).find((n) => n.startsWith('records.jsonl.tampered-'))
+    const aside = readdirSync(auditorStateDir(root)!).find((n) => n.startsWith('records.jsonl.tampered-'))
     expect(aside, 'mutation: the tampered file not set aside').toBeDefined()
-    expect(readFileSync(join(auditorStateDir(root), aside!), 'utf8').startsWith(before), 'mutation: the set-aside file rewritten').toBe(true)
-    expect(readAuditorNotices(projectIdentity(root), home)).toMatchObject([{ kind: 'tampered', cause: 'signature' }])
+    expect(readFileSync(join(auditorStateDir(root)!, aside!), 'utf8').startsWith(before), 'mutation: the set-aside file rewritten').toBe(true)
+    expect(readAuditorNotices(projectIdentity(root)!, home)).toMatchObject([{ kind: 'tampered', cause: 'signature' }])
     expect(loadAuditorState(root, { home, now: NOW }).records.length, 'mutation: the new file set aside again').toBe(state.records.length)
   })
 
   it('sets aside a records file that is a folder', () => {
-    mkdirSync(join(auditorStateDir(root), 'records.jsonl'), { recursive: true })
+    mkdirSync(join(auditorStateDir(root)!, 'records.jsonl'), { recursive: true })
     const state = loadAuditorState(root, { home, now: NOW })
     expect(state.unreadable).toBeNull()
     expect(state.records.map((r) => r.type), 'mutation: a folder in place of the records left there').toEqual(['tampered'])
@@ -472,23 +474,23 @@ describe('state changed by hand', () => {
 
   it('leaves a cut last line and the lines of another repository alone', () => {
     approved('qa', 'a'.repeat(64))
-    const file = join(auditorStateDir(root), 'records.jsonl')
+    const file = join(auditorStateDir(root)!, 'records.jsonl')
     const other = JSON.parse(readFileSync(file, 'utf8').trim()) as Record<string, unknown>
     appendFileSync(file, `${JSON.stringify({ ...other, project: 'f'.repeat(64) })}\n{"v":1,"type":"verd`)
     const state = loadAuditorState(root, { home, now: NOW })
     expect(state.records.map((r) => r.type), 'mutation: a cut line or a foreign line taken as tampering').toEqual(['verdict'])
-    expect(readdirSync(auditorStateDir(root)).some((n) => n.includes('tampered'))).toBe(false)
+    expect(readdirSync(auditorStateDir(root)!).some((n) => n.includes('tampered'))).toBe(false)
   })
 
   it('drops a cut last line at the next write instead of calling it tampering', () => {
     approved('qa', 'a'.repeat(64))
-    const file = join(auditorStateDir(root), 'records.jsonl')
+    const file = join(auditorStateDir(root)!, 'records.jsonl')
     appendFileSync(file, '{"v":1,"type":"verd')
     approved('qa', 'b'.repeat(64))
     expect(readFileSync(file, 'utf8'), 'mutation: the cut line kept in the middle').not.toContain('"type":"verd\n')
     const state = loadAuditorState(root, { home, now: NOW })
     expect(state.records.map((r) => r.artifact_hash), 'mutation: a cut line set the records aside after the next write').toEqual(['a'.repeat(64), 'b'.repeat(64)])
-    expect(readdirSync(auditorStateDir(root)).some((n) => n.includes('tampered'))).toBe(false)
+    expect(readdirSync(auditorStateDir(root)!).some((n) => n.includes('tampered'))).toBe(false)
   })
 
   it('keeps a signed record of a type this version does not know, and sets aside one not signed', () => {
@@ -496,8 +498,8 @@ describe('state changed by hand', () => {
     rec('later_kind' as AuditorRecordType, { note: 'written by a later version' })
     const state = loadAuditorState(root, { home, now: NOW })
     expect(state.records.map((r) => r.type), 'mutation: a signed record of a later version taken as tampering').toEqual(['verdict'])
-    expect(readdirSync(auditorStateDir(root)).some((n) => n.includes('tampered'))).toBe(false)
-    const file = join(auditorStateDir(root), 'records.jsonl')
+    expect(readdirSync(auditorStateDir(root)!).some((n) => n.includes('tampered'))).toBe(false)
+    const file = join(auditorStateDir(root)!, 'records.jsonl')
     const line = JSON.parse(readFileSync(file, 'utf8').trim().split('\n')[1]!) as Record<string, unknown>
     appendFileSync(file, `${JSON.stringify({ ...line, note: 'changed' })}\n`)
     expect(loadAuditorState(root, { home, now: NOW }).records.map((r) => r.type), 'mutation: an unknown type skips the signature check').toEqual(['tampered'])
@@ -506,7 +508,7 @@ describe('state changed by hand', () => {
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('waits on a frozen copy it cannot read, and on one it cannot move, without calling either tampering', () => {
     const hash = frozen()
     phase('test')
-    const plans = join(auditorStateDir(root), 'plans')
+    const plans = join(auditorStateDir(root)!, 'plans')
     const copy = join(plans, `${hash}.json`)
     chmodSync(copy, 0o000)
     try {
@@ -524,7 +526,7 @@ describe('state changed by hand', () => {
       chmodSync(plans, 0o755)
     }
     expect(records('tampered'), 'mutation: tampering recorded with nothing set aside').toEqual([])
-    expect(readAuditorNotices(projectIdentity(root), home)).toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home)).toEqual([])
   })
 
   it('holds a rejection kept by another secret without writing it back', () => {
@@ -532,7 +534,7 @@ describe('state changed by hand', () => {
     phase('test')
     put('src/a.ts', 'export const a = 1\n')
     const hash = changeNow()
-    anchorRejection(projectIdentity(root), { v: 1, type: 'verdict', at: NOW.toISOString(), project: projectIdentity(root), secret_id: '0'.repeat(16), spec_slug: 'feat', role: 'qa', decision: 'reject', artifact_hash: hash, findings: [BLOCK], sig: 'e'.repeat(64) }, home)
+    anchorRejection(projectIdentity(root)!, { v: 1, type: 'verdict', at: NOW.toISOString(), project: projectIdentity(root)!, secret_id: '0'.repeat(16), spec_slug: 'feat', role: 'qa', decision: 'reject', artifact_hash: hash, findings: [BLOCK], sig: 'e'.repeat(64) }, home)
     approved('qa', hash)
     expect(phaseLock(root, deps())?.reject_kind, 'mutation: a rejection of another secret ignored').toBe('auditor_rejected')
     expect(records('verdict').filter((r) => r.decision === 'reject'), 'mutation: a rejection of another secret written back').toEqual([])
@@ -610,8 +612,8 @@ describe('the plan token needs proof', () => {
   function manifestOf(): string {
     const text = manifestText()
     const hash = createHash('sha256').update(text, 'utf8').digest('hex')
-    mkdirSync(join(auditorStateDir(root), 'manifests'), { recursive: true })
-    writeFileSync(join(auditorStateDir(root), 'manifests', hash), text, 'utf8')
+    mkdirSync(join(auditorStateDir(root)!, 'manifests'), { recursive: true })
+    writeFileSync(join(auditorStateDir(root)!, 'manifests', hash), text, 'utf8')
     return hash
   }
 
@@ -643,13 +645,13 @@ describe('the plan token needs proof', () => {
     approved('reviewer', 'f'.repeat(64), { manifest, level: 3 })
     expect(tokenProof(root, null, deps()).ok, 'mutation: a verdict of the agent\'s own level taken as proof').toBe(false)
     approved('reviewer', 'b'.repeat(64), { manifest })
-    anchorRejection(projectIdentity(root), { type: 'verdict', spec_slug: 'feat', role: 'reviewer', decision: 'reject', artifact_hash: 'b'.repeat(64), sig: 'c'.repeat(64), at: NOW.toISOString() }, home)
+    anchorRejection(projectIdentity(root)!, { type: 'verdict', spec_slug: 'feat', role: 'reviewer', decision: 'reject', artifact_hash: 'b'.repeat(64), sig: 'c'.repeat(64), at: NOW.toISOString() }, home)
     expect(tokenProof(root, null, deps()).ok, 'mutation: an approval of a rejected change taken as proof').toBe(false)
     rec('released', { role: 'reviewer', artifact_hash: 'd'.repeat(64), verdict_sig: 'e'.repeat(64), manifest })
     expect(tokenProof(root, null, deps())).toEqual({ ok: true })
     put('src/a.ts', 'export const a = 9\n')
     git('add', 'src/a.ts')
-    writeFileSync(join(auditorStateDir(root), 'manifests', manifest), manifestText(), 'utf8')
+    writeFileSync(join(auditorStateDir(root)!, 'manifests', manifest), manifestText(), 'utf8')
     expect(tokenProof(root, null, deps()).ok, 'mutation: a manifest that does not match its name trusted').toBe(false)
   })
 
@@ -738,7 +740,7 @@ describe('the plan token needs proof', () => {
     put('src/a.ts', 'export const a = 1\n')
     git('add', 'src/a.ts')
     approved('reviewer', 'b'.repeat(64), { manifest: manifestOf() })
-    anchorRejection(projectIdentity(root), { type: 'verdict', spec_slug: 'other', role: 'reviewer', decision: 'reject', artifact_hash: 'b'.repeat(64), sig: 'c'.repeat(64), at: NOW.toISOString() }, home)
+    anchorRejection(projectIdentity(root)!, { type: 'verdict', spec_slug: 'other', role: 'reviewer', decision: 'reject', artifact_hash: 'b'.repeat(64), sig: 'c'.repeat(64), at: NOW.toISOString() }, home)
     expect(tokenProof(root, null, deps()), 'mutation: a kept rejection of another task voided this task\'s verdict').toEqual({ ok: true })
   })
 
@@ -780,7 +782,7 @@ describe('the plan token needs proof', () => {
     approved('reviewer', 'a'.repeat(64), { manifest: manifestOf() })
     expect(tokenProof(root, null, deps()), 'mutation: a deleted file matched by the wrong blob').toEqual({ ok: true })
     switchedOff()
-    rmSync(join(auditorStateDir(root)), { recursive: true, force: true })
+    rmSync(join(auditorStateDir(root)!), { recursive: true, force: true })
     expect(tokenProof(root, null, deps()), 'mutation: the proof asked with the auditor off').toEqual({ ok: true })
   })
 
@@ -805,7 +807,7 @@ describe('the plan token needs proof', () => {
 
 describe('what the developer sees', () => {
   function notice(cause: string): void {
-    addAuditorNotice(projectIdentity(root), { at: NOW.toISOString(), spec_slug: 'feat', role: 'qa', artifact_hash: 'a'.repeat(64), cause, model: 'm', level: 3 }, home)
+    addAuditorNotice(projectIdentity(root)!, { at: NOW.toISOString(), spec_slug: 'feat', role: 'qa', artifact_hash: 'a'.repeat(64), cause, model: 'm', level: 3 }, home)
   }
 
   it('lists the notices only with the auditor on', () => {
@@ -823,11 +825,11 @@ describe('what the developer sees', () => {
     notice('quota')
     const failed = await phaseTestCompleteHandler({ project_root: root, spec_ref: 'feat', dev_approval: approval('test_complete:spec_ref=feat') }, { promptFn: async (o) => { dialogs.push(o); return { response: 'failed', channel: 'linux-zenity' } }, now: NOW, auditorDeps: deps() })
     expect(failed.status).toBe('rejected')
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: notices cleared when no dialog was answered').toHaveLength(1)
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: notices cleared when no dialog was answered').toHaveLength(1)
     const out = await phaseTestCompleteHandler({ project_root: root, spec_ref: 'feat', dev_approval: approval('test_complete:spec_ref=feat') }, { promptFn: answer('yes'), now: NOW, auditorDeps: deps() })
     expect(out.status).toBe('completed')
     expect(dialogs.at(-1)!.message, 'mutation: the notice not in the dialog').toContain('Auditor, not shown before:')
-    expect(readAuditorNotices(projectIdentity(root), home), 'mutation: notices kept after the dialog').toEqual([])
+    expect(readAuditorNotices(projectIdentity(root)!, home), 'mutation: notices kept after the dialog').toEqual([])
     expect(records('shown'), 'mutation: the shown notices not recorded').toHaveLength(1)
   })
 
@@ -837,11 +839,62 @@ describe('what the developer sees', () => {
     expect(pending.shown).toHaveLength(10)
     expect(pending.text).toContain('and 2 more')
     markNoticesShown(root, pending.shown, deps())
-    expect(readAuditorNotices(projectIdentity(root), home).map((n) => n.cause), 'mutation: notices cleared that were never shown').toEqual(['cause-10', 'cause-11'])
+    expect(readAuditorNotices(projectIdentity(root)!, home).map((n) => n.cause), 'mutation: notices cleared that were never shown').toEqual(['cause-10', 'cause-11'])
   })
 
   it('asks the agent in run alone to run the reviewer before it stops, only with the auditor on', () => {
     expect(stopPointHint(true), 'mutation: the stop hint forgets the reviewer').toContain('rsct_auditor_run done for the reviewer role')
     expect(stopPointHint(false), 'mutation: the stop hint changed with the auditor off').toBe('Run alone: when the review work is done, STOP and tell the developer. Do not call rsct_phase_review_complete before the developer says they are back — its dialogs block every RSCT tool until they are answered, and it first asks for each phase closed on its own.')
+  })
+})
+
+describe('while git cannot confirm the repository', () => {
+  function gitRefuses(): void {
+    clearAnchorCache()
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+  }
+
+  it('reads the auditor records as unreadable, with git words, and writes no record, plan, notice or rejection', () => {
+    expect(appendAuditorRecord(root, 'plan_frozen', 'feat', { plan_hash: 'x', tier: 'complex' }, { home, now: NOW }).ok).toBe(true)
+    const rejection = rejected('qa', 'b'.repeat(64))
+    const ledger = join(auditorStateDir(root)!, 'records.jsonl')
+    const before = readFileSync(ledger)
+    gitRefuses()
+    expect(auditorStateDir(root), 'mutation: the state folder falls back to the project folder while git fails').toBeNull()
+    expect(projectIdentity(root), 'mutation: the identity falls back to the folder while git fails').toBeNull()
+    expect(readAuditorRecords(root, { home, now: NOW }).unreadable).toMatch(/dubious ownership/)
+    expect(loadAuditorState(root, { home, now: NOW }).unreadable).toMatch(/dubious ownership/)
+    expect(appendAuditorRecord(root, 'verdict', 'feat', { decision: 'approve' }, { home, now: NOW })).toMatchObject({ ok: false })
+    expect(freezePlan(root, { planSlug: null, specSlug: 'feat', tier: 'complex' }, { home, now: NOW })).toMatchObject({ ok: false })
+    expect(addAuditorNotice(projectIdentity(root), { at: NOW.toISOString(), spec_slug: 'feat', role: 'qa', artifact_hash: 'a'.repeat(64), cause: 'x', model: 'm', level: 3 }, home), 'mutation: a notice kept under no repository').toMatchObject({ ok: false })
+    expect(anchorRejection(projectIdentity(root), rejection, home), 'mutation: a rejection kept under no repository').toMatchObject({ ok: false })
+    expect(readFileSync(ledger).equals(before), 'mutation: a record written while git fails').toBe(true)
+    expect(existsSync(join(auditorDir(home), 'notices.json'))).toBe(false)
+    expect(existsSync(join(auditorDir(home), 'rejections.json'))).toBe(false)
+  })
+
+  it('lists, reads and removes no code and no marker', () => {
+    const sha = 'a'.repeat(64)
+    const code = join(pendingDir(root)!, `${sha}.json`)
+    const marker = join(waitingDir(root), sha)
+    mkdirSync(dirname(code), { recursive: true })
+    writeFileSync(code, '{}')
+    mkdirSync(dirname(marker), { recursive: true })
+    writeFileSync(marker, '{}')
+    gitRefuses()
+    expect(pendingNames(root), 'mutation: the codes listed at the project folder while git fails').toBeNull()
+    expect(readPending(root, sha).state).toBe('unreadable')
+    removePending(root, sha)
+    sweepPending(root, [], NOW)
+    expect(existsSync(code) && existsSync(marker), 'mutation: a code or its marker removed while git fails').toBe(true)
+  })
+
+  it('tells the dialog the notices cannot be read, without git words, and the context that they are not known', () => {
+    addAuditorNotice(projectIdentity(root)!, { at: NOW.toISOString(), spec_slug: 'feat', role: 'qa', artifact_hash: 'a'.repeat(64), cause: 'quota', model: 'm', level: 3 }, home)
+    gitRefuses()
+    expect(pendingNotices(root, deps()), 'mutation: the notices read as none while git fails, or git words put in the dialog').toEqual({ text: 'Auditor: the notices of this repository cannot be read while git cannot confirm the repository.', shown: [] })
+    const context = auditorContext(root, home)
+    expect(context.block?.level_changes_total, 'mutation: the notices counted as none while git fails').toBeNull()
+    expect(context.hints.some((h) => h.startsWith('The auditor notices of this repository are not known:') && h.includes('dubious ownership'))).toBe(true)
   })
 })

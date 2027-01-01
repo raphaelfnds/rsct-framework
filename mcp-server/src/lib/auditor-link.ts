@@ -3,12 +3,11 @@ import { resolve } from 'node:path'
 import type { PlanPart } from './auditor-hash.js'
 import { effectiveTier, isolateFrozenPlan, planFolder, readFrozenPlan } from './auditor-plan.js'
 import { effectiveAuditor, type AuditorTier } from './auditor-project.js'
-import { appendAuditorRecord, lastIndexOf, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
+import { appendAuditorRecord, auditorPlace, lastIndexOf, placeReason, type AuditorDeps, type AuditorRecord } from './auditor-records.js'
 import { loadAuditorState, noteTampered } from './auditor-state.js'
 import { defaultGitExecutor, listCommits, type GitExecutor } from './git.js'
 import { readPhaseState } from './phase-scope.js'
 import { progressOpenCount } from './plan.js'
-import { anchorFor } from './repo-anchor.js'
 
 const PLAN_HASH = /^[0-9a-f]{64}$/
 const COMMIT_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/
@@ -74,6 +73,7 @@ export function planTrailer(projectRoot: string, deps: AuditorDeps = {}): PlanTr
   const read = loadAuditorState(projectRoot, deps)
   if (read.unreadable !== null) return { state: 'unreadable', reason: read.unreadable }
   const folder = planFolder(projectRoot)
+  if (folder === null) return { state: 'unreadable', reason: placeReason(projectRoot) }
   const at = lastIndexOf(read.records, (r) => r.type === 'plan_frozen' && r.spec_slug === specSlug && r.folder === folder)
   if (at < 0) return { state: 'none' }
   const frozen = read.records[at]!
@@ -276,5 +276,6 @@ export function planIdentity(projectRoot: string, planHash: string, records: rea
 
 export function openItems(projectRoot: string, identity: PlanIdentity): number | null {
   if (identity.planSlug === null || identity.folder === null) return null
-  return progressOpenCount(resolve(anchorFor(projectRoot).root, identity.folder), identity.planSlug)
+  const place = auditorPlace(projectRoot)
+  return place.ok ? progressOpenCount(resolve(place.root, identity.folder), identity.planSlug) : null
 }
