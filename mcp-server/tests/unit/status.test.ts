@@ -16,7 +16,7 @@ import type { UpdateOptions } from '../../src/lib/update-check.js'
 import { RSCT_MCP_VERSION } from '../../src/lib/version.js'
 import { fixtureCopy } from '../sandbox.js'
 
-const NO_GIT: GitState = { available: false, branch: null, head_sha: null, is_clean: null }
+const NO_GIT: GitState = { available: false, branch: null, head_sha: null, is_clean: null, failure: null }
 const status = (input: unknown, deps: Parameters<typeof statusHandler>[1] = {}) =>
   statusHandler(input, { gitStateOverride: NO_GIT, ...deps })
 
@@ -443,7 +443,7 @@ describe('rsct_status — the §0 bootstrap report (#53)', () => {
 
 describe('rsct_status — the git state it reports', () => {
   it('reports an injected git state instead of reading git, and builds its hints from it', async () => {
-    const injected: GitState = { available: true, branch: 'main', head_sha: 'abc1234', is_clean: false }
+    const injected: GitState = { available: true, branch: 'main', head_sha: 'abc1234', is_clean: false, failure: null }
     const out = (await statusHandler({ project_root: SAMPLE_RSCT }, { gitStateOverride: injected })) as StatusOutput
     expect(out.git, 'mutation: the handler ignores gitStateOverride').toEqual(injected)
     expect(out.hints.some((h) => h.includes("protected branch 'main'"))).toBe(true)
@@ -466,6 +466,7 @@ describe('rsct_status — the git state it reports', () => {
         branch: git('symbolic-ref', '--short', 'HEAD'),
         head_sha: git('rev-parse', '--short', 'HEAD'),
         is_clean: true,
+        failure: null,
       })
     } finally {
       rmSync(root, { recursive: true, force: true })

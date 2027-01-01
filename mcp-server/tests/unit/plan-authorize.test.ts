@@ -37,7 +37,7 @@ function approval(over: Record<string, unknown> = {}) {
   }
 }
 function gitState(branch: string | null): GitState {
-  return { available: branch !== null, branch, head_sha: branch ? 'aaaa111' : null, is_clean: false }
+  return { available: branch !== null, branch, head_sha: branch ? 'aaaa111' : null, is_clean: false, failure: null }
 }
 function alwaysYes(): (o: DialogOptions) => Promise<DialogResult> {
   return async () => ({ response: 'yes', channel: 'windows' })

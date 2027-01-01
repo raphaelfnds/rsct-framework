@@ -39,7 +39,7 @@ function approval(scope = 'plan_authorize:t3'): Record<string, unknown> {
 }
 
 function gitState(branch: string | null): GitState {
-  return { available: branch !== null, branch, head_sha: branch ? 'aaaa111' : null, is_clean: false }
+  return { available: branch !== null, branch, head_sha: branch ? 'aaaa111' : null, is_clean: false, failure: null }
 }
 
 function phasesTable(rows: string[]): string {

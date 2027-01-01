@@ -1,7 +1,8 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { resolveProjectRoot } from '../lib/project-root.js'
-import { readGitState } from '../lib/git.js'
+import { readGitState, type GitFailure } from '../lib/git.js'
+import { failureHints, unconfirmedDetail } from '../lib/repo-anchor.js'
 import {
   compileExtraPatterns,
   scanDiffForSecrets,
@@ -106,6 +107,7 @@ export async function checkSecretsHandler(
     hints: buildHints({
       rsct_installed: resolution.rsct_installed,
       in_git_repo: git.available,
+      unconfirmed: git.failure,
       diff_present: diffPresent,
       read_error: readError,
       findings_count: findings.length,
@@ -117,6 +119,7 @@ export async function checkSecretsHandler(
 interface HintInputs {
   rsct_installed: boolean;
   in_git_repo: boolean
+  unconfirmed: GitFailure | null
   diff_present: boolean
   read_error: string | null
   findings_count: number
@@ -135,7 +138,9 @@ function buildHints(input: HintInputs): string[] {
       'No .rsct.json — running secrets scan with framework default patterns only.',
     )
   }
-  if (!input.in_git_repo && !input.diff_present) {
+  if (!input.in_git_repo && !input.diff_present && input.unconfirmed !== null) {
+    hints.push(`${unconfirmedDetail(input.unconfirmed)} — nothing was scanned.`, ...failureHints(input.unconfirmed.cause))
+  } else if (!input.in_git_repo && !input.diff_present) {
     hints.push(
       'Not inside a git repository — secrets scan returned empty. Pass `diff_override` for what-if checks.',
     )

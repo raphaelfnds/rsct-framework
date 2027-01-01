@@ -160,7 +160,7 @@ const TS = '2026-07-11T11:59:45.000Z'
 let headBranch = ''
 const branch = (b: string): GitState => {
   headBranch = b
-  return { available: true, branch: b, head_sha: 'aaaa111', is_clean: false }
+  return { available: true, branch: b, head_sha: 'aaaa111', is_clean: false, failure: null }
 }
 const okExec: GitExecutor = withEmptyPrograms((_r, args) => ({
   ok: true,

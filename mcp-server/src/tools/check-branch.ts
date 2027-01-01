@@ -1,7 +1,8 @@
 import { z } from 'zod/v3'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { resolveProjectRoot } from '../lib/project-root.js'
-import { readGitState } from '../lib/git.js'
+import { readGitState, type GitFailure } from '../lib/git.js'
+import { failureHints, unconfirmedDetail } from '../lib/repo-anchor.js'
 import {
   effectiveProtectedList,
   isProtectedBranch,
@@ -65,6 +66,7 @@ export async function checkBranchHandler(rawInput: unknown): Promise<CheckBranch
 
   const branch = input.branch ?? git.branch
   const in_git_repo = git.available
+  const unconfirmed = git.failure
   const is_protected = isProtectedBranch(branch, list)
 
   return {
@@ -80,6 +82,7 @@ export async function checkBranchHandler(rawInput: unknown): Promise<CheckBranch
       branch,
       is_protected,
       explicitBranch: input.branch !== undefined,
+      unconfirmed,
     }),
   }
 }
@@ -90,6 +93,7 @@ interface HintInputs {
   branch: string | null
   is_protected: boolean
   explicitBranch: boolean
+  unconfirmed: GitFailure | null
 }
 
 function buildHints(input: HintInputs): string[] {
@@ -102,6 +106,10 @@ function buildHints(input: HintInputs): string[] {
   }
 
   if (!input.in_git_repo && !input.explicitBranch) {
+    if (input.unconfirmed !== null) {
+      hints.push(`${unconfirmedDetail(input.unconfirmed)} — branch protection cannot be evaluated against a live HEAD. Pass \`branch\` explicitly for a what-if check.`, ...failureHints(input.unconfirmed.cause))
+      return hints
+    }
     hints.push(
       'Not inside a git repository — branch protection cannot be evaluated against a live HEAD. Pass `branch` explicitly for a what-if check.',
     )

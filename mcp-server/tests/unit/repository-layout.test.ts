@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { gitRepoStatus, headFileReader, readRepositoryLayout } from '../../src/lib/git.js'
+import { gitRepoStatus, headFileReader, readGitState, readRepositoryLayout } from '../../src/lib/git.js'
 import { sameDirectory } from '../../src/lib/canonical-path.js'
 import { clearAnchorCache, worktreeInfoFor, worktreeTopOf } from '../../src/lib/repo-anchor.js'
 import { inCallScope } from '../../src/lib/call-scope.js'
@@ -150,6 +150,20 @@ describe('readRepositoryLayout — one git call, three states', () => {
     expect(layout.state, 'mutation: a bare repository read as no repository').toBe('unknown')
     if (layout.state !== 'unknown') return
     expect(layout.cause).toBe('no_work_tree')
+  })
+})
+
+describe('gitRepoStatus and readGitState — a .git git passed over is a failure, with its folder', () => {
+  it('answer unknown where git answers for the outer repository', () => {
+    const top = repo()
+    const inner = below(top, 'inner')
+    mkdirSync(join(inner, '.git'))
+    expect(gitRepoStatus(inner), 'mutation: gitRepoStatus takes the answer of git without the walk').toBe('unknown')
+    const state = readGitState(inner)
+    expect(state.available).toBe(false)
+    expect(state.failure, 'mutation: the failure dropped from the git state').toEqual({ cause: 'unused_git', said: null, at: realpathSync.native(inner).replace(/\\/g, '/') })
+    expect(readGitState(top).failure).toBeNull()
+    expect(readGitState(below(base, 'plain')).failure, 'mutation: a folder outside git read as a failure').toBeNull()
   })
 })
 

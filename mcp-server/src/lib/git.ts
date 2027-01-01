@@ -12,12 +12,15 @@ export interface GitState {
   branch: string | null
   head_sha: string | null
   is_clean: boolean | null
+  failure: GitFailure | null
 }
 
-export const NO_GIT_STATE: GitState = { available: false, branch: null, head_sha: null, is_clean: null }
+export const NO_GIT_STATE: GitState = { available: false, branch: null, head_sha: null, is_clean: null, failure: null }
 
 export function readGitState(projectRoot: string): GitState {
-  if (!isGitRepo(projectRoot)) return { ...NO_GIT_STATE }
+  const layout = readRepositoryLayout(projectRoot)
+  if (layout.state === 'unknown') return { ...NO_GIT_STATE, failure: { cause: layout.cause, said: layout.said, ...(layout.at !== undefined && { at: layout.at }) } }
+  if (layout.state !== 'repo') return { ...NO_GIT_STATE }
 
   const symbolic = readHeadRef(projectRoot) ?? ''
   const branch = symbolic.startsWith(BRANCH_REF_PREFIX) ? symbolic.slice(BRANCH_REF_PREFIX.length) : null
@@ -29,6 +32,7 @@ export function readGitState(projectRoot: string): GitState {
     branch,
     head_sha,
     is_clean: status !== null ? status.length === 0 : null,
+    failure: null,
   }
 }
 
@@ -256,9 +260,7 @@ function notARepository(res: GitRead): boolean {
 export type GitRepoStatus = 'repo' | 'not_a_repo' | 'unknown'
 
 export function gitRepoStatus(projectRoot: string): GitRepoStatus {
-  const res = gitReadC(projectRoot, ['rev-parse', '--is-inside-work-tree'])
-  if (res.ok) return res.stdout.trim() === 'true' ? 'repo' : 'unknown'
-  return notARepository(res) ? 'not_a_repo' : 'unknown'
+  return readRepositoryLayout(projectRoot).state
 }
 
 export type GitFailureCause = 'git_failed' | 'git_missing' | 'folder_missing' | 'not_trusted' | 'no_work_tree' | 'unexpected_answer' | 'unused_git' | 'repository_changed'

@@ -230,7 +230,7 @@ describe('the tools a developer meets, in a project that holds an inert guard (#
         }),
       },
       {
-        gitStateOverride: { available: true, branch: 'feat/x', head_sha: 'aaaa111', is_clean: false },
+        gitStateOverride: { available: true, branch: 'feat/x', head_sha: 'aaaa111', is_clean: false, failure: null },
         gitExecutor: commitOk,
         stagedDiffOverride: '',
         now: NOW,
