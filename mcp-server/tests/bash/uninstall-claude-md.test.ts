@@ -922,11 +922,28 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     const fixture = c.build(chainDir())
     try {
       const shell = expectSameFolder(fixture.project, fixture.env)
+      if (fixture.gitRefused !== undefined) {
+        expect(shell.status, `mutation: the refusal of git for ${c.name} read as an answer`).toBe('unavailable')
+        expect(shell.out, 'mutation: the words of git left out of the failure').toContain(`GIT_SAID ${fixture.gitRefused}`)
+      }
       expect(shell.at, `mutation: ${c.mutation}`).toBe(fixture.unusedAt)
-      if (fixture.unusedAt === null) expect(shell.status, `mutation: ${c.mutation}`).not.toBe('unavailable')
+      if (fixture.unusedAt === null && fixture.gitRefused === undefined) expect(shell.status, `mutation: ${c.mutation}`).not.toBe('unavailable')
     } finally {
       fixture.restore?.()
     }
+  })
+
+  it.skipIf(process.platform === 'win32')('names a .git FIFO passed over by a git that answers for the repository around it', () => {
+    const box = chainDir()
+    const outer = join(box, 'outer')
+    repo(outer)
+    const fifo = join(outer, 'fifo')
+    mkdirSync(fifo)
+    execFileSync('mkfifo', [join(fifo, '.git')])
+    const around = `git() { GIT_DIR='${posix(outer)}/.git' GIT_WORK_TREE='${posix(outer)}' command git "$@"; }`
+    const out = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${around}\ncd '${posix(fifo)}' || exit 9` }).out.replace(/\r/g, '')
+    expect(out, 'mutation: a FIFO not counted as a .git on the way').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(out, 'mutation: a FIFO not counted as a .git on the way').toContain(`UNUSED_GIT ${posix(fifo)}`)
   })
 
   it('looks at a .git above with git from that folder, and reads a refusal about it as git stopping there', () => {

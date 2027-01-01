@@ -1,11 +1,12 @@
-import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 
 export interface PassedOverFixture {
   project: string
   env: Record<string, string>
   unusedAt: string | null
+  gitRefused?: string
   restore?: () => void
 }
 
@@ -113,7 +114,11 @@ export const PASSED_OVER_CASES: PassedOverCase[] = [
       const fifo = join(outer, 'fifo')
       mkdirSync(fifo)
       execFileSync('mkfifo', [join(fifo, '.git')])
-      return { project: fifo, env: {}, unusedAt: slash(fifo) }
+      const git = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: fifo, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })
+      if (git.status === 0 && git.stdout.trim() === realpathSync.native(outer)) return { project: fifo, env: {}, unusedAt: slash(fifo) }
+      const refused = git.stderr.split('\n').find((line) => line.startsWith('fatal: ') && line.includes(join(realpathSync.native(fifo), '.git')))
+      if (git.status === 128 && refused !== undefined) return { project: fifo, env: {}, unusedAt: null, gitRefused: refused }
+      throw new Error(`git neither answered for ${outer} nor refused the FIFO: exit ${git.status}, ${git.stdout}${git.stderr}`)
     },
   },
   {

@@ -246,7 +246,13 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
       const anchor = withServerEnv(fixture.env, () => anchorFor(fixture.project))
       const auditor = withServerEnv(fixture.env, () => effectiveAuditor(fixture.project))
       const found = mirror(fixture.project, { ...process.env, ...fixture.env })
-      if (fixture.unusedAt === null) {
+      if (fixture.gitRefused !== undefined) {
+        expect(anchor.status === 'unavailable' && anchor.cause, 'the fixture itself is refused by git').toBe('git_failed')
+        expect(anchor.status === 'unavailable' && anchor.detail, 'the fixture itself is refused by git').toContain(fixture.gitRefused)
+        expect(found.state, `mutation: the refusal of git for ${c.name} read as an answer`).toBe('unknown')
+        expect(found.detail, 'mutation: the words of git left out of the failure').toContain(fixture.gitRefused)
+        expect(found.detail, 'mutation: the refusal of git read as a .git passed over').not.toMatch(/^a \.git at /)
+      } else if (fixture.unusedAt === null) {
         expect(anchor.status === 'unavailable' ? anchor.cause : anchor.status, 'the fixture itself is refused by the server').not.toBe('unused_git')
         const assumed = auditor.warnings.some((w) => w.includes('is taken as on'))
         expect(found.state, `mutation: ${c.mutation}`).toBe(assumed ? 'unknown' : auditor.enabled ? 'on' : 'off')
@@ -270,6 +276,19 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
       chmodSync(join(bin, 'git'), 0o755)
       return { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }
     }
+
+    it('names a .git FIFO passed over by a git that answers for the repository around it', () => {
+      const outer = join(base, 'outer')
+      mkdirSync(outer)
+      initSweepRepo(outer)
+      const fifo = join(outer, 'fifo')
+      mkdirSync(fifo)
+      expect(spawnSync('mkfifo', [join(fifo, '.git')]).status, 'precondition: mkfifo made the FIFO').toBe(0)
+      const env = fakeGit(`export GIT_DIR='${outer}/.git' GIT_WORK_TREE='${outer}' PATH='${process.env.PATH ?? ''}'\nexec git "$@"`)
+      const found = mirror(fifo, env)
+      expect(found.state, 'mutation: a FIFO not counted as a .git on the way').toBe('unknown')
+      expect(found.detail, 'mutation: a FIFO not counted as a .git on the way').toBe(`a .git at ${realpathSync.native(fifo)} that git did not use (git cannot read it, or it is not a repository)`)
+    })
 
     it('reads outside git when the message comes on a later line', () => {
       const root = join(base, 'p')

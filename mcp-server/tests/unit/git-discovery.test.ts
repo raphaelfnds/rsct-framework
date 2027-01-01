@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { delimiter, join, relative } from 'node:path'
+import { delimiter, isAbsolute, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkRepoAnswer, hasGitEntry } from '../../src/lib/git-discovery.js'
 import { canonicalPath } from '../../src/lib/canonical-path.js'
@@ -153,7 +153,16 @@ describe.runIf(GIT)('readRepositoryLayout — inside a repository, the first .gi
     execFileSync('mkfifo', [join(fifo, '.git')])
     expect(gitTop(linked).out, 'precondition: git answers for the outer repository').toBe(slash(outer))
     expect(readRepositoryLayout(linked)).toEqual(unusedAt(linked))
-    expect(readRepositoryLayout(fifo), 'mutation: a FIFO .git not counted as an entry on the way').toEqual(unusedAt(fifo))
+    expect(checkRepoAnswer(fifo, outer, join(outer, '.git')), 'mutation: a FIFO .git not counted as an entry on the way').toEqual({ ok: false, failure: { cause: 'unused_git', said: null, at: slash(fifo) } })
+    const answer = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: fifo, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } })
+    const refused = answer.stderr.split('\n').find((line) => line.startsWith('fatal: ') && line.includes(join(fifo, '.git')))
+    if (answer.status === 0) {
+      expect(answer.stdout.trim(), 'precondition: git answers for the outer repository').toBe(slash(outer))
+      expect(readRepositoryLayout(fifo), 'mutation: a FIFO .git not counted as an entry on the way').toEqual(unusedAt(fifo))
+    } else {
+      expect({ status: answer.status, refused: refused !== undefined }, 'precondition: git refuses the FIFO itself').toEqual({ status: 128, refused: true })
+      expect(readRepositoryLayout(fifo), 'mutation: the refusal of git about a FIFO .git read as an answer').toEqual({ state: 'unknown', cause: 'git_failed', said: refused })
+    }
   })
 
   it('GIT_DIR naming another repository from a folder with a .git of its own is a failure', () => {
@@ -329,8 +338,16 @@ describe.runIf(GIT)('readRepositoryLayout — "not a git repository" with a .git
     mkdirSync(here, { recursive: true })
     vi.stubEnv('GIT_CEILING_DIRECTORIES', ['', join(top, 'pkg')].join(delimiter))
     expect(readRepositoryLayout(here), 'mutation: the entries after an empty one dropped').toEqual({ state: 'not_a_repo' })
-    vi.stubEnv('GIT_CEILING_DIRECTORIES', relative(process.cwd(), join(top, 'pkg')))
-    expect(readRepositoryLayout(here), 'mutation: a relative entry resolved against the working folder').toEqual(unusedAt(top))
+    const before = process.cwd()
+    process.chdir(box)
+    try {
+      const entry = relative(process.cwd(), join(top, 'pkg'))
+      expect(isAbsolute(entry), 'precondition: the entry is relative').toBe(false)
+      vi.stubEnv('GIT_CEILING_DIRECTORIES', entry)
+      expect(readRepositoryLayout(here), 'mutation: a relative entry resolved against the working folder').toEqual(unusedAt(top))
+    } finally {
+      process.chdir(before)
+    }
   })
 
   it.runIf(POSIX)('a ceiling spelled through a link counts', () => {
