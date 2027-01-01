@@ -261,7 +261,7 @@ export function gitRepoStatus(projectRoot: string): GitRepoStatus {
   return notARepository(res) ? 'not_a_repo' : 'unknown'
 }
 
-export type GitFailureCause = 'git_failed' | 'git_missing' | 'folder_missing' | 'not_trusted' | 'no_work_tree' | 'unexpected_answer' | 'unused_git'
+export type GitFailureCause = 'git_failed' | 'git_missing' | 'folder_missing' | 'not_trusted' | 'no_work_tree' | 'unexpected_answer' | 'unused_git' | 'repository_changed'
 
 export type RepositoryLayout =
   | { state: 'repo'; toplevel: string; gitDir: string; commonDir: string; isWorktree: boolean; name: string | null }
