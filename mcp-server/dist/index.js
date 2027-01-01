@@ -53661,7 +53661,7 @@ function buildHints7(input) {
     );
   }
   if (!input.in_git_repo && !input.diff_present && input.unconfirmed !== null) {
-    hints.push(`${unconfirmedDetail(input.unconfirmed)} \u2014 nothing was scanned.`, ...failureHints(input.unconfirmed.cause));
+    hints.push(`${unconfirmedDetail(input.unconfirmed)} \u2014 nothing was scanned. Pass \`diff_override\` for what-if checks.`, ...failureHints(input.unconfirmed.cause));
   } else if (!input.in_git_repo && !input.diff_present) {
     hints.push(
       "Not inside a git repository \u2014 secrets scan returned empty. Pass `diff_override` for what-if checks."
