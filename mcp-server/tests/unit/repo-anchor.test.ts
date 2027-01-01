@@ -1,10 +1,34 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, sep, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { resolveRepositoryAnchor, sameDirectory, LOCAL_ANCHORS, canonicalPath } from '../../src/lib/repo-anchor.js'
+import {
+  resolveRepositoryAnchor,
+  sameDirectory,
+  LOCAL_ANCHORS,
+  canonicalPath,
+  anchorFor,
+  worktreeTopOf,
+  clearAnchorCache,
+  repositoryDialogLine,
+} from '../../src/lib/repo-anchor.js'
+import { inCallScope } from '../../src/lib/call-scope.js'
 import { phaseStatePath } from '../../src/lib/phase-scope.js'
+import type * as GitLaunch from '../../src/lib/git-launch.js'
+
+const launched = vi.hoisted(() => ({ count: 0 }))
+
+vi.mock('../../src/lib/git-launch.js', async (original) => {
+  const real = await original<typeof GitLaunch>()
+  return {
+    ...real,
+    runGitText: (...args: Parameters<typeof real.runGitText>) => {
+      launched.count += 1
+      return real.runGitText(...args)
+    },
+  }
+})
 
 /**
  * #92 — the shared anchors must resolve at the repository the mutation lands
@@ -148,48 +172,174 @@ describe.runIf(GIT)('resolveRepositoryAnchor — the four derivation cases', () 
   })
 })
 
-describe('resolveRepositoryAnchor — degraded paths never brick', () => {
-  it('a directory that is not a git repository is not-applicable, never a failure', () => {
-    // Mutation that reddens: treat a missing identity as `unavailable` and let
-    // a caller fail closed on it.
+const REFUSED = 'GIT_TEST_ASSUME_DIFFERENT_OWNER'
+
+function top(dir: string): string {
+  return canonicalPath(dir).replace(/\\/g, '/')
+}
+
+function gitRefuses(dir: string): boolean {
+  try {
+    execFileSync('git', ['rev-parse', '--git-dir'], { cwd: dir, stdio: 'pipe' })
+    return false
+  } catch {
+    return true
+  }
+}
+
+describe('resolveRepositoryAnchor — a git failure is never read as "not a repository"', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('a folder outside any repository is not-applicable, with no cause', () => {
     const plain = join(box, 'plain')
     mkdirSync(plain, { recursive: true })
-
-    const a = resolveRepositoryAnchor(plain, {
-      worktreeInfo: () => ({ in_git_repo: false, is_worktree: false, toplevel: null, name: null, state: 'not_a_repo', said: null }),
-    })
-    expect(a.status).toBe('not-applicable')
+    const a = resolveRepositoryAnchor(plain)
+    expect(a.status, 'mutation: the discovery message read as a failure').toBe('not-applicable')
     expect(sameDirectory(a.root, plain)).toBe(true)
     expect(a.detail).toContain('not a git repository')
+    expect(a.cause).toBeNull()
   })
 
-  it('git present but unable to answer is UNAVAILABLE — a capability failure, not tampering', () => {
-    // Mutation that reddens: return `relocated` (or throw) when the identity
-    // read fails. That is the shape that would brick every commit on a git too
-    // old for the command, which is why capability and tampering are separated.
+  it.runIf(GIT)('git refusing the folder is UNAVAILABLE, says why in git words, and names no identity', () => {
     const repo = join(box, 'repo')
-    mkdirSync(repo, { recursive: true })
-
-    const a = resolveRepositoryAnchor(repo, {
-      gitRead: () => null,
-      worktreeInfo: () => ({ in_git_repo: true, is_worktree: false, toplevel: repo, name: null, state: 'repo', said: null }),
-    })
-    expect(a.status).toBe('unavailable')
+    initRepo(repo)
+    vi.stubEnv(REFUSED, '1')
+    expect(gitRefuses(repo), 'precondition: git refuses the folder').toBe(true)
+    const a = resolveRepositoryAnchor(repo)
+    expect(a.status, 'mutation: a git failure read as "not a repository" (#196)').toBe('unavailable')
+    expect(a.cause).toBe('not_trusted')
+    expect(a.identity, 'mutation: an identity kept for a folder git refused').toBeNull()
     expect(sameDirectory(a.root, repo)).toBe(true)
-    expect(a.detail).toContain('not enforced')
+    expect(a.detail, "mutation: git's words dropped from the detail").toMatch(/dubious ownership/)
+    expect(a.detail).not.toContain('not enforced')
   })
 
-  it('a repository with no usable working root degrades instead of throwing', () => {
-    // Mutation that reddens: return `resolve(null)` and let it throw.
-    const repo = join(box, 'repo')
-    mkdirSync(repo, { recursive: true })
+  it.runIf(GIT)('a linked worktree whose worktree list fails is UNAVAILABLE, never a guessed root', () => {
+    const main = join(box, 'main')
+    initRepo(main)
+    const wt = join(box, 'wt')
+    git(main, ['worktree', 'add', '-q', '-b', 'feat/x', wt])
+    const a = resolveRepositoryAnchor(wt, { readMainWorktree: () => ({ ok: false, cause: 'git_failed', said: 'fatal: listing failed' }) })
+    expect(a.status, 'mutation: fall back to dirname(common dir) when worktree list fails').toBe('unavailable')
+    expect(a.cause).toBe('git_failed')
+    expect(a.detail).toContain('fatal: listing failed')
+  })
 
-    const a = resolveRepositoryAnchor(repo, {
-      gitRead: (_cwd, args) => (args[1] === '--git-common-dir' ? '.git' : null),
-      worktreeInfo: () => ({ in_git_repo: true, is_worktree: false, toplevel: null, name: null, state: 'repo', said: null }),
+  it.runIf(GIT && process.platform !== 'win32')('a project reached through a link has the identity of its real path', () => {
+    const real = join(box, 'real')
+    initRepo(join(real, 'app'))
+    const link = join(box, 'link')
+    symlinkSync(real, link)
+    const viaLink = resolveRepositoryAnchor(join(link, 'app'))
+    const direct = resolveRepositoryAnchor(join(real, 'app'))
+    expect(direct.identity).not.toBeNull()
+    expect(viaLink.identity, 'mutation: relative git paths resolved against the spelling of the path').toBe(direct.identity)
+    expect(viaLink.status).toBe('same')
+  })
+})
+
+describe.runIf(GIT)('anchorFor — what is kept, and for how long', () => {
+  beforeEach(() => {
+    clearAnchorCache()
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    clearAnchorCache()
+  })
+
+  it('an answer without a failure is kept for the process, one answer for the anchor and the top', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    expect(anchorFor(repo).status).toBe('same')
+    const before = launched.count
+    expect(anchorFor(repo).status).toBe('same')
+    expect(worktreeTopOf(repo)).toEqual({ state: 'repo', top: top(repo) })
+    expect(launched.count, 'mutation: a success not kept, or the top read through a cache of its own').toBe(before)
+  })
+
+  it('a failure outside a tool call is not kept', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    vi.stubEnv(REFUSED, '1')
+    expect(anchorFor(repo).status).toBe('unavailable')
+    vi.unstubAllEnvs()
+    expect(anchorFor(repo).status, 'mutation: a failure kept for the process').toBe('same')
+  })
+
+  it('inside one tool call a failure is resolved once and kept to the end of the call', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    vi.stubEnv(REFUSED, '1')
+    inCallScope(() => {
+      const before = launched.count
+      expect(anchorFor(repo).status).toBe('unavailable')
+      const once = launched.count
+      expect(once - before).toBe(1)
+      vi.unstubAllEnvs()
+      expect(anchorFor(repo).status, 'mutation: the call does not keep its own answer').toBe('unavailable')
+      expect(worktreeTopOf(repo).state).toBe('unknown')
+      expect(launched.count, 'mutation: a failure resolved again inside the same call').toBe(once)
     })
-    expect(a.status).toBe('unavailable')
-    expect(a.identity).not.toBeNull()
+    expect(anchorFor(repo).status, 'mutation: the failure leaked out of the call').toBe('same')
+  })
+
+  it('two interleaved calls each keep their own answer', async () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    const seen: string[] = []
+    let firstRead!: () => void
+    const afterFirst = new Promise<void>((done) => {
+      firstRead = done
+    })
+    let secondRead!: () => void
+    const afterSecond = new Promise<void>((done) => {
+      secondRead = done
+    })
+    await Promise.all([
+      inCallScope(async () => {
+        vi.stubEnv(REFUSED, '1')
+        seen.push(`a1 ${anchorFor(repo).status}`)
+        vi.unstubAllEnvs()
+        firstRead()
+        await afterSecond
+        seen.push(`a2 ${anchorFor(repo).status}`)
+      }),
+      inCallScope(async () => {
+        await afterFirst
+        seen.push(`b ${anchorFor(repo).status}`)
+        secondRead()
+      }),
+    ])
+    expect(seen, "mutation: the process cache read before the call's own answer").toEqual(['a1 unavailable', 'b same', 'a2 unavailable'])
+    const before = launched.count
+    expect(anchorFor(repo).status).toBe('same')
+    expect(launched.count, 'mutation: the success of the second call not kept').toBe(before)
+  })
+
+  it('worktreeTopOf answers in three states', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    const sub = join(repo, 'packages', 'app')
+    mkdirSync(sub, { recursive: true })
+    expect(worktreeTopOf(sub)).toEqual({ state: 'repo', top: top(repo) })
+    const plain = join(box, 'plain')
+    mkdirSync(plain, { recursive: true })
+    expect(worktreeTopOf(plain)).toEqual({ state: 'not_a_repo', top: top(plain) })
+    const refused = join(box, 'refused')
+    initRepo(refused)
+    vi.stubEnv(REFUSED, '1')
+    expect(worktreeTopOf(refused), 'mutation: a failure answered as the folder').toMatchObject({ state: 'unknown', cause: 'not_trusted' })
+  })
+
+  it("the dialog line under a failure shows the folder, never git's words", () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    vi.stubEnv(REFUSED, '1')
+    const line = repositoryDialogLine(repo)
+    expect(line).toMatch(/^Folder: .+ \(git could not confirm the repository\)$/)
+    expect(line, "mutation: git's words put in the OS dialog").not.toMatch(/dubious|fatal|git said/)
   })
 })
 

@@ -19,7 +19,12 @@ export default function globalSetup(): () => void {
     )
   }
 
-  const roots = guardedRoots(resolveRepositoryAnchor(CHECKOUT).root)
+  const anchor = resolveRepositoryAnchor(CHECKOUT)
+  if (anchor.status === 'unavailable') {
+    rmSync(run, { recursive: true, force: true })
+    throw new Error(`${anchor.detail}. The run guard cannot tell which repository to protect, so the tests do not run: fix git for ${CHECKOUT} first.`)
+  }
+  const roots = guardedRoots(anchor.root)
   process.env.RSCT_TEST_GUARDED_ROOTS = JSON.stringify(roots)
   const before = snapshot(roots)
 

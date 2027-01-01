@@ -7,7 +7,6 @@ import { nodeAvailable } from './lib/block-harness.js'
 import { bashBin } from './lib/resolve-bash.js'
 import { chainDir, cleanChains, runBlockIn, runBlocks, type BlockStep, type ChainStep } from './lib/chain-harness.js'
 import { SHARED_STATE_IGNORE, anchorFor, canonicalPath, clearAnchorCache, resolveRepositoryAnchor } from '../../src/lib/repo-anchor.js'
-import { safeGitRead } from '../../src/lib/git.js'
 
 const ROOT = repoRoot(__dirname)
 const BASH = bashAvailable()
@@ -775,9 +774,7 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     const dir = chainDir()
     repo(dir)
     commit(dir)
-    const server = resolveRepositoryAnchor(dir, {
-      gitRead: (cwd, args) => (args.includes('--git-common-dir') ? null : safeGitRead(cwd, args)),
-    })
+    const server = resolveRepositoryAnchor(dir, { readLayout: () => ({ state: 'unknown', cause: 'git_failed', said: null }) })
     const shell = bashAnchor(dir, 'git() { case "$*" in *--git-common-dir*) return 1 ;; esac; command git "$@"; }')
     expect(server.status).toBe('unavailable')
     expect(shell.status).toBe('unavailable')

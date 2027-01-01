@@ -286,10 +286,19 @@ function gitSaid(res: GitRead): string | null {
   return res.status !== null ? `git exited ${res.status}` : null
 }
 
-function failedLayout(res: GitRead): RepositoryLayout {
-  if (res.code === 'ENOENT') return { state: 'unknown', cause: 'git_missing', said: null }
+export interface GitFailure {
+  cause: GitFailureCause
+  said: string | null
+}
+
+function failureOf(res: GitRead): GitFailure {
+  if (res.code === 'ENOENT') return { cause: 'git_missing', said: null }
   const cause: GitFailureCause = /detected dubious ownership/.test(res.stderr) ? 'not_trusted' : /must be run in a work tree/.test(res.stderr) ? 'no_work_tree' : 'git_failed'
-  return { state: 'unknown', cause, said: gitSaid(res) }
+  return { cause, said: gitSaid(res) }
+}
+
+function failedLayout(res: GitRead): RepositoryLayout {
+  return { state: 'unknown', ...failureOf(res) }
 }
 
 export function readRepositoryLayout(projectRoot: string): RepositoryLayout {
@@ -308,6 +317,17 @@ export function readRepositoryLayout(projectRoot: string): RepositoryLayout {
   if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected
   const isWorktree = !sameDirectory(gitDir, commonDir)
   return { state: 'repo', toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null }
+}
+
+export type MainWorktree = { ok: true; root: string } | ({ ok: false } & GitFailure)
+
+export function readMainWorktree(cwd: string): MainWorktree {
+  const res = gitReadC(cwd, ['worktree', 'list', '--porcelain'])
+  if (!res.ok) return { ok: false, ...failureOf(res) }
+  const line = res.stdout.replace(/\r/g, '').split('\n')[0] ?? ''
+  const root = line.startsWith('worktree ') ? line.slice('worktree '.length) : ''
+  if (root.length === 0 || !isDirectory(root)) return { ok: false, cause: 'unexpected_answer', said: null }
+  return { ok: true, root: root.replace(/\\/g, '/') }
 }
 
 export type HeadFile = { state: 'present'; text: string } | { state: 'absent' } | { state: 'failed'; said: string | null }
