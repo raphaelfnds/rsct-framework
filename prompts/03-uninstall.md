@@ -29,6 +29,20 @@ Read this entire file before executing any action.
 - Keep the text the developer wrote. A `CLAUDE.md` is deleted only when git proves
   setup created it and nothing but framework text is left in it (Phase 4.3c).
 - When in doubt about anything: stop and ask.
+- **A block marked `▶ Run from a file` is too long to send inline.** On Windows the
+  Claude Code Bash tool cuts any command longer than about 8,000 characters, and bash
+  then reports `unexpected EOF while looking for matching` a quote — nothing in the
+  block ran. For a marked block (or any block that fails with that message): write a
+  file in your scratchpad whose top lines are the variable assignments you would
+  re-declare before the block inline (whatever earlier phases captured and the block
+  reads), followed by the block **unchanged**, and run `bash <file>` from the project
+  root. `bash <file>` starts a new shell: a variable set in an earlier command, or with
+  `VAR=x; bash <file>`, does not reach it — a missing one turns into an empty string
+  with no error. One block per file, CHECKPOINT line included; only the transport
+  changes. If writing that file is refused with `stale_context`, call
+  `mcp__rsct__rsct_load_context` (pass `project_root`) and write it again; if that tool
+  is not available, stop and tell the developer — do not route the write through the
+  terminal.
 
 ---
 
@@ -288,12 +302,17 @@ files listed above are this project's own — unless `SHARED_WITH_WORKTREES=<n>`
 too: this folder is then the main worktree and its linked worktrees use the same log and
 approval store. 4.V.c keeps the store in that case on its own; recommend keeping the log.
 
+> ▶ Run from a file (absolute rules above).
+
 ```bash
 echo "  CHECKPOINT: Phase 1.6 locating the RSCT state this project shares with its repository (read-only)"
 P="$(pwd -P)"
 SHARED_STATE=not-applicable
 SHARED_AT=""
 SHARED_SAID=""
+UNUSED_AT=""
+TOP=""
+GITDIR_RAW=""
 N_WT=0
 GIT_ERR=$(mktemp 2>/dev/null) || GIT_ERR="${TMPDIR:-/tmp}/rsct-uninstall-git.$$"
 first_said() {
@@ -301,12 +320,161 @@ first_said() {
   [ -n "$SAID" ] || SAID=$(tr -d '\r' < "$GIT_ERR" | sed -n '/[^ ]/{p;q;}')
   printf '%s' "$SAID" | sed 's/^ *//' | cut -c1-200
 }
+passed_over() {
+  WALK=$(cd -P "$P" && { printf '%s\n%s\n%s\n' "$1" "$TOP" "$GITDIR_RAW"; cat "$GIT_ERR" 2>/dev/null; } | node -e '
+function gitPassedOver(here, answer, git) {
+  var fs = require("fs"), path = require("path");
+  var bs = String.fromCharCode(92), win = process.platform === "win32";
+  var real = function (p) { try { return fs.realpathSync.native(p); } catch (e) { return path.resolve(p); } };
+  var spelled = function (p) {
+    var s = path.resolve(p).split(bs).join("/");
+    while (s.length > 1 && s.charAt(s.length - 1) === "/" && s.charAt(s.length - 2) !== ":") s = s.slice(0, -1);
+    return win ? s.toLowerCase() : s;
+  };
+  var sameNode = function (a, b) {
+    try { var x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true }); return x.ino !== BigInt(0) && x.dev === y.dev && x.ino === y.ino; } catch (e) { return false; }
+  };
+  var sameDir = function (a, b) { return spelled(real(a)) === spelled(real(b)); };
+  var same = function (a, b) { return sameDir(a, b) || sameNode(a, b); };
+  var entry = function (d) { try { fs.lstatSync(path.join(d, ".git")); return true; } catch (e) { return e.code !== "ENOENT"; } };
+  var gitfile = function (file, base) {
+    var text;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) { return null; }
+    while (text.length > 0 && (text.charCodeAt(text.length - 1) === 10 || text.charCodeAt(text.length - 1) === 13)) text = text.slice(0, -1);
+    if (text.indexOf("gitdir: ") !== 0 || text.length === 8) return null;
+    var named = text.slice(8);
+    return path.isAbsolute(named) ? named : path.resolve(base, named);
+  };
+  var designates = function (d, gitDir) {
+    var e = path.join(d, ".git"), target = null;
+    try {
+      var seen = fs.lstatSync(e);
+      if (seen.isDirectory()) target = e;
+      else if (seen.isFile()) target = gitfile(e, d);
+      else {
+        var r = fs.realpathSync.native(e), t = fs.statSync(r);
+        target = t.isDirectory() ? r : t.isFile() ? gitfile(r, d) : null;
+      }
+    } catch (x) { target = null; }
+    return target !== null && same(target, gitDir);
+  };
+  var lines = function (text) { return text.split(String.fromCharCode(13)).join("").split(String.fromCharCode(10)); };
+  var starts = function (text, words) {
+    var all = lines(text);
+    for (var i = 0; i < all.length; i++) for (var j = 0; j < words.length; j++) if (all[i].indexOf(words[j]) === 0) return true;
+    return false;
+  };
+  var discovery = ["fatal: not a git repository (or any of the parent directories", "fatal: not a git repository (or any parent up to mount point"];
+  var stops = ["fatal: detected dubious ownership in repository at ", "fatal: invalid gitfile format: ", "fatal: error opening " + String.fromCharCode(39), "fatal: not a git repository: ", "fatal: gitfile does not point to a valid repository: ", "fatal: Expected git repo version ", "fatal: unknown repository extension"];
+  if (answer.state === "repo") {
+    for (var d = here; ; ) {
+      if (entry(d)) return designates(d, answer.gitDir) ? { state: "clear" } : { state: "found", at: d };
+      if (same(d, answer.top)) return { state: "clear" };
+      var up = path.dirname(d);
+      if (up === d) return { state: "failed", detail: "git answered in a form RSCT cannot read" };
+      d = up;
+    }
+  }
+  if (entry(here)) return { state: "found", at: here };
+  var mount = null, said = lines(answer.said), mp = "parent up to mount point ";
+  for (var k = 0; k < said.length; k++) {
+    if (said[k].indexOf("fatal: not a git repository (or any ") === 0 && said[k].indexOf(mp) >= 0) {
+      var from = said[k].indexOf(mp) + mp.length, end = said[k].lastIndexOf(")");
+      if (end > from) mount = said[k].slice(from, end);
+      break;
+    }
+  }
+  var ceilings = (process.env.GIT_CEILING_DIRECTORIES || "").split(path.delimiter);
+  var stopsBefore = function (dir) {
+    var between = [];
+    for (var b = path.dirname(here); ; b = path.dirname(b)) { between.push(b); if (b === dir || path.dirname(b) === b) break; }
+    for (var c = 0; c < ceilings.length; c++) {
+      var raw = ceilings[c];
+      if (raw === "" || !path.isAbsolute(raw)) continue;
+      var cut = raw;
+      while (cut.length > 0 && (cut.charAt(cut.length - 1) === "/" || cut.charAt(cut.length - 1) === bs)) cut = cut.slice(0, -1);
+      if (cut === "" || (cut.length === 2 && cut.charAt(1) === ":")) cut = raw;
+      for (var n = 0; n < between.length; n++) if (spelled(between[n]) === spelled(cut) || sameDir(between[n], cut)) return true;
+    }
+    return false;
+  };
+  var probeEnv = function (dir) {
+    var env = {}, up = path.dirname(dir);
+    for (var name in process.env) if (name.toUpperCase() !== "GIT_CEILING_DIRECTORIES" && name.toUpperCase() !== "LC_ALL" && name.toUpperCase() !== "LANGUAGE") env[name] = process.env[name];
+    env.LC_ALL = "C";
+    env.LANGUAGE = "";
+    if (up !== dir) env.GIT_CEILING_DIRECTORIES = up;
+    return env;
+  };
+  for (var dir = path.dirname(here); dir !== here; ) {
+    if (mount !== null && (spelled(dir) === spelled(mount) || sameDir(dir, mount))) return { state: "clear" };
+    if (entry(dir)) {
+      var seen = git(here, ["-C", dir, "rev-parse", "--git-dir"], probeEnv(dir));
+      if (seen.code === 0) {
+        var out = lines(seen.out);
+        if (out.length > 0 && out[out.length - 1] === "") out.pop();
+        if (out.length !== 1 || out[0] === "") return { state: "failed", detail: "git answered in a form RSCT cannot read" };
+        if (designates(dir, path.resolve(dir, out[0]))) return { state: "clear" };
+      } else if (seen.code === 128 && !starts(seen.err, discovery)) {
+        if (starts(seen.err, stops)) return { state: "clear" };
+        return { state: "failed", detail: "git could not look at the .git at " + dir, run: seen };
+      } else if (seen.code !== 128) {
+        return { state: "failed", detail: "git could not look at the .git at " + dir, run: seen };
+      }
+      return stopsBefore(dir) ? { state: "clear" } : { state: "found", at: dir };
+    }
+    var next = path.dirname(dir);
+    if (next === dir) return { state: "clear" };
+    dir = next;
+  }
+  return { state: "clear" };
+}
+var fs = require("fs"), path = require("path"), cp = require("child_process");
+var nl = String.fromCharCode(10), q = String.fromCharCode(34);
+var given = fs.readFileSync(0, "utf8").split(String.fromCharCode(13)).join("").split(nl);
+if (given[0] !== "repo" && given[0] !== "not_a_repo") process.exit(1);
+var here;
+try { here = fs.realpathSync.native(process.cwd()); } catch (e) { here = process.cwd(); }
+var answer = given[0] === "repo" ? { state: "repo", top: given[1], gitDir: path.resolve(here, given[2]) } : { state: "not_a_repo", said: given.slice(3).join(nl) };
+var run = function (cwd, args, env) {
+  var r = cp.spawnSync("git", args, { cwd: cwd, env: env, encoding: "utf8" });
+  return { code: r.error ? -1 : r.status, out: r.stdout || "", err: r.stderr || "" };
+};
+var shown = function (text) {
+  var s = "";
+  for (var i = 0; i < text.length; i++) { var c = text.charCodeAt(i); s += c < 32 || c === 127 ? " " : c === 92 ? "/" : text.charAt(i); }
+  return s;
+};
+var found = gitPassedOver(here, answer, run);
+if (found.state === "clear") process.stdout.write("CLEAR");
+else if (found.state === "found") process.stdout.write("FOUND " + shown(found.at));
+else {
+  var words = "";
+  if (found.run) {
+    var all = found.run.err.split(nl), first = "";
+    for (var n = 0; n < all.length && first === ""; n++) if (all[n].trim().indexOf("fatal: ") === 0) first = all[n].trim();
+    for (var m = 0; m < all.length && first === ""; m++) first = all[m].trim();
+    words = first !== "" ? ": git said " + q + first.slice(0, 200) + q : found.run.code === -1 ? ": git did not run" : "";
+  }
+  process.stdout.write("FAILED " + shown(found.detail + words));
+}
+' 2>/dev/null) || WALK=""
+  case "$WALK" in
+    CLEAR) return 0 ;;
+    "FOUND "?*) UNUSED_AT="${WALK#FOUND }" ;;
+    "FAILED "?*) SHARED_SAID="${WALK#FAILED }" ;;
+    *) SHARED_SAID="node could not look for a .git that git passed over" ;;
+  esac
+  SHARED_STATE=unavailable
+  return 1
+}
 LAYOUT=$(cd -P "$P" && LC_ALL=C LANGUAGE= git rev-parse --is-inside-work-tree --git-dir --git-common-dir --show-toplevel 2>"$GIT_ERR")
 LAYOUT_RC=$?
 LAYOUT=$(printf '%s\n' "$LAYOUT" | tr -d '\r')
 if [ "$LAYOUT_RC" -ne 0 ]; then
   if [ "$LAYOUT_RC" -eq 128 ] && grep -qE '^fatal: not a git repository [(]or any (of the parent directories|parent up to mount point)' "$GIT_ERR"; then
     SHARED_STATE=not-applicable
+    passed_over not_a_repo
   else
     SHARED_STATE=unavailable
     SHARED_SAID=$(first_said)
@@ -324,7 +492,7 @@ else
     SHARED_STATE=unavailable; SHARED_SAID="git found no work tree here"
   elif [ "$N_LINES" -ne 4 ] || [ "$INSIDE" != true ] || [ -z "$GITDIR_RAW" ] || [ -z "$COMMON_RAW" ] || [ -z "$TOP" ] || [ ! -d "$GITDIR" ] || [ ! -d "$COMMON" ] || [ ! -d "$TOP" ]; then
     SHARED_STATE=unavailable; SHARED_SAID="git answered in a form RSCT cannot read"
-  else
+  elif passed_over repo; then
     ROOT="$TOP"
     if [ ! "$GITDIR" -ef "$COMMON" ]; then
       WT_OUT=$(cd -P "$P" && LC_ALL=C LANGUAGE= git worktree list --porcelain 2>"$GIT_ERR")
@@ -352,11 +520,18 @@ fi
 rm -f "$GIT_ERR"
 echo "SHARED_STATE=$SHARED_STATE${SHARED_AT:+ $SHARED_AT}"
 if [ "$SHARED_STATE" = unavailable ]; then
-  echo "  GIT_SAID ${SHARED_SAID:-git printed nothing}"
+  if [ -n "$UNUSED_AT" ]; then
+    echo "  UNUSED_GIT $UNUSED_AT"
+  else
+    echo "  GIT_SAID ${SHARED_SAID:-git printed nothing}"
+  fi
   echo "  STOP: git could not confirm which repository this folder belongs to, so the uninstall cannot tell which RSCT files are this project's own and which the other RSCT projects of the repository share. Nothing was changed. Fix git and run /rsct-uninstall again."
   case "$SHARED_SAID" in
     *"detected dubious ownership"*) echo "  git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner." ;;
   esac
+  if [ -n "$UNUSED_AT" ]; then
+    echo "  git passed over the .git named above: check whether that folder should be a repository and whether git can read it."
+  fi
 fi
 if [ "$SHARED_STATE" = same ] && [ "${N_WT:-0}" -gt 1 ]; then
   echo "  SHARED_WITH_WORKTREES=$((N_WT - 1)) — the linked worktrees use this folder's audit.log and approvals-seen.json"
@@ -381,6 +556,17 @@ the developer what git said and change nothing; they fix git and run `/rsct-unin
 again. When git refuses a folder that another user owns, the block says so on its own
 line: the folder goes in git's `safe.directory` only if the developer trusts its owner —
 never `'*'`.
+
+The block also checks git's answer the way the server does, in Node (the uninstall
+needs it anyway): from this folder up, the first `.git` on the way must be the one git
+used, and outside a repository a `.git` in a folder above is looked at with git from that
+folder alone. A `.git` git passed over, because it cannot read it or it is not a
+repository, stops the uninstall too: `UNUSED_GIT <folder>` names where it is, in place of
+`GIT_SAID`, since git said nothing about it, and the line after the stop tells the
+developer to check whether that folder should be a repository and whether git can read it.
+A `GIT_CEILING_DIRECTORIES` entry between this folder and that `.git` means git was told
+not to look there, so it does not stop. Without Node, or when Node gives no answer it can
+read, the block stops as well.
 
 `SHARED_FILE` lines go in the "Kept" list of Phase 3 and Phase 6, as shared with the
 other RSCT projects of that repository. `OLD_COPY` is the log this project kept before
