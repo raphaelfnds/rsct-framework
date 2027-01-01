@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { decide } from '../../src/lib/edit-scope-hook.js'
 import { decideTerminal } from '../../src/lib/terminal-guard-hook.js'
-import { committedMemory } from '../../src/lib/memory-ask.js'
+import { committedMemory, type CommittedMemory } from '../../src/lib/memory-ask.js'
 import { commandOnlyReads, type AliasResolver, type ShellDialect } from '../../src/lib/terminal-guard.js'
 import { requestCommitHandler } from '../../src/tools/request-commit.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
@@ -26,6 +26,12 @@ function put(path: string, text: string): string {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, text, 'utf8')
   return path
+}
+
+function listedMemory(root: string, paths: () => string[] | null): CommittedMemory | null {
+  const memory = committedMemory(root, paths)
+  if (memory !== null && 'unreadable' in memory) throw new Error(memory.unreadable)
+  return memory
 }
 
 function settings(enabled: boolean, more: Record<string, unknown> = {}): string {
@@ -519,13 +525,13 @@ describe('a commit that carries project memory', () => {
     put(join(inner, '.rsct.json'), settings(false))
     commitAll(project)
     const files = ['docs/decisions.md', 'packages/api/docs/decisions.md', 'src/a.ts']
-    const carried = (root: string): string[] | undefined => committedMemory(root, () => files)?.files
+    const carried = (root: string): string[] | undefined => listedMemory(root, () => files)?.files
     expect(carried(project)).toEqual([])
     expect(carried(inner)).toEqual([])
     writeFileSync(join(inner, '.rsct.json'), settings(true))
     expect(carried(project)).toEqual(['packages/api/docs/decisions.md'])
     expect(carried(inner)).toEqual(files.slice(0, 2))
-    expect(committedMemory(project, () => files)?.offByHand).toBe(false)
+    expect(listedMemory(project, () => files)?.offByHand).toBe(false)
     writeFileSync(join(inner, '.rsct.json'), settings(false))
     writeFileSync(join(project, '.rsct.json'), settings(true))
     expect(carried(project)).toEqual(files.slice(0, 2))
@@ -542,13 +548,26 @@ describe('a commit that carries project memory', () => {
 
   it('counts a submodule or a link in the place of the documents', () => {
     const places = ['documentation/knowledge', 'packages/api/docs', 'Documentation', 'src/docs.ts', 'docs/a.md']
-    expect(committedMemory(project, () => places)?.files).toEqual(places.slice(0, 3))
+    expect(listedMemory(project, () => places)?.files).toEqual(places.slice(0, 3))
   })
 
   it('refuses when git cannot list the files, only while the memory is on', () => {
     expect(committedMemory(project, () => null)).toBeNull()
     writeFileSync(join(project, '.rsct.json'), settings(false))
     expect(committedMemory(project, () => null)).toEqual({ files: [], offByHand: false })
+  })
+
+  it('refuses when git cannot read the switch in the last commit, instead of taking the memory as off', () => {
+    repo(settings(true))
+    const blob = git(project, 'rev-parse', 'HEAD:.rsct.json').trim()
+    const object = join(project, '.git', 'objects', blob.slice(0, 2), blob.slice(2))
+    chmodSync(object, 0o644)
+    rmSync(object)
+    writeFileSync(join(project, '.rsct.json'), settings(false))
+    const memory = committedMemory(project, () => [FILE])
+    expect(memory !== null && 'unreadable' in memory, 'mutation: a failed read of the last commit taken as the memory off').toBe(true)
+    if (memory === null || !('unreadable' in memory)) return
+    expect(memory.unreadable).toContain('the project memory switch could not be read, because git could not read the last commit — git said: "')
   })
 
   it('counts as on in a package of a monorepo when its own last committed setting says on', async () => {

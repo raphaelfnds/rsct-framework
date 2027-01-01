@@ -6,11 +6,14 @@ import {
   readBaselineFromLog,
   type SettingsBaseline,
 } from '../../src/lib/settings-drift.js'
+import type { HeadFile } from '../../src/lib/git.js'
 
 const BASE: SettingsBaseline = { hash: 'abc', recorded_at: '2026-08-01T00:00:00Z' }
 
 const settingsWith = (allow: string[]): string =>
   JSON.stringify({ permissions: { allow } }, null, 2) + '\n'
+
+const present = (text: string): HeadFile => ({ state: 'present', text })
 
 describe('hashSettingsContent', () => {
   it('is CRLF-insensitive — the file is committed and Windows checkouts differ', () => {
@@ -98,7 +101,7 @@ describe('evaluateSettingsDrift', () => {
       baseline: BASE,
       staged: false,
       currentText: settingsWith([]),
-      headText: settingsWith([]),
+      head: present(settingsWith([])),
       ...over,
     })
 
@@ -129,7 +132,7 @@ describe('evaluateSettingsDrift', () => {
     const r = args({
       currentHash: 'different',
       currentText: settingsWith(['Bash(mvn -version)', 'Bash(echo "exit=$?")']),
-      headText: settingsWith(['Bash(mvn -version)']),
+      head: present(settingsWith(['Bash(mvn -version)'])),
     })
     expect(r.verdict).toBe('drifted')
     expect(r.added_entries).toEqual(['Bash(echo "exit=$?")'])
@@ -137,11 +140,20 @@ describe('evaluateSettingsDrift', () => {
   })
 
   it('offers exactly the three resolutions, and decides none of them', () => {
-    const r = args({ currentHash: 'different', currentText: settingsWith(['Bash(x)']), headText: settingsWith([]) })
+    const r = args({ currentHash: 'different', currentText: settingsWith(['Bash(x)']), head: present(settingsWith([])) })
     expect(r.hint).toContain('stage it with this commit')
     expect(r.hint).toContain('settings.local.json')
     expect(r.hint).toContain('git checkout --')
     expect(r.hint).toContain('never blocks')
+  })
+
+  it('says the last commit could not be read instead of listing every entry as new', () => {
+    const r = args({ currentHash: 'different', currentText: settingsWith(['Bash(ls)', 'Bash(x)']), head: { state: 'failed', said: 'fatal: bad object HEAD' } })
+    expect(r.verdict).toBe('drifted')
+    expect(r.added_entries, 'mutation: a failed read of the last commit taken as a file it does not hold').toEqual([])
+    expect(r.hint).toContain('git could not read the last commit — git said: "fatal: bad object HEAD", so the new allow[] entries cannot be listed')
+    expect(r.hint).not.toContain('• Bash(ls)')
+    expect(args({ currentHash: 'different', currentText: settingsWith(['Bash(ls)']), head: { state: 'absent' } }).added_entries, 'mutation: a file the last commit does not hold read as a failure').toEqual(['Bash(ls)'])
   })
 
   it('still reports when the change is outside allow[] — it just says so', () => {
@@ -150,7 +162,7 @@ describe('evaluateSettingsDrift', () => {
     const r = args({
       currentHash: 'different',
       currentText: JSON.stringify({ theme: 'dark', permissions: { allow: [] } }),
-      headText: settingsWith([]),
+      head: present(settingsWith([])),
     })
     expect(r.verdict).toBe('drifted')
     expect(r.added_entries).toEqual([])

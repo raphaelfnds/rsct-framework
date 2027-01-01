@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -10,6 +11,7 @@ import {
 import type { GitExecutor, GitState } from '../../src/lib/git.js'
 import type { PhaseState } from '../../src/lib/phase-scope.js'
 import { hashSettingsContent } from '../../src/lib/settings-drift.js'
+import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { emptyProgramsRead } from './fake-git-programs.js'
 
 let tmpRoot: string
@@ -172,6 +174,36 @@ describe('rsct_request_commit — settings.json drift is reported, never gated (
     )) as RequestCommitOutput
     expect(out.status).toBe('committed')
     expect(out.hints.join('\n')).not.toContain('.claude/settings.json has changed')
+  })
+
+  it('compares with the file the last commit holds at the project folder, below the top of the repository', async () => {
+    const outer = realpathSync.native(mkdtempSync(join(tmpdir(), 'rsct-rcf-top-')))
+    try {
+      const sub = join(outer, 'pkg')
+      const run = (...args: string[]): void => {
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.t', '-c', 'commit.gpgsign=false', ...args], { cwd: outer, stdio: 'ignore' })
+      }
+      run('init', '-q')
+      mkdirSync(join(sub, '.claude'), { recursive: true })
+      writeFileSync(join(sub, '.rsct.json'), readFileSync(join(tmpRoot, '.rsct.json')))
+      mkdirSync(join(sub, '.rsct', 'scripts'), { recursive: true })
+      for (const name of ['sanitize-permissions.js', 'edit-scope-guard.js']) writeFileSync(join(sub, '.rsct', 'scripts', name), '// present\n', 'utf8')
+      writeFileSync(join(sub, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(committed)'] } }), 'utf8')
+      run('add', 'pkg/.claude/settings.json')
+      run('commit', '-q', '-m', 'settings')
+      writeFileSync(join(sub, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(committed)', 'Bash(appended)'] } }), 'utf8')
+      mkdirSync(join(outer, '.rsct'), { recursive: true })
+      appendFileSync(join(outer, '.rsct', 'audit.log'), JSON.stringify({ event: 'settings.baseline', hash: 'a-different-hash', ts: FIXED_NOW.toISOString() }) + '\n', 'utf8')
+      clearAnchorCache()
+      const out = (await requestCommitHandler({ project_root: sub, message: 'feat: x', dev_approval: approval }, internal())) as RequestCommitOutput
+      const hint = out.hints.join('\n')
+      expect(hint).toContain('.claude/settings.json has changed')
+      expect(hint).toContain('• Bash(appended)')
+      expect(hint, 'mutation: the last commit read at the path from the project folder, not from the top').not.toContain('• Bash(committed)')
+    } finally {
+      clearAnchorCache()
+      rmSync(outer, { recursive: true, force: true })
+    }
   })
 
   it('degrades silently when no baseline was ever recorded', async () => {

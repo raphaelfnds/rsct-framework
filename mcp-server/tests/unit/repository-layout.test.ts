@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { gitRepoStatus, headFileReader, readRepositoryLayout, readWorktreeInfo } from '../../src/lib/git.js'
+import { gitRepoStatus, headFileReader, readRepositoryLayout } from '../../src/lib/git.js'
 import { sameDirectory } from '../../src/lib/canonical-path.js'
+import { clearAnchorCache, worktreeInfoFor } from '../../src/lib/repo-anchor.js'
 import type * as GitLaunch from '../../src/lib/git-launch.js'
 
 const launched = vi.hoisted(() => ({ count: 0 }))
@@ -30,6 +31,7 @@ let base: string
 
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), 'rsct-layout-'))
+  clearAnchorCache()
 })
 
 afterEach(() => {
@@ -100,7 +102,7 @@ describe('readRepositoryLayout — one git call, three states', () => {
   it('reads a folder outside git as not a repository', () => {
     const plain = below(base, 'plain')
     expect(readRepositoryLayout(plain)).toEqual({ state: 'not_a_repo' })
-    expect(readWorktreeInfo(plain)).toMatchObject({ in_git_repo: false, state: 'not_a_repo', said: null })
+    expect(worktreeInfoFor(plain)).toMatchObject({ in_git_repo: false, state: 'not_a_repo', said: null })
   })
 
   it('reads git refusing a folder it does not trust as a failure, with what git said', () => {
@@ -112,7 +114,7 @@ describe('readRepositoryLayout — one git call, three states', () => {
     if (layout.state !== 'unknown') return
     expect(layout.cause).toBe('not_trusted')
     expect(layout.said).toContain('dubious ownership')
-    expect(readWorktreeInfo(top)).toMatchObject({ in_git_repo: false, state: 'unknown' })
+    expect(worktreeInfoFor(top)).toMatchObject({ in_git_repo: false, state: 'unknown' })
   })
 
   it('reads a .git file naming a missing folder as a failure, not as no repository', () => {

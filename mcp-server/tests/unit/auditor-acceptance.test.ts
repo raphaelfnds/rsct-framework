@@ -760,3 +760,39 @@ describe('the acceptance at level 2', () => {
     expect(declared).toMatchObject({ status: 'fallback', level: 3 })
   })
 })
+
+describe('the protected branches of the last commit, while git cannot read them', () => {
+  function loseCommittedSettings(): void {
+    const blob = git('rev-parse', 'HEAD:.rsct.json')
+    const object = join(root, '.git', 'objects', blob.slice(0, 2), blob.slice(2))
+    chmodSync(object, 0o644)
+    rmSync(object)
+  }
+
+  function branchWithCommit(): string {
+    git('checkout', '-q', '-b', 'feat/x')
+    put('src/a.ts', 'a\n')
+    git('add', 'src/a.ts')
+    git('commit', '-q', '-m', 'chore: a')
+    const tip = git('rev-parse', 'HEAD')
+    git('checkout', '-q', 'main')
+    return tip
+  }
+
+  it('refuses the acceptance target instead of taking the default list', () => {
+    branchWithCommit()
+    loseCommittedSettings()
+    const out = resolveAcceptanceTarget(root, null, 'feat/x', deps())
+    expect(out.ok, 'mutation: a failed read of the last commit taken as no protected branches there').toBe(false)
+    if (out.ok) return
+    expect(out.message).toMatch(/^RSCT cannot tell what is already integrated: the protected branches of the last commit could not be read, because git could not read the last commit — git said: "/)
+  })
+
+  it('refuses the acceptance gate before any dialog', () => {
+    const tip = branchWithCommit()
+    loseCommittedSettings()
+    const gate = acceptanceGate(root, null, ask({ tip }), deps())
+    expect(gate?.refusal?.reject_kind, 'mutation: the gate goes on with the default list').toBe('auditor_verdict_missing')
+    expect(gate?.refusal?.reason).toContain('the protected branches of the last commit could not be read, because git could not read the last commit')
+  })
+})

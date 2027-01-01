@@ -10,12 +10,12 @@ import { effectiveProtectedList } from './branch-protection.js'
 import { openSweepRepo, readRangeEntries } from './comment-sweep/git-reads.js'
 import { specLabel } from './dialog-text.js'
 import { agentReasonLine } from './gate-exceptions.js'
-import { defaultGitExecutor, getFileAtHead, type GitExecutor } from './git.js'
+import { defaultGitExecutor, headFileReader, headUnreadable, type GitExecutor } from './git.js'
 import { resolvePinned } from './integration-gate.js'
 import { parsePackage } from './package-scripts.js'
 import { readPhaseState } from './phase-scope.js'
 import type { RsctConfig } from './project-root.js'
-import { canonicalPath, worktreeTop } from './repo-anchor.js'
+import { canonicalPath, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
 import { readRunAlone } from './run-alone.js'
 
 const BLOCKS_LISTED = 5
@@ -28,26 +28,33 @@ function stringList(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((v) => typeof v === 'string') ? (value as string[]) : undefined
 }
 
-function headLists(projectRoot: string): string[][] {
-  const top = worktreeTop(projectRoot)
+type ProtectedAtHead = { ok: true; list: string[] } | { ok: false; reason: string }
+
+function headLists(projectRoot: string): { ok: true; lists: string[][] } | { ok: false; reason: string } {
+  const where = worktreeTopOf(projectRoot)
+  if (where.state === 'unknown') return { ok: false, reason: unconfirmedDetail(where) }
+  const top = where.top
+  const readHead = headFileReader(top)
   const lists: string[][] = []
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
-    const text = getFileAtHead(top, relative(top, join(dir, '.rsct.json')).replace(/\\/g, '/'))
-    const parsed = text === null ? null : parsePackage('.rsct.json', { kind: 'text', text })
+    const head = readHead(relative(top, join(dir, '.rsct.json')).replace(/\\/g, '/'))
+    if (head.state === 'failed') return { ok: false, reason: headUnreadable(head.said) }
+    const parsed = head.state === 'present' ? parsePackage('.rsct.json', { kind: 'text', text: head.text }) : null
     if (parsed !== null) {
       const json = parsed.ok ? parsed.json : {}
       const branches = stringList(json.protected_branches)
       const extras = stringList(json.protected_patterns_extra)
       lists.push(effectiveProtectedList({ ...(branches !== undefined && { protected_branches: branches }), ...(extras !== undefined && { protected_patterns_extra: extras }) }).list)
     }
-    if (relative(top, dir) === '' || dirname(dir) === dir) return lists
+    if (relative(top, dir) === '' || dirname(dir) === dir) return { ok: true, lists }
   }
 }
 
-function integrationProtected(projectRoot: string, config: RsctConfig | null): string[] {
-  const lists = headLists(projectRoot)
-  const atHead = lists.length > 0 ? lists : [effectiveProtectedList(undefined).list]
-  return effectiveProtectedList(config ?? undefined).list.filter((name) => atHead.every((list) => list.includes(name)))
+function integrationProtected(projectRoot: string, config: RsctConfig | null): ProtectedAtHead {
+  const read = headLists(projectRoot)
+  if (!read.ok) return { ok: false, reason: `the protected branches of the last commit could not be read, because ${read.reason}` }
+  const atHead = read.lists.length > 0 ? read.lists : [effectiveProtectedList(undefined).list]
+  return { ok: true, list: effectiveProtectedList(config ?? undefined).list.filter((name) => atHead.every((list) => list.includes(name))) }
 }
 
 function blockTitles(rejection: Record<string, unknown>): string[] {
@@ -66,7 +73,8 @@ export function resolveAcceptanceTarget(projectRoot: string, config: RsctConfig 
   const tree = tip === null ? null : readCommitTree(projectRoot, tip, executor)
   if (tip === null || tree === null) return { ok: false, status: 'unreadable', message: `'${specLabel(source, 120)}' is not a commit RSCT can read: pass the branch or commit the merge, rebase or push integrates.` }
   const protectedList = integrationProtected(projectRoot, config)
-  const base = integratedBase(projectRoot, protectedList, executor)
+  if (!protectedList.ok) return { ok: false, status: 'unreadable', message: `RSCT cannot tell what is already integrated: ${protectedList.reason}.` }
+  const base = integratedBase(projectRoot, protectedList.list, executor)
   if (base === null) return { ok: false, status: 'unreadable', message: 'git could not list the remotes, so RSCT cannot tell what is already integrated.' }
   const linked = linkedCommits(projectRoot, [tip], base.refs, read.records, executor)
   if (!linked.ok) return { ok: false, status: 'unreadable', message: `RSCT could not read the commits '${specLabel(source, 120)}' brings (${linked.reason}).` }
@@ -86,7 +94,7 @@ export function resolveAcceptanceTarget(projectRoot: string, config: RsctConfig 
     return { ok: false, status: 'not_required', message: `Every plan the commits of '${specLabel(source, 120)}' are linked to already has its acceptance for this tree.` }
   }
   const pick = candidates.find((c) => !c.rejected) ?? candidates[0]!
-  const from = diffBase(projectRoot, tip, base, protectedList, executor)
+  const from = diffBase(projectRoot, tip, base, protectedList.list, executor)
   const entries = readRangeEntries(repo, from?.sha ?? null, tip)
   if (entries === null) return { ok: false, status: 'unreadable', message: `git could not list what '${specLabel(source, 120)}' changes.` }
   const change: ChangeEntry[] = entries.map((e) => ({ status: e.status, path: e.path, blob: e.gitlink ? NESTED_REPOSITORY : e.blob }))
@@ -163,7 +171,8 @@ export function acceptanceGate(projectRoot: string, config: RsctConfig | null, a
     gate({ reject_kind: 'auditor_verdict_missing', reason: `${why}, so RSCT cannot tell which plans this ${ask.action} brings need their acceptance. With the auditor on, the ${ask.action} needs it. No dialog was shown.` })
   const read = loadAuditorState(projectRoot, recordDeps(deps))
   const protectedList = integrationProtected(projectRoot, config)
-  const base = integratedBase(projectRoot, protectedList, executor)
+  if (!protectedList.ok) return cannot(protectedList.reason)
+  const base = integratedBase(projectRoot, protectedList.list, executor)
   if (base === null) return cannot('git could not list the remotes')
   const present = ask.exclude.filter((ref) => resolvePinned(projectRoot, ref, executor) !== null)
   const linked = linkedCommits(projectRoot, [ask.tip], [...present, ...base.refs], read.unreadable === null ? read.records : [], executor)

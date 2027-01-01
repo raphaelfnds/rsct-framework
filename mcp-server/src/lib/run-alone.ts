@@ -2,7 +2,6 @@ import { effectiveAuditor } from './auditor-project.js'
 import { appendAuditEntry, auditFields } from './audit-log.js'
 import { recordConsumedApproval, validateDevApproval } from './dev-approval.js'
 import { gateDialogFooter } from './gate-dialog.js'
-import { readWorktreeInfo } from './git.js'
 import { evaluateInstallAdvisory } from './install-advisory.js'
 import { promptYesNo, type DialogOptions, type DialogResult } from './os-dialog.js'
 import {
@@ -22,7 +21,7 @@ import {
   type RunAlonePendingEntry,
 } from './phase-scope.js'
 import { memoryEnabled, type RsctConfig } from './project-root.js'
-import { anchorFor, sameDirectory } from './repo-anchor.js'
+import { anchorFor, sameDirectory, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
 import { gateRequest, type GateRejectKind } from './request-gate.js'
 import { specLabel } from './dialog-text.js'
 
@@ -50,18 +49,28 @@ export function describePending(pending: readonly RunAlonePendingEntry[]): strin
   return pending.map((p) => `${PHASE_LABEL[p.phase]} (done ${specLabel(p.completed_at, 40)})`).join(', ')
 }
 
-export function runAloneHome(projectRoot: string): string | null {
-  if (anchorFor(projectRoot).status !== 'relocated') return null
-  const info = readWorktreeInfo(projectRoot)
-  if (!info.in_git_repo || info.toplevel === null || sameDirectory(info.toplevel, projectRoot)) return null
-  return info.toplevel
+type RunAloneHome = { state: 'here' } | { state: 'home'; home: string } | { state: 'unknown'; reason: string }
+
+function homeUnknown(detail: string | null): RunAloneHome {
+  return { state: 'unknown', reason: `RSCT cannot tell whether a task run alone waits at the root of the repository, because ${detail ?? 'git failed'}` }
 }
 
-export function readHomeRunAlone(projectRoot: string): { home: string; block: RunAloneBlock } | null {
+export function runAloneHome(projectRoot: string): RunAloneHome {
+  const anchor = anchorFor(projectRoot)
+  if (anchor.status === 'unavailable') return homeUnknown(anchor.detail)
+  if (anchor.status !== 'relocated') return { state: 'here' }
+  const where = worktreeTopOf(projectRoot)
+  if (where.state === 'unknown') return homeUnknown(unconfirmedDetail(where))
+  if (where.state !== 'repo' || sameDirectory(where.top, projectRoot)) return { state: 'here' }
+  return { state: 'home', home: where.top }
+}
+
+export function readHomeRunAlone(projectRoot: string): { home: string; block: RunAloneBlock } | { unknown: string } | null {
   const home = runAloneHome(projectRoot)
-  if (home === null) return null
-  const block = readRunAlone(readPhaseState(home).state)
-  return block === null ? null : { home, block }
+  if (home.state === 'unknown') return { unknown: home.reason }
+  if (home.state === 'here') return null
+  const block = readRunAlone(readPhaseState(home.home).state)
+  return block === null ? null : { home: home.home, block }
 }
 
 export function startWouldBeRefused(state: PhaseState, specRef: string, specSlug: string | undefined): boolean {
@@ -277,6 +286,10 @@ export async function approvePendingPhases(args: {
   const approved: RunAlonePendingEntry[] = []
 
   const atHome = readHomeRunAlone(args.projectRoot)
+  if (atHome !== null && 'unknown' in atHome) {
+    const reason = `${atHome.unknown}. Nothing was approved and no dialog was shown.`
+    return { ok: false, reject_kind: 'anchor_unconfirmed', reason, hints: [reason], approved }
+  }
   if (atHome !== null) {
     const reason = `a run-alone record waits at the repository root (${atHome.home.replace(/\\/g, '/')}), not at the folder this REVIEW names — run the REVIEW from that root`
     return { ok: false, reject_kind: 'run_alone_pending', reason, hints: [reason], approved }

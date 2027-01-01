@@ -1,4 +1,4 @@
-import { anchorFor, repositoryDialogLine } from './repo-anchor.js'
+import { anchorFor, repositoryDialogLine, trustHint } from './repo-anchor.js'
 import { decideAuditPath, type AuditPathUnusable } from './audit-log.js'
 import { DIALOG_UNCUT, specLabel } from './dialog-text.js'
 import {
@@ -16,6 +16,12 @@ export function gateDialogFooter(
   return `\n\n${repositoryDialogLine(projectRoot)}${notice ? `\n${specLabel(notice, DIALOG_UNCUT)}` : ''}`
 }
 
+export function unconfirmedAnchorReason(projectRoot: string, action: string): string | null {
+  const anchor = anchorFor(projectRoot)
+  if (anchor.status !== 'unavailable') return null
+  return `RSCT refuses this ${action}, because ${anchor.detail}. Without the repository, RSCT can neither check an approval against the ones already used nor find the audit log: fix git and ask again. Nothing was changed and no dialog was shown.`
+}
+
 export function anchorHints(
   projectRoot: string,
   auditConfig?: RsctAuditConfig,
@@ -23,7 +29,7 @@ export function anchorHints(
   const hints: string[] = []
   const anchor = anchorFor(projectRoot)
   if (anchor.detail !== null && anchor.status !== 'not-applicable') {
-    hints.push(`ℹ ${anchor.detail}`)
+    hints.push(`ℹ ${anchor.detail}`, ...trustHint(anchor.cause))
   }
   const decision = decideAuditPath(projectRoot, auditConfig)
   if (decision.escaped !== null) {

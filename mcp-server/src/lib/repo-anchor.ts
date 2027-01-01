@@ -1,6 +1,6 @@
 import { resolve, join } from 'node:path'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { readMainWorktree, readRepositoryLayout, type GitFailure, type GitFailureCause, type MainWorktree, type RepositoryLayout } from './git.js'
+import { readMainWorktree, readRepositoryLayout, worktreeInfoOf, type GitFailure, type GitFailureCause, type MainWorktree, type RepositoryLayout, type WorktreeInfo } from './git.js'
 import { DIALOG_PATH_LIMIT, specLabel } from './dialog-text.js'
 import { canonicalPath, sameDirectory } from './canonical-path.js'
 import { callMemo } from './call-scope.js'
@@ -44,7 +44,7 @@ export interface AnchorDeps {
 }
 
 type Resolution =
-  | { state: 'repo'; toplevel: string; identity: string; main: MainWorktree }
+  | { state: 'repo'; layout: Extract<RepositoryLayout, { state: 'repo' }>; identity: string; main: MainWorktree }
   | { state: 'not_a_repo' }
   | ({ state: 'unknown' } & GitFailure)
 
@@ -53,7 +53,7 @@ function resolveRaw(projectRoot: string, deps: AnchorDeps): Resolution {
   if (layout.state !== 'repo') return layout
   const identity = layout.commonDir.replace(/\\/g, '/')
   const main: MainWorktree = layout.isWorktree ? (deps.readMainWorktree ?? readMainWorktree)(projectRoot) : { ok: true, root: layout.toplevel }
-  return { state: 'repo', toplevel: layout.toplevel, identity, main }
+  return { state: 'repo', layout, identity, main }
 }
 
 function settles(r: Resolution): boolean {
@@ -87,6 +87,12 @@ const FAILURE_WORDS: Record<GitFailureCause, string> = {
 export function unconfirmedDetail(failure: GitFailure): string {
   const said = failure.said === null ? '' : ` — git said: "${failure.said}"`
   return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said}`
+}
+
+const SAFE_DIRECTORY_HINT = "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner."
+
+export function trustHint(cause: GitFailureCause | null): string[] {
+  return cause === 'not_trusted' ? [SAFE_DIRECTORY_HINT] : []
 }
 
 function unconfirmed(here: string, failure: GitFailure): RepositoryAnchor {
@@ -125,13 +131,24 @@ export type WorktreeTop =
 export function worktreeTopOf(projectRoot: string): WorktreeTop {
   const r = resolution(projectRoot)
   if (r.state === 'unknown') return r
-  const top = canonicalPath(r.state === 'repo' ? r.toplevel : projectRoot).replace(/\\/g, '/')
+  const top = canonicalPath(r.state === 'repo' ? r.layout.toplevel : projectRoot).replace(/\\/g, '/')
   return { state: r.state, top }
 }
 
 export function worktreeTop(projectRoot: string): string {
   const t = worktreeTopOf(projectRoot)
   return t.state === 'unknown' ? canonicalPath(projectRoot).replace(/\\/g, '/') : t.top
+}
+
+export function worktreeInfoFor(projectRoot: string): WorktreeInfo {
+  const r = resolution(projectRoot)
+  return worktreeInfoOf(r.state === 'repo' ? r.layout : r)
+}
+
+export function unconfirmedHints(projectRoot: string): string[] {
+  const anchor = anchorFor(projectRoot)
+  if (anchor.status !== 'unavailable') return []
+  return [`⚠ ${anchor.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...trustHint(anchor.cause)]
 }
 
 export function clearAnchorCache(): void {

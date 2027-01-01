@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
 import { stripBom } from './io-utils.js'
+import { headUnreadable, type HeadFile } from './git.js'
 
 /**
  * `.claude/settings.json` drift (#17) — the versioned file nobody owns.
@@ -160,14 +161,20 @@ export function evaluateSettingsDrift(args: {
   /** Is `.claude/settings.json` in the staged set? */
   staged: boolean
   currentText: string | null
-  headText: string | null
+  head: HeadFile
 }): SettingsDrift {
   if (args.baseline === null || args.currentHash === null) return SILENT
   if (args.currentHash === args.baseline.hash) return { ...SILENT, verdict: 'unchanged' }
   if (args.staged) return { ...SILENT, verdict: 'staged' }
 
-  const added = addedAllowEntries(args.currentText, args.headText)
-  const list = added.length > 0 ? added.map((e) => `  • ${e}`).join('\n') : '  (no new allow[] entries — the change is elsewhere in the file)'
+  const head = args.head
+  const added = head.state === 'failed' ? [] : addedAllowEntries(args.currentText, head.state === 'present' ? head.text : null)
+  const list =
+    head.state === 'failed'
+      ? `  (${headUnreadable(head.said)}, so the new allow[] entries cannot be listed)`
+      : added.length > 0
+        ? added.map((e) => `  • ${e}`).join('\n')
+        : '  (no new allow[] entries — the change is elsewhere in the file)'
   return {
     verdict: 'drifted',
     added_entries: added,

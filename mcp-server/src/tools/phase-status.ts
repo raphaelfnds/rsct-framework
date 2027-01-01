@@ -10,7 +10,8 @@ import {
   type EvidenceMix,
   type StoredFinding,
 } from '../lib/findings.js'
-import { readWorktreeInfo, type WorktreeInfo } from '../lib/git.js'
+import type { WorktreeInfo } from '../lib/git.js'
+import { unconfirmedHints, worktreeInfoFor } from '../lib/repo-anchor.js'
 import { readToken, tokenExpiryMs } from '../lib/plan-authorization.js'
 import { isTokenMintRecorded } from '../lib/plan-token-record.js'
 import {
@@ -95,9 +96,9 @@ export async function phaseStatusHandler(
   const input = phaseStatusInputSchema.parse(rawInput ?? {})
   const resolution = resolveProjectRoot(input.project_root)
   const read = readPhaseState(resolution.root)
-  const worktree = readWorktreeInfo(resolution.root)
+  const worktree = worktreeInfoFor(resolution.root)
 
-  const hints: string[] = []
+  const hints: string[] = [...unconfirmedHints(resolution.root)]
   if (!resolution.rsct_installed) {
     hints.push(
       'Project is not rsct-managed — phase machine state will be unknown. Run /rsct-setup before relying on this tool.',

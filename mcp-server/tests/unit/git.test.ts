@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { clearAnchorCache, worktreeInfoFor } from '../../src/lib/repo-anchor.js'
 import {
-  readWorktreeInfo,
   getRangePaths,
   isSafeRevisionToken,
   gitPush,
@@ -49,11 +49,13 @@ afterEach(() => {
   if (existsSync(parent)) rmSync(parent, { recursive: true, force: true })
 })
 
-describe('lib/git — readWorktreeInfo', () => {
+describe('lib/repo-anchor — worktreeInfoFor', () => {
+  beforeEach(() => clearAnchorCache())
+
   it('reports a non-git directory as not-in-repo, never throws', () => {
     const nonGit = mkdtempSync(join(tmpdir(), 'rsct-nogit-'))
     try {
-      const r = readWorktreeInfo(nonGit)
+      const r = worktreeInfoFor(nonGit)
       expect(r.in_git_repo).toBe(false)
       expect(r.is_worktree).toBe(false)
       expect(r.name).toBeNull()
@@ -63,7 +65,7 @@ describe('lib/git — readWorktreeInfo', () => {
   })
 
   it.skipIf(!GIT)('main worktree → is_worktree=false', () => {
-    const r = readWorktreeInfo(main)
+    const r = worktreeInfoFor(main)
     expect(r.in_git_repo).toBe(true)
     expect(r.is_worktree).toBe(false)
     expect(r.name).toBeNull()
@@ -73,7 +75,7 @@ describe('lib/git — readWorktreeInfo', () => {
   it.skipIf(!GIT)('RV1 regression: a SUBDIR of the main worktree is NOT a linked worktree', () => {
     const sub = join(main, 'a', 'b')
     mkdirSync(sub, { recursive: true })
-    const r = readWorktreeInfo(sub)
+    const r = worktreeInfoFor(sub)
     expect(r.in_git_repo).toBe(true)
     expect(r.is_worktree).toBe(false)
     expect(r.name).toBeNull()
@@ -82,7 +84,7 @@ describe('lib/git — readWorktreeInfo', () => {
   it.skipIf(!GIT)('linked worktree → is_worktree=true with the worktree name', () => {
     const wt = join(parent, 'wt2')
     git(main, ['worktree', 'add', '-q', wt, '-b', 'feat/other'])
-    const r = readWorktreeInfo(wt)
+    const r = worktreeInfoFor(wt)
     expect(r.in_git_repo).toBe(true)
     expect(r.is_worktree).toBe(true)
     expect(r.name).toBe('wt2')

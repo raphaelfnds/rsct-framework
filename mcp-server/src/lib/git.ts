@@ -13,10 +13,10 @@ export interface GitState {
   is_clean: boolean | null
 }
 
+export const NO_GIT_STATE: GitState = { available: false, branch: null, head_sha: null, is_clean: null }
+
 export function readGitState(projectRoot: string): GitState {
-  if (!isGitRepo(projectRoot)) {
-    return { available: false, branch: null, head_sha: null, is_clean: null }
-  }
+  if (!isGitRepo(projectRoot)) return { ...NO_GIT_STATE }
 
   const symbolic = readHeadRef(projectRoot) ?? ''
   const branch = symbolic.startsWith(BRANCH_REF_PREFIX) ? symbolic.slice(BRANCH_REF_PREFIX.length) : null
@@ -332,6 +332,10 @@ export function readMainWorktree(cwd: string): MainWorktree {
 
 export type HeadFile = { state: 'present'; text: string } | { state: 'absent' } | { state: 'failed'; said: string | null }
 
+export function headUnreadable(said: string | null): string {
+  return `git could not read the last commit${said === null ? '' : ` — git said: "${said}"`}`
+}
+
 const LS_TREE_ENTRY = /^\d+ (\w+) ([0-9a-f]{40,64})\t/
 
 export function headFileReader(top: string): (relFromTop: string) => HeadFile {
@@ -533,11 +537,6 @@ export function parseNumstatZ(raw: string): StagedStats {
   return { files: paths.length, insertions, deletions, paths }
 }
 
-export function getFileAtHead(projectRoot: string, relPath: string): string | null {
-  if (!isGitRepo(projectRoot)) return null
-  return safeGitRaw(projectRoot, ['show', `HEAD:${relPath}`])
-}
-
 function isGitRepo(projectRoot: string): boolean {
   return gitRepoStatus(projectRoot) === 'repo'
 }
@@ -579,10 +578,6 @@ export interface WorktreeInfo {
 export function worktreeInfoOf(layout: RepositoryLayout): WorktreeInfo {
   if (layout.state === 'repo') return { in_git_repo: true, is_worktree: layout.isWorktree, toplevel: layout.toplevel, name: layout.name, state: 'repo', said: null }
   return { in_git_repo: false, is_worktree: false, toplevel: null, name: null, state: layout.state, said: layout.state === 'unknown' ? layout.said : null }
-}
-
-export function readWorktreeInfo(projectRoot: string): WorktreeInfo {
-  return worktreeInfoOf(readRepositoryLayout(projectRoot))
 }
 
 function safeGit(cwd: string, args: string[]): string | null {
