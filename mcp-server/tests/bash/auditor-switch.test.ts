@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { effectiveAuditor } from '../../src/lib/auditor-project.js'
-import { clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { anchorFor, clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { commitAll, initSweepRepo } from '../sweep-repo.js'
 
 const PROMPTS = resolve(__dirname, '..', '..', '..', 'prompts')
@@ -165,6 +165,49 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
     expect(found.state).toBe('unknown')
     expect(found.detail, 'mutation: git said nothing in the detail').toContain('git said "fatal: detected dubious ownership in repository at ')
     expect(found.detail.slice(found.detail.indexOf('git said')), 'mutation: more than the first line of git').not.toMatch(/safe\.directory|To add an exception|[\r\n\\]/)
+  })
+
+  it('answers unknown, never off, in a folder where git finds no work tree', () => {
+    const bare = join(base, 'bare.git')
+    const init = spawnSync('git', ['init', '-q', '--bare', bare], { encoding: 'utf8' })
+    expect(init.status, init.stderr).toBe(0)
+    put(join(bare, '.rsct.json'), OFF)
+    expect(anchorFor(bare).status, 'the fixture itself is not a failure for the server').toBe('unavailable')
+    const found = mirror(bare)
+    expect(found.state, 'mutation: a folder without a work tree read as outside git').toBe('unknown')
+    expect(found.detail).toBe(`git found no work tree at ${bare}`)
+  })
+
+  it('answers unknown when the .git file of a worktree points to a folder that is gone', () => {
+    const root = join(base, 'p')
+    put(join(root, '.rsct.json'), OFF)
+    writeFileSync(join(root, '.git'), `gitdir: ${join(base, 'gone')}\n`)
+    expect(anchorFor(root).status, 'the fixture itself is not a failure for the server').toBe('unavailable')
+    const found = mirror(root)
+    expect(found.state, 'mutation: any "not a git repository" read as outside git').toBe('unknown')
+    expect(found.detail).toContain('git said "fatal: not a git repository: ')
+  })
+
+  describe.skipIf(process.platform === 'win32')('with a git that prints the discovery message', () => {
+    function fakeGit(script: string): NodeJS.ProcessEnv {
+      const bin = join(base, 'fake-bin')
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\n${script}\n`)
+      chmodSync(join(bin, 'git'), 0o755)
+      return { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }
+    }
+
+    it('reads outside git when the message comes on a later line', () => {
+      const root = join(base, 'p')
+      const env = fakeGit(`printf 'warning: a note first\\nfatal: not a git repository (or any of the parent directories): .git\\n' >&2; exit 128`)
+      expect(mirror(root, env).state, 'mutation: only the first line of git read for the discovery message').toBe('off')
+    })
+
+    it('answers unknown when git prints the message but does not exit 128', () => {
+      const root = join(base, 'p')
+      const env = fakeGit(`printf 'fatal: not a git repository (or any of the parent directories): .git\\n' >&2; exit 1`)
+      expect(mirror(root, env).state, 'mutation: the exit code of git not checked').toBe('unknown')
+    })
   })
 
   it.skipIf(process.platform === 'win32')('turns the backslashes and double quotes git printed into safe characters', () => {

@@ -1,12 +1,12 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { bashAvailable, repoRoot } from './lib/bash-lint.js'
-import { nodeAvailable } from './lib/block-harness.js'
+import { extractBlockByAnchor, nodeAvailable } from './lib/block-harness.js'
 import { bashBin } from './lib/resolve-bash.js'
 import { chainDir, cleanChains, runBlockIn, runBlocks, type BlockStep, type ChainStep } from './lib/chain-harness.js'
-import { SHARED_STATE_IGNORE, anchorFor, canonicalPath, clearAnchorCache, resolveRepositoryAnchor } from '../../src/lib/repo-anchor.js'
+import { SHARED_STATE_IGNORE, anchorFor, canonicalPath, clearAnchorCache } from '../../src/lib/repo-anchor.js'
 
 const ROOT = repoRoot(__dirname)
 const BASH = bashAvailable()
@@ -732,6 +732,15 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     }
   }
 
+  function expectSameUnavailable(project: string): string {
+    clearAnchorCache()
+    const server = anchorFor(project)
+    clearAnchorCache()
+    const shell = bashAnchor(project)
+    expect(shell.status, project).toBe(server.status)
+    return shell.status
+  }
+
   it('agrees with lib/repo-anchor.ts on every layout', () => {
     const box = chainDir()
     const plain = join(box, 'plain')
@@ -770,14 +779,157 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     expect(expectSame(named)).toBe('same')
   })
 
-  it('reports unavailable when git cannot name the repository, like the server', () => {
+  function withServerEnv<T>(env: Record<string, string>, run: () => T): T {
+    const saved: Record<string, string | undefined> = {}
+    for (const key of Object.keys(env)) {
+      saved[key] = process.env[key]
+      process.env[key] = env[key]
+    }
+    clearAnchorCache()
+    try {
+      return run()
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      clearAnchorCache()
+    }
+  }
+  const stopLine = /^\s*STOP: git could not confirm which repository this folder belongs to, .* Nothing was changed\. Fix git and run \/rsct-uninstall again\.$/m
+  const trustLine = /^\s*git refuses a folder that another user owns: add the folder git names to git's safe\.directory only if you trust its owner\.$/m
+
+  it('stops with the words of git when git refuses the repository, like the server', () => {
     const dir = chainDir()
     repo(dir)
     commit(dir)
-    const server = resolveRepositoryAnchor(dir, { readLayout: () => ({ state: 'unknown', cause: 'git_failed', said: null }) })
-    const shell = bashAnchor(dir, 'git() { case "$*" in *--git-common-dir*) return 1 ;; esac; command git "$@"; }')
+    put(dir, '.rsct/audit.log', 'x\n')
+    const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }
+    const probe = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } })
+    expect(probe.status, 'the fixture itself: git did not refuse the repository').not.toBe(0)
+    expect(probe.stderr).toContain('detected dubious ownership')
+    const server = withServerEnv(env, () => anchorFor(dir))
     expect(server.status).toBe('unavailable')
-    expect(shell.status).toBe('unavailable')
+    const r = runBlockIn(ROOT, dir, block(A.shared, env))
+    const out = r.out.replace(/\r/g, '')
+    expect(r.exit, out).toBe(0)
+    expect(out, 'mutation: a refused repository read as outside git').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(out, 'mutation: the words of git left out').toMatch(/^\s*GIT_SAID fatal: detected dubious ownership in repository at /m)
+    expect(out, 'mutation: the uninstall told to go on').toMatch(stopLine)
+    expect(out, 'mutation: the safe.directory hint left out').toMatch(trustLine)
+    expect(out).not.toContain("'*'")
+    expect(out, 'mutation: the shared files listed while git fails').not.toMatch(/SHARED_FILE|OLD_COPY|UNCONFIRMED_ENTRIES|SHARED_WITH_WORKTREES/)
+    expect(read(dir, '.rsct/audit.log')).toBe('x\n')
+  })
+
+  it('stops without the safe.directory hint when git finds no work tree, like the server', () => {
+    const dir = chainDir()
+    repo(dir)
+    commit(dir)
+    const inside = join(dir, '.git')
+    expect(expectSameUnavailable(inside), 'mutation: a folder without a work tree read as outside git').toBe('unavailable')
+    const out = runBlockIn(ROOT, inside, block(A.shared)).out.replace(/\r/g, '')
+    expect(out).toMatch(stopLine)
+    expect(out, 'mutation: the safe.directory hint shown for every failure').not.toMatch(trustLine)
+  })
+
+  it('stops when the .git file of a worktree points to a folder that is gone, like the server', () => {
+    const dir = chainDir()
+    writeFileSync(join(dir, '.git'), `gitdir: ${posix(join(chainDir(), 'gone'))}\n`)
+    expect(expectSameUnavailable(dir), 'mutation: any "not a git repository" read as outside git').toBe('unavailable')
+  })
+
+  it('reads the discovery message on any line of git, and only with exit 128', () => {
+    const dir = chainDir()
+    const discovery = "printf 'warning: a note first\\nfatal: not a git repository (or any of the parent directories): .git\\n' >&2"
+    const later = bashAnchor(dir, `git() { ${discovery}; return 128; }`)
+    expect(later.status, 'mutation: only the first line of git read for the discovery message').toBe('not-applicable')
+    const other = bashAnchor(dir, `git() { ${discovery}; return 1; }`)
+    expect(other.status, 'mutation: the exit code of git not checked').toBe('unavailable')
+  })
+
+  it('stops when git answers in a form it cannot read', () => {
+    const dir = chainDir()
+    repo(dir)
+    commit(dir)
+    const three = bashAnchor(dir, 'git() { case "$*" in *--show-toplevel*) printf \'true\\n.git\\n.git\\n\' ;; *) command git "$@" ;; esac; }')
+    expect(three.status, 'mutation: a missing top line accepted').toBe('unavailable')
+    const word = bashAnchor(dir, `git() { case "$*" in *--show-toplevel*) printf 'yes\\n.git\\n.git\\n%s\\n' '${posix(dir)}' ;; *) command git "$@" ;; esac; }`)
+    expect(word.status, 'mutation: a first line other than true accepted').toBe('unavailable')
+    const gone = bashAnchor(dir, `git() { case "$*" in *--show-toplevel*) printf 'true\\n.git\\ngone-common\\n%s\\n' '${posix(dir)}' ;; *) command git "$@" ;; esac; }`)
+    expect(gone.status, 'mutation: a common folder that does not exist accepted').toBe('unavailable')
+    const noDir = bashAnchor(dir, `git() { case "$*" in *--show-toplevel*) printf 'true\\ngone-dir\\n.git\\n%s\\n' '${posix(dir)}' ;; *) command git "$@" ;; esac; }`)
+    expect(noDir.status, 'mutation: a git folder that does not exist accepted').toBe('unavailable')
+    const blank = bashAnchor(dir, `git() { case "$*" in *--show-toplevel*) printf 'true\\n\\n.git\\n%s\\n' '${posix(dir)}' ;; *) command git "$@" ;; esac; }`)
+    expect(blank.status, 'mutation: an empty line from git read as the project folder').toBe('unavailable')
+    const five = bashAnchor(dir, `git() { case "$*" in *--show-toplevel*) printf 'true\\n.git\\n.git\\n%s\\nmore\\n' '${posix(dir)}' ;; *) command git "$@" ;; esac; }`)
+    expect(five.status, 'mutation: the number of lines git printed not checked').toBe('unavailable')
+    const noTree = bashAnchor(dir, `git() { case "$*" in *--show-toplevel*) printf 'false\\n.git\\n.git\\n%s\\n' '${posix(dir)}' ;; *) command git "$@" ;; esac; }`)
+    expect(noTree.status, 'mutation: a folder without a work tree read as outside git').toBe('unavailable')
+  })
+
+  it('stops when git cannot list the worktrees, in a linked worktree and in the main one', () => {
+    const main = chainDir()
+    repo(main)
+    commit(main)
+    const linked = join(chainDir(), 'linked')
+    git(main, 'worktree', 'add', '-q', '-b', 'side', linked)
+    const failing = 'git() { case "$1" in worktree) echo "fatal: cannot list" >&2; return 128 ;; esac; command git "$@"; }'
+    const fromLinked = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${failing}\ncd '${posix(linked)}' || exit 9` })
+    const linkedOut = fromLinked.out.replace(/\r/g, '')
+    expect(linkedOut, 'mutation: the main worktree guessed from the common folder').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(linkedOut).toMatch(/^\s*GIT_SAID fatal: cannot list$/m)
+    expect(linkedOut).toMatch(stopLine)
+    const fromMain = bashAnchor(main, failing)
+    expect(fromMain.status, 'mutation: the worktree count read as zero when git fails').toBe('unavailable')
+  })
+
+  it.skipIf(process.platform === 'win32')('gives the server answer under sh, line for line like bash, for a project reached through a link in the middle', () => {
+    const box = chainDir()
+    const mono = join(box, 'real')
+    repo(mono)
+    put(mono, 'packages/api/package.json', '{}\n')
+    put(mono, '.rsct/audit.log', 'shared\n')
+    commit(mono)
+    put(mono, 'packages/api/.rsct/audit.log', '{"event":"old"}\n{"anchor_unconfirmed":true}\n')
+    const link = join(box, 'link')
+    symlinkSync(mono, link)
+    const project = join(link, 'packages', 'api')
+    clearAnchorCache()
+    const server = anchorFor(project)
+    clearAnchorCache()
+    expect(server.status).toBe('relocated')
+    const preamble = `cd '${posix(project)}' || exit 9`
+    const runner = join(chainDir(), 'phase-1-6.sh')
+    writeFileSync(runner, `${preamble}\n${extractBlockByAnchor(ROOT, P03, A.shared).code}\n`)
+    const shOut = execFileSync('sh', [runner], { cwd: box, encoding: 'utf8', env: { ...process.env, HOME: posix(box) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const m = shOut.match(/^SHARED_STATE=(\S+)(?: (.+))?$/m)
+    expect(m?.[1], shOut).toBe('relocated')
+    expect(canonicalPath(m![2]!)).toBe(canonicalPath(server.root))
+    const bashOut = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble }).out
+    expect(bashOut).toContain('UNCONFIRMED_ENTRIES 1 ')
+    expect(shOut, 'mutation: a construct only bash understands in the copy').toBe(bashOut)
+  })
+
+  it('names the unconfirmed entries of the project copy apart, and calls it an old copy only with other lines', () => {
+    const mono = chainDir()
+    repo(mono)
+    put(mono, 'packages/api/package.json', '{}\n')
+    put(mono, '.rsct/audit.log', 'shared\n')
+    commit(mono)
+    const marked = '{"event":"gate","anchor_unconfirmed":true}\n'
+    put(mono, 'packages/api/.rsct/audit.log', `${marked}${marked}`)
+    const only = runBlockIn(ROOT, mono, block(A.shared, {}, 'packages/api')).out.replace(/\r/g, '')
+    expect(only, 'mutation: the unconfirmed entries not named').toMatch(/^\s*UNCONFIRMED_ENTRIES 2 \S*packages\/api\/\.rsct\/audit\.log$/m)
+    expect(only, 'mutation: a file of unconfirmed entries only called an old copy').not.toContain('OLD_COPY')
+    put(mono, 'packages/api/.rsct/audit.log', `{"event":"old"}\r\n${marked}`)
+    const mixed = runBlockIn(ROOT, mono, block(A.shared, {}, 'packages/api')).out.replace(/\r/g, '')
+    expect(mixed, 'mutation: the old copy left out when it holds other lines').toMatch(/^\s*OLD_COPY \S*packages\/api\/\.rsct\/audit\.log$/m)
+    expect(mixed).toMatch(/^\s*UNCONFIRMED_ENTRIES 1 /m)
+    put(mono, 'packages/api/.rsct/audit.log', '{"event":"old"}\n')
+    const plain = runBlockIn(ROOT, mono, block(A.shared, {}, 'packages/api')).out.replace(/\r/g, '')
+    expect(plain).toMatch(/^\s*OLD_COPY /m)
+    expect(plain, 'mutation: unconfirmed entries counted in a file without the mark').not.toContain('UNCONFIRMED_ENTRIES')
   })
 
   it('names the shared files and the old project copy, and removes nothing', () => {

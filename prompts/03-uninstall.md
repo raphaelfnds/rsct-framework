@@ -290,23 +290,50 @@ approval store. 4.V.c keeps the store in that case on its own; recommend keeping
 
 ```bash
 echo "  CHECKPOINT: Phase 1.6 locating the RSCT state this project shares with its repository (read-only)"
-P="$(pwd)"
+P="$(pwd -P)"
 SHARED_STATE=not-applicable
 SHARED_AT=""
-if [ "$(git -C "$P" rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ]; then
-  COMMON=$(git -C "$P" rev-parse --git-common-dir 2>/dev/null)
-  if [ -z "$COMMON" ]; then
-    SHARED_STATE=unavailable
+SHARED_SAID=""
+N_WT=0
+GIT_ERR=$(mktemp 2>/dev/null) || GIT_ERR="${TMPDIR:-/tmp}/rsct-uninstall-git.$$"
+first_said() {
+  SAID=$(tr -d '\r' < "$GIT_ERR" | sed -n '/^ *fatal: /{p;q;}')
+  [ -n "$SAID" ] || SAID=$(tr -d '\r' < "$GIT_ERR" | sed -n '/[^ ]/{p;q;}')
+  printf '%s' "$SAID" | sed 's/^ *//' | cut -c1-200
+}
+LAYOUT=$(cd -P "$P" && LC_ALL=C LANGUAGE= git rev-parse --is-inside-work-tree --git-dir --git-common-dir --show-toplevel 2>"$GIT_ERR")
+LAYOUT_RC=$?
+LAYOUT=$(printf '%s\n' "$LAYOUT" | tr -d '\r')
+if [ "$LAYOUT_RC" -ne 0 ]; then
+  if [ "$LAYOUT_RC" -eq 128 ] && grep -qE '^fatal: not a git repository [(]or any (of the parent directories|parent up to mount point)' "$GIT_ERR"; then
+    SHARED_STATE=not-applicable
   else
-    GITDIR=$(git -C "$P" rev-parse --git-dir 2>/dev/null)
-    GITDIR="${GITDIR%/}"
-    LINKED=0
-    case "${GITDIR%/*}" in */worktrees) [ -n "${GITDIR##*/}" ] && LINKED=1 ;; esac
-    if [ "$LINKED" = 1 ]; then
-      ROOT=$(git -C "$P" worktree list --porcelain 2>/dev/null | head -n 1 | sed -n 's/^worktree //p')
-      [ -n "$ROOT" ] || ROOT=$(cd "$P" && cd "$COMMON" 2>/dev/null && cd .. && pwd)
-    else
-      ROOT=$(git -C "$P" rev-parse --show-toplevel 2>/dev/null)
+    SHARED_STATE=unavailable
+    SHARED_SAID=$(first_said)
+  fi
+else
+  N_LINES=$(printf '%s\n' "$LAYOUT" | awk 'END { print NR }')
+  INSIDE=$(printf '%s\n' "$LAYOUT" | sed -n 1p)
+  GITDIR_RAW=$(printf '%s\n' "$LAYOUT" | sed -n 2p)
+  COMMON_RAW=$(printf '%s\n' "$LAYOUT" | sed -n 3p)
+  TOP=$(printf '%s\n' "$LAYOUT" | sed -n 4p)
+  GITDIR="$GITDIR_RAW"; COMMON="$COMMON_RAW"
+  case "$GITDIR" in /*|[A-Za-z]:*) ;; *) GITDIR="$P/$GITDIR" ;; esac
+  case "$COMMON" in /*|[A-Za-z]:*) ;; *) COMMON="$P/$COMMON" ;; esac
+  if [ "$INSIDE" = false ]; then
+    SHARED_STATE=unavailable; SHARED_SAID="git found no work tree here"
+  elif [ "$N_LINES" -ne 4 ] || [ "$INSIDE" != true ] || [ -z "$GITDIR_RAW" ] || [ -z "$COMMON_RAW" ] || [ -z "$TOP" ] || [ ! -d "$GITDIR" ] || [ ! -d "$COMMON" ] || [ ! -d "$TOP" ]; then
+    SHARED_STATE=unavailable; SHARED_SAID="git answered in a form RSCT cannot read"
+  else
+    ROOT="$TOP"
+    if [ ! "$GITDIR" -ef "$COMMON" ]; then
+      WT_OUT=$(cd -P "$P" && LC_ALL=C LANGUAGE= git worktree list --porcelain 2>"$GIT_ERR")
+      if [ $? -ne 0 ]; then
+        ROOT=""; SHARED_SAID=$(first_said)
+      else
+        ROOT=$(printf '%s\n' "$WT_OUT" | tr -d '\r' | sed -n '1s/^worktree //p')
+        if [ -z "$ROOT" ] || [ ! -d "$ROOT" ]; then ROOT=""; SHARED_SAID="git answered in a form RSCT cannot read"; fi
+      fi
     fi
     if [ -z "$ROOT" ]; then SHARED_STATE=unavailable
     elif [ "$ROOT" -ef "$P" ]; then SHARED_STATE=same
@@ -314,26 +341,55 @@ if [ "$(git -C "$P" rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ]; th
     fi
   fi
 fi
-echo "SHARED_STATE=$SHARED_STATE${SHARED_AT:+ $SHARED_AT}"
 if [ "$SHARED_STATE" = same ]; then
-  N_WT=$(git -C "$P" worktree list --porcelain 2>/dev/null | grep -c '^worktree ' || true)
-  if [ "${N_WT:-0}" -gt 1 ]; then
-    echo "  SHARED_WITH_WORKTREES=$((N_WT - 1)) — the linked worktrees use this folder's audit.log and approvals-seen.json"
+  WT_OUT=$(cd -P "$P" && LC_ALL=C LANGUAGE= git worktree list --porcelain 2>"$GIT_ERR")
+  if [ $? -ne 0 ]; then
+    SHARED_STATE=unavailable; SHARED_SAID=$(first_said)
+  else
+    N_WT=$(printf '%s\n' "$WT_OUT" | tr -d '\r' | grep -c '^worktree ' || true)
   fi
+fi
+rm -f "$GIT_ERR"
+echo "SHARED_STATE=$SHARED_STATE${SHARED_AT:+ $SHARED_AT}"
+if [ "$SHARED_STATE" = unavailable ]; then
+  echo "  GIT_SAID ${SHARED_SAID:-git printed nothing}"
+  echo "  STOP: git could not confirm which repository this folder belongs to, so the uninstall cannot tell which RSCT files are this project's own and which the other RSCT projects of the repository share. Nothing was changed. Fix git and run /rsct-uninstall again."
+  case "$SHARED_SAID" in
+    *"detected dubious ownership"*) echo "  git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner." ;;
+  esac
+fi
+if [ "$SHARED_STATE" = same ] && [ "${N_WT:-0}" -gt 1 ]; then
+  echo "  SHARED_WITH_WORKTREES=$((N_WT - 1)) — the linked worktrees use this folder's audit.log and approvals-seen.json"
 fi
 if [ "$SHARED_STATE" = relocated ]; then
   for f in audit.log approvals-seen.json approvals-seen.json.tmp reports memory/sessions auditor .gitignore; do
     if [ -e "$SHARED_AT/.rsct/$f" ]; then echo "  SHARED_FILE $SHARED_AT/.rsct/$f"; fi
   done
-  if [ -f "$P/.rsct/audit.log" ]; then echo "  OLD_COPY $P/.rsct/audit.log"; fi
+  if [ -f "$P/.rsct/audit.log" ]; then
+    ALL_LINES=$(tr -d '\r' < "$P/.rsct/audit.log" | grep -c . || true)
+    MARKED=$(grep -cF '"anchor_unconfirmed":true' "$P/.rsct/audit.log" || true)
+    if [ "${ALL_LINES:-0}" -gt "${MARKED:-0}" ]; then echo "  OLD_COPY $P/.rsct/audit.log"; fi
+    if [ "${MARKED:-0}" -gt 0 ]; then echo "  UNCONFIRMED_ENTRIES $MARKED $P/.rsct/audit.log"; fi
+  fi
 fi
 ```
+
+`SHARED_STATE=unavailable` **stops the uninstall here**: git could not confirm which
+repository this folder belongs to (`GIT_SAID` is the first line git printed), so the
+uninstall cannot tell this project's own files from the ones the repository shares. Tell
+the developer what git said and change nothing; they fix git and run `/rsct-uninstall`
+again. When git refuses a folder that another user owns, the block says so on its own
+line: the folder goes in git's `safe.directory` only if the developer trusts its owner —
+never `'*'`.
 
 `SHARED_FILE` lines go in the "Kept" list of Phase 3 and Phase 6, as shared with the
 other RSCT projects of that repository. `OLD_COPY` is the log this project kept before
 the repository-wide one existed. The server copied it there only when the shared log
 did not exist yet, so it can hold history found nowhere else; 4.V.c treats it like any
-`.rsct/audit.log` (kept unless the developer chooses delete).
+`.rsct/audit.log` (kept unless the developer chooses delete). `UNCONFIRMED_ENTRIES <n>`
+counts the entries the server wrote in that same file while git could not confirm the
+repository (each carries `"anchor_unconfirmed":true`); they are found nowhere else
+either. `OLD_COPY` is printed only when the file holds other lines too.
 
 ### 1.7 — Verify pre-setup SHA is still reachable
 ```bash

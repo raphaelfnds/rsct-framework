@@ -745,6 +745,10 @@ function auditorSwitch(start) {
   try { dir = fs.realpathSync.native(start); } catch (e) { return unknown(start + " cannot be resolved"); }
   top = dir;
   var inside = git(dir, ["rev-parse", "--is-inside-work-tree"]);
+  var errLines = inside.err.split(String.fromCharCode(10)), outside = false;
+  for (var k = 0; k < errLines.length; k++) {
+    if (errLines[k].indexOf("fatal: not a git repository (or any of the parent directories") === 0 || errLines[k].indexOf("fatal: not a git repository (or any parent up to mount point") === 0) outside = true;
+  }
   if (inside.code === 0 && inside.out.trim() === "true") {
     var shown = git(dir, ["rev-parse", "--show-toplevel"]);
     if (shown.code !== 0) return unknown("git could not name the top of the repository" + said(shown));
@@ -752,7 +756,9 @@ function auditorSwitch(start) {
     var verified = git(top, ["rev-parse", "--verify", "-q", "HEAD"]);
     if (verified.code !== 0 && verified.code !== 1) return unknown("git could not read HEAD" + said(verified));
     head = verified.code === 0;
-  } else if (inside.code !== 0 && inside.err.indexOf("not a git repository") === -1) {
+  } else if (inside.code === 0) {
+    return unknown("git found no work tree at " + dir);
+  } else if (inside.code !== 128 || !outside) {
     return unknown("git could not tell whether " + dir + " is in a repository" + said(inside));
   }
   var on = [];
@@ -5279,6 +5285,10 @@ function auditorSwitch(start) {
   try { dir = fs.realpathSync.native(start); } catch (e) { return unknown(start + " cannot be resolved"); }
   top = dir;
   var inside = git(dir, ["rev-parse", "--is-inside-work-tree"]);
+  var errLines = inside.err.split(String.fromCharCode(10)), outside = false;
+  for (var k = 0; k < errLines.length; k++) {
+    if (errLines[k].indexOf("fatal: not a git repository (or any of the parent directories") === 0 || errLines[k].indexOf("fatal: not a git repository (or any parent up to mount point") === 0) outside = true;
+  }
   if (inside.code === 0 && inside.out.trim() === "true") {
     var shown = git(dir, ["rev-parse", "--show-toplevel"]);
     if (shown.code !== 0) return unknown("git could not name the top of the repository" + said(shown));
@@ -5286,7 +5296,9 @@ function auditorSwitch(start) {
     var verified = git(top, ["rev-parse", "--verify", "-q", "HEAD"]);
     if (verified.code !== 0 && verified.code !== 1) return unknown("git could not read HEAD" + said(verified));
     head = verified.code === 0;
-  } else if (inside.code !== 0 && inside.err.indexOf("not a git repository") === -1) {
+  } else if (inside.code === 0) {
+    return unknown("git found no work tree at " + dir);
+  } else if (inside.code !== 128 || !outside) {
     return unknown("git could not tell whether " + dir + " is in a repository" + said(inside));
   }
   var on = [];
