@@ -378,7 +378,13 @@ export function headUnreadable(said: string | null): string {
 
 const LS_TREE_ENTRY = /^\d+ (\w+) ([0-9a-f]{40,64})\t/
 
-export function headFileReader(top: string): (relFromTop: string) => HeadFile {
+export interface HeadPlace {
+  state: 'repo' | 'not_a_repo'
+  top: string
+}
+
+export function headFileReader(place: HeadPlace): (relFromTop: string) => HeadFile {
+  const top = place.top
   let stop: HeadFile | null = null
   let born: boolean | null = null
   const fail = (said: string | null): HeadFile => {
@@ -390,7 +396,7 @@ export function headFileReader(top: string): (relFromTop: string) => HeadFile {
     if (born === null) {
       const inside = gitReadC(top, ['rev-parse', '--is-inside-work-tree'])
       if (!inside.ok) {
-        if (notARepository(inside)) return (stop = { state: 'absent' })
+        if (notARepository(inside) && place.state === 'not_a_repo') return (stop = { state: 'absent' })
         return fail(gitSaid(inside))
       }
       if (inside.stdout.trim() !== 'true') return fail('git found no work tree here')

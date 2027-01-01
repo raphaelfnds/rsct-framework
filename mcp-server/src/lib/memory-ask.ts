@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { DIALOG_PATH_LIMIT, dialogList, specLabel } from './dialog-text.js'
 import { asTheClientReads, nativeScopePaths } from './edit-guard.js'
-import { headFileReader, headUnreadable } from './git.js'
+import { headFileReader, headUnreadable, type HeadPlace } from './git.js'
 import { projectWithMemory, remembers, type HookCall, type HookDecision, type MemoryProject } from './memory-command.js'
 import { pathComponents } from './protected-paths.js'
 import { canonicalPath, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
@@ -42,8 +42,9 @@ function memoryUnreadable(because: string): MemoryUnreadable {
   return { unreadable: `the project memory switch could not be read, because ${because}, so the memory files this commit carries cannot be listed — the commit is refused rather than let through unchecked; retry, or the developer commits this by hand in their own terminal` }
 }
 
-function memorySwitches(top: string): (dir: string) => Switches | MemoryUnreadable {
-  const readHead = headFileReader(top)
+function memorySwitches(place: HeadPlace): (dir: string) => Switches | MemoryUnreadable {
+  const top = place.top
+  const readHead = headFileReader(place)
   const known = new Map<string, Switches | MemoryUnreadable>()
   const on = (text: string | null): boolean => text !== null && remembers(text) !== null
   const read = (dir: string): Switches | MemoryUnreadable => {
@@ -71,7 +72,7 @@ export function committedMemory(projectRoot: string, paths: () => string[] | nul
   if (listed !== null && documents.length === 0) return { files: [], offByHand: false }
   const where = worktreeTopOf(projectRoot)
   if (where.state === 'unknown') return memoryUnreadable(unconfirmedDetail(where))
-  const switches = memorySwitches(where.top)
+  const switches = memorySwitches(where)
   const session = switches(projectRoot)
   if ('unreadable' in session) return session
   if (listed === null) return session.copy || session.head ? null : { files: [], offByHand: false }

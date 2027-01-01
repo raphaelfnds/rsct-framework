@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { decide } from '../../src/lib/edit-scope-hook.js'
 import { decideTerminal } from '../../src/lib/terminal-guard-hook.js'
 import { committedMemory, type CommittedMemory } from '../../src/lib/memory-ask.js'
+import { inCallScope } from '../../src/lib/call-scope.js'
+import { worktreeTopOf } from '../../src/lib/repo-anchor.js'
 import { commandOnlyReads, type AliasResolver, type ShellDialect } from '../../src/lib/terminal-guard.js'
 import { requestCommitHandler } from '../../src/tools/request-commit.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
@@ -568,6 +570,17 @@ describe('a commit that carries project memory', () => {
     expect(memory !== null && 'unreadable' in memory, 'mutation: a failed read of the last commit taken as the memory off').toBe(true)
     if (memory === null || !('unreadable' in memory)) return
     expect(memory.unreadable).toContain('the project memory switch could not be read, because git could not read the last commit — git said: "')
+  })
+
+  it('refuses when the .git of the project goes away inside one call, instead of taking the memory as off', () => {
+    repo(settings(true))
+    writeFileSync(join(project, '.rsct.json'), settings(false))
+    inCallScope(() => {
+      expect(worktreeTopOf(project).state).toBe('repo')
+      renameSync(join(project, '.git'), join(project, '.git-away'))
+      const memory = committedMemory(project, () => [FILE])
+      expect(memory !== null && 'unreadable' in memory, 'mutation: a repository that went away read as a folder outside git').toBe(true)
+    })
   })
 
   it('counts as on in a package of a monorepo when its own last committed setting says on', async () => {

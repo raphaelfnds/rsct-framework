@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { gitRepoStatus, headFileReader, readRepositoryLayout } from '../../src/lib/git.js'
 import { sameDirectory } from '../../src/lib/canonical-path.js'
-import { clearAnchorCache, worktreeInfoFor } from '../../src/lib/repo-anchor.js'
+import { clearAnchorCache, worktreeInfoFor, worktreeTopOf } from '../../src/lib/repo-anchor.js'
+import { inCallScope } from '../../src/lib/call-scope.js'
+import { effectiveAuditor } from '../../src/lib/auditor-project.js'
 import type * as GitLaunch from '../../src/lib/git-launch.js'
 
 const launched = vi.hoisted(() => ({ count: 0 }))
@@ -155,11 +157,11 @@ describe('headFileReader — a file at HEAD in three states', () => {
   it('reads a committed file, and a file only on disk as absent', () => {
     const top = repo()
     writeFileSync(join(top, '.rsct.json'), '{"a":1}\n')
-    const read = headFileReader(top)
+    const read = headFileReader({ state: 'repo', top })
     expect(read('.rsct.json'), 'mutation: the working copy read as HEAD').toEqual({ state: 'absent' })
     git(top, ['add', '.rsct.json'])
     git(top, ['commit', '-qm', 'cfg'])
-    expect(headFileReader(top)('.rsct.json')).toEqual({ state: 'present', text: '{"a":1}\n' })
+    expect(headFileReader({ state: 'repo', top })('.rsct.json')).toEqual({ state: 'present', text: '{"a":1}\n' })
   })
 
   it('reads a path from the top of the repository', () => {
@@ -167,18 +169,40 @@ describe('headFileReader — a file at HEAD in three states', () => {
     writeFileSync(join(below(top, 'sub'), 'f'), 'deep\n')
     git(top, ['add', 'sub/f'])
     git(top, ['commit', '-qm', 'f'])
-    expect(headFileReader(top)('sub/f')).toEqual({ state: 'present', text: 'deep\n' })
+    expect(headFileReader({ state: 'repo', top })('sub/f')).toEqual({ state: 'present', text: 'deep\n' })
   })
 
   it('reads a repository with no commit yet as absent', () => {
     const top = below(base, 'unborn')
     git(top, ['init', '-q'])
     writeFileSync(join(top, '.rsct.json'), '{}\n')
-    expect(headFileReader(top)('.rsct.json'), 'mutation: an unborn HEAD read as a failure').toEqual({ state: 'absent' })
+    expect(headFileReader({ state: 'repo', top })('.rsct.json'), 'mutation: an unborn HEAD read as a failure').toEqual({ state: 'absent' })
   })
 
   it('reads a folder outside git as absent', () => {
-    expect(headFileReader(below(base, 'plain'))('.rsct.json'), 'mutation: no repository read as a failure').toEqual({ state: 'absent' })
+    expect(headFileReader({ state: 'not_a_repo', top: below(base, 'plain') })('.rsct.json'), 'mutation: no repository read as a failure').toEqual({ state: 'absent' })
+  })
+
+  it('reads a top that git calls a repository no more as failed, and a folder that never was one as absent', () => {
+    const top = repo()
+    renameSync(join(top, '.git'), join(top, '.git-away'))
+    expect(headFileReader({ state: 'repo', top })('.rsct.json'), 'mutation: a repository that went away read as a folder outside git').toMatchObject({ state: 'failed' })
+    expect(headFileReader({ state: 'not_a_repo', top })('.rsct.json')).toEqual({ state: 'absent' })
+  })
+
+  it('keeps the auditor on when the .git of its top goes away inside one call', () => {
+    const top = repo()
+    writeFileSync(join(top, '.rsct.json'), JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, auditor: { enabled: true } }))
+    git(top, ['add', '.rsct.json'])
+    git(top, ['commit', '-qm', 'cfg'])
+    rmSync(join(top, '.rsct.json'))
+    inCallScope(() => {
+      expect(worktreeTopOf(top).state).toBe('repo')
+      renameSync(join(top, '.git'), join(top, '.git-away'))
+      const auditor = effectiveAuditor(top)
+      expect(auditor.enabled, 'mutation: the switch at HEAD read as absent once the .git is gone').toBe(true)
+      expect(auditor.warnings.join('\n')).toContain('git could not read .rsct.json at HEAD')
+    })
   })
 
   it('reads a HEAD whose commit object is gone as failed, and stops at that failure', () => {
@@ -190,7 +214,7 @@ describe('headFileReader — a file at HEAD in three states', () => {
     const object = join(top, '.git', 'objects', sha.slice(0, 2), sha.slice(2))
     chmodSync(object, 0o644)
     rmSync(object)
-    const read = headFileReader(top)
+    const read = headFileReader({ state: 'repo', top })
     expect(read('.rsct.json').state, 'mutation: the git show messages read as absent').toBe('failed')
     const before = launched.count
     expect(read('README.md').state).toBe('failed')
@@ -203,7 +227,7 @@ describe('headFileReader — a file at HEAD in three states', () => {
     writeFileSync(join(top, 'big.txt'), big)
     git(top, ['add', 'big.txt'])
     git(top, ['commit', '-qm', 'big'])
-    const read = headFileReader(top)('big.txt')
+    const read = headFileReader({ state: 'repo', top })('big.txt')
     expect(read.state, 'mutation: the read buffer left at its default').toBe('present')
     if (read.state === 'present') expect(read.text.length).toBe(big.length)
   })

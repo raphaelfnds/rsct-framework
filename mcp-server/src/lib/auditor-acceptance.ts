@@ -34,7 +34,7 @@ function headLists(projectRoot: string): { ok: true; lists: string[][] } | { ok:
   const where = worktreeTopOf(projectRoot)
   if (where.state === 'unknown') return { ok: false, reason: unconfirmedDetail(where) }
   const top = where.top
-  const readHead = headFileReader(top)
+  const readHead = headFileReader(where)
   const lists: string[][] = []
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const head = readHead(relative(top, join(dir, '.rsct.json')).replace(/\\/g, '/'))
