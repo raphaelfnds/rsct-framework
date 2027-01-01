@@ -5,7 +5,7 @@ import { declaresAuditor, frontmatterText, SUBAGENT_NAME } from './auditor-front
 import { AUDITOR_DEFINITION_BODY, auditorDefinitionText, definitionBodySha256, EMBEDDED_DEFINITION_SHA256 } from './auditor-definition.js'
 import { auditorStateDir, canonicalJson, ensureAuditorFolder, ensureAuditorStateDir, makeFolder, placeReason, type AuditorRecord, type MachineSecret } from './auditor-records.js'
 import { errorCode, readRegular } from './notion-store.js'
-import { canonicalPath, worktreeTop } from './repo-anchor.js'
+import { canonicalPath, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
 
 export { AUDITOR_DEFINITION_BODY, auditorDefinitionText, declaresAuditor, definitionBodySha256, EMBEDDED_DEFINITION_SHA256, frontmatterText, SUBAGENT_NAME }
 export const SUBAGENT_TTL_MS = 30 * 60 * 1000
@@ -533,8 +533,7 @@ function readHead(path: string, max: number): { kind: 'text'; text: string } | {
   }
 }
 
-function agentFolders(projectRoot: string, home: string): string[] {
-  const top = resolve(worktreeTop(projectRoot))
+function agentFolders(projectRoot: string, top: string, home: string): string[] {
   const folders: string[] = []
   let dir = resolve(canonicalPath(projectRoot))
   for (;;) {
@@ -553,6 +552,9 @@ function agentFolders(projectRoot: string, home: string): string[] {
 export type DefinitionCheck = { ok: true; sha256: string } | { ok: false; detail: string }
 
 export function checkAuditorDefinition(projectRoot: string, home: string): DefinitionCheck {
+  const place = worktreeTopOf(projectRoot)
+  if (place.state === 'unknown') return { ok: false, detail: `RSCT cannot tell which folders may hold another ${SUBAGENT_NAME} definition, because ${unconfirmedDetail(place)}` }
+  const top = resolve(place.top)
   const official = join(projectRoot, '.claude', 'agents', `${SUBAGENT_NAME}.md`)
   const read = readRegular(official, DEFINITION_BYTES_LIMIT)
   if (read.kind === 'absent') return { ok: false, detail: `.claude/agents/${SUBAGENT_NAME}.md is missing: run /rsct-setup` }
@@ -562,7 +564,7 @@ export function checkAuditorDefinition(projectRoot: string, home: string): Defin
   if (found !== EMBEDDED_DEFINITION_SHA256) return { ok: false, detail: `.claude/agents/${SUBAGENT_NAME}.md is not the text this RSCT version ships: run /rsct-setup` }
   const budget = { left: DEFINITION_SCAN_LIMIT }
   const officialPath = resolve(join(canonicalPath(projectRoot), '.claude', 'agents', `${SUBAGENT_NAME}.md`))
-  for (const folder of agentFolders(projectRoot, home)) {
+  for (const folder of agentFolders(projectRoot, top, home)) {
     const files: FoundFile[] = []
     markdownFiles(folder, files, budget)
     for (const { path: file, target } of files) {

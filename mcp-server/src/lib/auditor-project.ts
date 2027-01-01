@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { blobAt } from './contract-facts.js'
-import { getFileAtHead, type GitExecutor } from './git.js'
+import { headFileReader, type GitExecutor, type HeadFile } from './git.js'
 import { parsePackage } from './package-scripts.js'
-import { canonicalPath, worktreeTop } from './repo-anchor.js'
+import { canonicalPath, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
 
 export const AUDITOR_TIERS = ['trivial', 'small', 'standard', 'complex'] as const
 export type AuditorTier = (typeof AUDITOR_TIERS)[number]
@@ -74,15 +74,24 @@ function textOrNull(path: string): string | null {
   }
 }
 
-export function effectiveAuditor(projectRoot: string, readHead: (top: string, rel: string) => string | null = getFileAtHead): EffectiveAuditor {
-  const top = worktreeTop(projectRoot)
+function assumedOn(because: string): EffectiveAuditor {
+  return { enabled: true, tiers: [...AUDITOR_TIERS], local_only: true, require_eval: true, warnings: [`the auditor is taken as on, for every tier and with local_only and require_eval, because ${because}`] }
+}
+
+export function effectiveAuditor(projectRoot: string, readHead: (top: string) => (relFromTop: string) => HeadFile = headFileReader): EffectiveAuditor {
+  const place = worktreeTopOf(projectRoot)
+  if (place.state === 'unknown') return assumedOn(unconfirmedDetail(place))
+  const top = place.top
+  const atHead = readHead(top)
   const found: Array<{ block: AuditorBlock; label: string }> = []
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const file = join(dir, '.rsct.json')
     const rel = relative(top, file).replace(/\\/g, '/')
     const copy = blockOf(jsonOf(textOrNull(file)))
     if (copy !== null) found.push({ block: copy, label: rel })
-    const head = blockOf(jsonOf(readHead(top, rel)))
+    const committed = atHead(rel)
+    if (committed.state === 'failed') return assumedOn(`git could not read ${rel} at HEAD${committed.said === null ? '' : ` — git said: "${committed.said}"`}`)
+    const head = blockOf(jsonOf(committed.state === 'present' ? committed.text : null))
     if (head !== null) found.push({ block: head, label: `${rel} at HEAD` })
     if (relative(top, dir) === '' || dirname(dir) === dir) break
   }
@@ -123,7 +132,9 @@ export function auditorCommitChange(
   executor: GitExecutor,
   strict: boolean,
 ): AuditorCommitChange | null {
-  const top = worktreeTop(projectRoot)
+  const place = worktreeTopOf(projectRoot)
+  if (place.state === 'unknown') return null
+  const top = place.top
   const files: string[] = []
   const loosening: string[] = []
   for (const path of paths) {

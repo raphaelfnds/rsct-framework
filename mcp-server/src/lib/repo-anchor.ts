@@ -84,15 +84,13 @@ const FAILURE_WORDS: Record<GitFailureCause, string> = {
   unexpected_answer: 'git answered in a form RSCT cannot read',
 }
 
-function unconfirmed(here: string, failure: GitFailure): RepositoryAnchor {
+export function unconfirmedDetail(failure: GitFailure): string {
   const said = failure.said === null ? '' : ` — git said: "${failure.said}"`
-  return {
-    status: 'unavailable',
-    root: here,
-    identity: null,
-    detail: `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said}`,
-    cause: failure.cause,
-  }
+  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure.cause]}${said}`
+}
+
+function unconfirmed(here: string, failure: GitFailure): RepositoryAnchor {
+  return { status: 'unavailable', root: here, identity: null, detail: unconfirmedDetail(failure), cause: failure.cause }
 }
 
 function anchorOf(projectRoot: string, r: Resolution): RepositoryAnchor {

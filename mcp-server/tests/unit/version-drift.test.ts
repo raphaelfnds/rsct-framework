@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterAll, afterEach, beforeEach, vi } from 'vitest'
 import {
   AUDITOR_AGENT_HOOK,
   AUDITOR_CALLER_HOOK,
@@ -33,13 +33,19 @@ const NO_DRIFT: ScriptEvidence[] = [
   ev({ name: 'edit-scope-guard.js', stamp_version: '2.1.0' }),
 ]
 
+const EMPTY_PROJECT = mkdtempSync(join(tmpdir(), 'rsct-drift-empty-'))
+
+afterAll(() => {
+  rmSync(EMPTY_PROJECT, { recursive: true, force: true })
+})
+
 function notice(
   projectVersion: string | null | undefined,
   mcpVersion: string,
   evidence: ScriptEvidence[] = NO_DRIFT,
 ) {
   return getInstallDriftNotice({
-    projectRoot: '/nonexistent',
+    projectRoot: EMPTY_PROJECT,
     projectVersion,
     mcpVersion,
     evidence,
