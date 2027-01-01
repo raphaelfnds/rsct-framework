@@ -6949,7 +6949,10 @@ MEASURED (2026-12-31 and 2027-01-01, Linux, git 2.34.1; real git refusing the ow
 - The layout comes from one call, `git rev-parse --is-inside-work-tree --git-dir --git-common-dir --show-toplevel`
   with `LC_ALL=C`. In a bare repository and inside `.git`, `--show-toplevel` fails with "this operation must be run
   in a work tree" (exit 128) after printing the first lines. A `.git` file naming a folder that is gone gives
-  "fatal: not a git repository: <path>", without the "(or any of the parent directories" of the discovery message.
+  "fatal: not a git repository: <path>" on git 2.34.1 and "fatal: gitfile does not point to a valid repository:
+  <path>/.git" on the git of the CI runners (Linux, macOS and Windows), neither with the "(or any of the parent
+  directories" of the discovery message. A `GIT_DIR` naming a folder that is gone gives "fatal: not a git
+  repository: '<path>'"; the tests use it for the words that start like the discovery message.
 - A separate git folder and a main worktree whose `HEAD` is corrupt do not make `git worktree list` fail; only a
   mocked failure does.
 - In the compiled server, with git refusing the owner: `rsct_status`, `rsct_phase_status`, `rsct_audit` and

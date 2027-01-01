@@ -184,8 +184,27 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
     writeFileSync(join(root, '.git'), `gitdir: ${join(base, 'gone')}\n`)
     expect(anchorFor(root).status, 'the fixture itself is not a failure for the server').toBe('unavailable')
     const found = mirror(root)
+    expect(found.state, 'mutation: a git failure other than the discovery message read as outside git').toBe('unknown')
+    expect(found.detail, 'mutation: git said nothing in the detail').toContain('git said "fatal: ')
+  })
+
+  it('answers unknown when git names a GIT_DIR that is gone, in words that start like the discovery message', () => {
+    const root = join(base, 'p')
+    put(join(root, '.rsct.json'), OFF)
+    const gone = join(base, 'gone')
+    const saved = process.env.GIT_DIR
+    process.env.GIT_DIR = gone
+    clearAnchorCache()
+    try {
+      expect(anchorFor(root).status, 'the fixture itself is not a failure for the server').toBe('unavailable')
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR
+      else process.env.GIT_DIR = saved
+      clearAnchorCache()
+    }
+    const found = mirror(root, { ...process.env, GIT_DIR: gone })
+    expect(found.detail, 'the fixture itself: git did not name the missing GIT_DIR').toContain('git said "fatal: not a git repository: ')
     expect(found.state, 'mutation: any "not a git repository" read as outside git').toBe('unknown')
-    expect(found.detail).toContain('git said "fatal: not a git repository: ')
   })
 
   describe.skipIf(process.platform === 'win32')('with a git that prints the discovery message', () => {

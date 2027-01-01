@@ -836,7 +836,18 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
   it('stops when the .git file of a worktree points to a folder that is gone, like the server', () => {
     const dir = chainDir()
     writeFileSync(join(dir, '.git'), `gitdir: ${posix(join(chainDir(), 'gone'))}\n`)
-    expect(expectSameUnavailable(dir), 'mutation: any "not a git repository" read as outside git').toBe('unavailable')
+    expect(expectSameUnavailable(dir), 'mutation: a git failure other than the discovery message read as outside git').toBe('unavailable')
+  })
+
+  it('stops when git names a GIT_DIR that is gone, in words that start like the discovery message, like the server', () => {
+    const dir = chainDir()
+    const env = { GIT_DIR: posix(join(chainDir(), 'gone')) }
+    const server = withServerEnv(env, () => anchorFor(dir))
+    expect(server.status, 'the fixture itself is not a failure for the server').toBe('unavailable')
+    const r = runBlockIn(ROOT, dir, block(A.shared, env))
+    const out = r.out.replace(/\r/g, '')
+    expect(out, 'the fixture itself: git did not name the missing GIT_DIR').toMatch(/^\s*GIT_SAID fatal: not a git repository: /m)
+    expect(out, 'mutation: any "not a git repository" read as outside git').toMatch(/^SHARED_STATE=unavailable$/m)
   })
 
   it('reads the discovery message on any line of git, and only with exit 128', () => {
