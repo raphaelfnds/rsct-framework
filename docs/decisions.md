@@ -8425,14 +8425,15 @@ those files. Keyed by module and symbol; restatements of what the code says were
   root). Case is folded on Windows only — a candidate that does not exist keeps the caller's
   spelling, which on Windows names the same file, and folding on Linux would call two different
   folders equal.
-- The anchor cache lives for the process: the answer for a root goes stale only if the
+- The anchor cache keeps an answer git gave for the process: it goes stale only if the
   repository's identity changes under it (`git init` inside it, or `.git` removed). A new worktree
   is a new key; `git init` in a crafted subdirectory makes the commits land there, so that escape
-  closes itself.
+  closes itself. Since #196 a failure is kept only for the tool call or hook run (ADR-070).
 - `resolveRepositoryAnchor`: a linked worktree resolves to its main worktree (`--show-toplevel`
   names the worktree), a submodule to its own toplevel (`dirname(common-dir)` points inside
-  `.git/modules`), everything else to its toplevel; a bare main repository to its common dir's
-  parent. `--path-format=absolute` is not used (AD-003). `repositoryDialogLine` names the target in
+  `.git/modules`), everything else to its toplevel; a linked worktree of a bare repository to the
+  first entry `git worktree list` gives. Before #196 a list that failed fell back to the common
+  dir's parent; it is a failure now (ADR-070). `--path-format=absolute` is not used (AD-003). `repositoryDialogLine` names the target in
   the one channel the agent cannot forge but could aim.
 - `protectRelocatedState` (2.20.0, ADR-033): every writer of a shared file calls it with its own
   write — after it; the retention cut before it writes its working files, and only when a log or a
@@ -8446,6 +8447,33 @@ those files. Keyed by module and symbol; restatements of what the code says were
   `repo-anchor.ts` because the SessionStart sanitizer bundle must stay free of zod. The content is
   built from `SHARED_ANCHORS`; that list is pinned to the real writers by tests that check `git
   status` stays clean after an append, a consumed approval and a migration copy.
+
+### `lib/settings-drift.ts`, `tests/unit/settings-drift.test.ts`, `tests/unit/repo-anchor.test.ts` (migrated in the #196 REVIEW)
+
+- `.claude/settings.json` drift (#17): the Claude Code harness appends approved permissions to the versioned
+  file on its own, so neither the agent nor the developer wrote those lines and the file stays dirty with
+  entries nobody owns. The sanitizer records a baseline at SessionStart and `rsct_request_commit` reports a
+  later change; it never blocks, commits, discards or edits an entry, because committing entries nobody
+  reviewed would be worse than the dirt.
+- The baseline is a `settings.baseline` entry in the audit log, not a file of its own: a new file under
+  `.rsct/` would need a line in the canonical `.gitignore` block, a backfill for existing installs and
+  inventory, removal and report handling in the uninstall, and without each it is born untracked and outlives
+  the uninstall. The reader takes the log text, not a path, and the last entry wins; no baseline means
+  silence, never a report.
+- The hash drops a BOM and every `\r`: a Windows `autocrlf` checkout of the committed file holds CRLF where
+  Linux holds LF, and raw bytes would report drift across every platform boundary (anti-pattern #4 applied to
+  a hash).
+- Only `permissions.allow[]` is compared, the array the harness appends to; comparing the whole file would
+  report every theme or model change. The new entries are listed verbatim and in order, so the developer reads
+  what appeared. A change elsewhere in the file says so instead of listing entries it did not find. A staged
+  file is not reported: staging it is the ownership the report asks for.
+- MEASURED (#92): a plain `===` on the five spellings of one root (absolute, trailing separator, forward
+  slashes, lower-case drive letter, `./.`) passes only 2 of them, so the spelling test fails without the
+  normalisation.
+- MEASURED (#92): the lock of `.rsct/phase-state.json` does not wait or retry; a second writer is refused
+  outright. Relocating that file would put two parallel worktrees on one lock, so it stays per checkout
+  (D2), and `LOCAL_ANCHORS` is pinned to the names the code keeps local, since a list that drifts from the
+  code reads as enforcement.
 
 ### `lib/dev-approval.ts` (migrated in the 2.20.0 REVIEW)
 

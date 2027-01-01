@@ -23,7 +23,7 @@ afterEach(() => {
 })
 
 const FIXED_NOW = new Date('2026-06-03T12:00:00.000Z')
-const VALID_TS = '2026-06-03T11:59:30.000Z' // 30s before FIXED_NOW
+const VALID_TS = '2026-06-03T11:59:30.000Z'
 
 function validApproval(overrides: Record<string, unknown> = {}) {
   return {
@@ -94,11 +94,10 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('rejects when timestamp is older than the configured skew window', () => {
-    const old = new Date(FIXED_NOW.getTime() - 300_000).toISOString() // 300s old, exceeds 180s default
+    const old = new Date(FIXED_NOW.getTime() - 300_000).toISOString()
     const result = validateDevApproval(validApproval({ timestamp: old }), {
       projectRoot: tmpRoot,
       now: FIXED_NOW,
-      // default skew = 180s
     })
     expect(result.status).toBe('rejected')
     if (result.status === 'rejected') {
@@ -107,7 +106,7 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('rejects when timestamp is more than skew seconds in the future', () => {
-    const future = new Date(FIXED_NOW.getTime() + 300_000).toISOString() // 300s ahead, exceeds 180s default
+    const future = new Date(FIXED_NOW.getTime() + 300_000).toISOString()
     const result = validateDevApproval(validApproval({ timestamp: future }), {
       projectRoot: tmpRoot,
       now: FIXED_NOW,
@@ -119,7 +118,7 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('honors a custom timestamp_skew_seconds from approval_modes', () => {
-    const old = new Date(FIXED_NOW.getTime() - 90_000).toISOString() // 90s old
+    const old = new Date(FIXED_NOW.getTime() - 90_000).toISOString()
     const result = validateDevApproval(validApproval({ timestamp: old }), {
       projectRoot: tmpRoot,
       now: FIXED_NOW,
@@ -130,7 +129,6 @@ describe('lib/dev-approval — validateDevApproval', () => {
 
   it('rejects a reused (action_scope, timestamp) pair (INV-2 anti-reuse)', () => {
     const approval = validApproval()
-    // Pre-seed the store with this exact pair as already consumed.
     const earlier = new Date(FIXED_NOW.getTime() - 10_000)
     const recordResult = recordConsumedApproval(approval, {
       projectRoot: tmpRoot,
@@ -161,7 +159,6 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('elevates with implausibly_fast when consumed_at gap < fabrication threshold', () => {
-    // Seed a prior consumption 100ms before FIXED_NOW (below default 500ms threshold).
     const priorApproval = validApproval({
       action_scope: 'previous:foo:abc',
       timestamp: VALID_TS,
@@ -181,7 +178,6 @@ describe('lib/dev-approval — validateDevApproval', () => {
   })
 
   it('elevates with approvals_store_corrupt when the store file is malformed JSON', () => {
-    // Write a corrupt approvals-seen.json
     mkdirSync(join(tmpRoot, '.rsct'), { recursive: true })
     writeFileSync(join(tmpRoot, '.rsct', 'approvals-seen.json'), '{not valid json', 'utf8')
 
