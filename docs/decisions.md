@@ -7188,13 +7188,15 @@ Phase 1 is another list and did not change. Two measurements, kept apart because
   `server.ts`) and an audit line (`JSON.stringify` in `audit-log.ts`). The tests before this change read field by
   field: `toEqual` ignores key order, `AuditEntry` takes any key, and the repository has no snapshot.
 
-**Decision**: four groups fold, each in its own commit, after a commit that only adds tests pinning their text:
+**Decision**: four groups fold, each in its own commit, after tests that pin their text:
 - The `pre_merge_ack` refusal audit payload, identical in `rsct_request_merge`, `_push` and `_rebase`, is built by
   `preMergeAckAuditPayload` in `lib/pre-merge-ack.ts`: the same keys in the same order, `failing` only when the
   checklist is incomplete, `files_unswept` only when paths were left unswept.
-- The parser setup and teardown of `scanSymbols` and `scanTree` (`lib/comment-sweep/tree-engine.ts`) is one local
-  function that hands the tree to a synchronous reader: the same failure reasons in the same order, the tree freed
-  before the parser.
+- The parser setup and teardown of `scanSymbols` and `scanTree` (`lib/comment-sweep/tree-engine.ts`) is the local
+  `withParsedTree`, which hands the tree to a reader and frees it when the reader returns: the same failure reasons
+  in the same order, the walk's cursor, then the tree, then the parser freed. The reader must be synchronous, or it
+  would read a freed tree; the type parameter of `withParsedTree` requires an ok result, which a promise is not, so
+  `tsc` refuses an async reader even when the type argument is inferred.
 - The `project` block of `rsct_status` and `rsct_load_context`, type and value, comes from `lib/project-block.ts`, in
   the same place of both answers.
 - The failure result of `gitMerge`, `gitRebase` and `gitSquash` (`lib/git.ts`), identical in the three, is built by
@@ -7205,32 +7207,48 @@ The pins (`tests/unit/pre-merge-ack-audit-pin.test.ts`, `tree-engine-lifecycle-p
 `project-block-pin.test.ts`, `git-mutation-failure-pin.test.ts`) compare `JSON.stringify` of what came out with an
 object literal written in the expected key order, the values that vary per run injected. The `git.ts` pin also reads
 the `mutation_failed` audit line and reason of `rsct_request_merge` and `rsct_request_rebase`, where `error` wins over
-`stderr`. Each pin names the mutation it catches and failed against it, before the fold and again after it; none
-changed after its commit. Three of the groups reach no hook bundle. `lib/git.ts` is read by six of the seven, but none
-of them uses the three functions, so the build drops them with the helper: the tracked `dist/scripts/*.js` are
-byte-identical to the base (compared with `cmp`), and the helper appears only in `dist/index.js`. The bundle
-sourcemaps, which carry the text of `git.ts`, are not tracked (`mcp-server/.gitignore`) nor shipped (ADR-026; the
-installer copies the `files` of `package.json` from the source tree).
+`stderr`. The review added two: what the tree engine constructs and frees, in order (`tree-engine-free-pin.test.ts`:
+the cursor, the tree and the parser, and no parser before the language loads), and the project block with extra
+protected patterns and a repeated branch (`project-block-protected-pin.test.ts`). Each pin names the mutation it
+catches and failed against it; the pins written before the folds failed against their mutations before and after
+them, and the two added later pass on the base's code as well. None changed after its commit. Three of the groups
+reach no hook bundle. `lib/git.ts` is read by six of the seven, but none of them uses the three functions, so the
+build drops them with the helper: the tracked `dist/scripts/*.js` are byte-identical to the base (compared with
+`cmp`), and the helper appears only in `dist/index.js`. The bundle sourcemaps, which carry the text of `git.ts`, are
+not tracked (`mcp-server/.gitignore`), so a clone carries none; an install from a tree where the build ran copies them
+with `dist` (`scripts/install.sh`), and nothing reads them.
 
 **Stays as it is**, by class:
 - Different behaviour, not the same code written twice: the audit log readers (`\r` handled three ways, `trim` in
   some, the anti-reuse reader resolves its path with `decideAuditPath`, the failure values differ); the failure
-  results of `gitPush` (another field order, no SHAs) and `gitCommit` (no `stdout`); the preambles of the `request-*`
-  tools (commit puts the install advisory first; rebase evaluates it, which writes an audit entry, after the
-  checklist); the `reject` helper of each `request-*` tool (different answer shapes); their `Internal` types;
-  `bufferOrStringToString` (the `os-dialog` copy takes `null`); the word lists of `personas.ts` and `classify-task.ts`
-  (different purposes).
-- By the rule of this change (the code of a hook bundle or a key order would change): the `settings-write-guard`
-  preamble; `q()` and the constants of `cmd-reading` and `cmd-strict` (terminal guard, which needs the full cycle);
-  `plan_token_invalid` and the failed reservation in `rsct_request_commit` (they write another key order or other
-  fields).
+  results of `gitPush` (another field order, no SHAs) and `gitCommit` (no `stdout`); the preambles of
+  `rsct_request_commit` and `_rebase` (commit puts the install advisory first; rebase evaluates it, which writes an
+  audit entry, after the checklist); the `reject` helper of each `request-*` tool (different answer shapes); their
+  `RejectKind` unions (each lists what its tool refuses; the shared parts already are `GateRejectKind`,
+  `AcceptanceRejectKind` and `RoadmapCheckRejectKind`); their `Internal` types (the merge one takes a
+  `universeFetcher`); the `--wsl` PATH, tool and destination checks and `read_or_default` of `install.sh` and
+  `uninstall-framework.sh` (the checks already live in `rsct-lib.sh`: `rsct_linux_path`, `rsct_tool_is_windows`,
+  `rsct_wsl_unsafe_destination`; what repeats are the calls and their messages, which differ in words and stop with
+  `exit 1`, which no function of `rsct-lib.sh` does: they return and the caller exits; the install's reader also
+  handles a closed stdin); the word lists of `personas.ts` and `classify-task.ts` (different purposes).
+- By the rule of this change (the code of a hook bundle or a key order would change): `bufferOrStringToString` (the
+  `git.ts` copy is in the code of five hook bundles and the `os-dialog` copy also takes `null`, so one copy means
+  widening the bundled one; a shared copy cannot live in `os-dialog`, which no hook bundle carries); the
+  `settings-write-guard` preamble; `q()` and the constants of `cmd-reading` and `cmd-strict` (terminal guard, which
+  needs the full cycle); `plan_token_invalid` and the failed reservation in `rsct_request_commit` (they write another
+  key order or other fields).
 - Left out for extra care: the refusals of `rsct_request_commit` for the message check, a task run alone that is not
   approved, the staged comment sweep, staged dead code and a refused dialog, and the 4 early exits of
-  `rsct_phase_verification_start`: the commit gate and the start of V are the most sensitive points.
+  `rsct_phase_verification_start`: the commit gate and the start of V are the most sensitive points. The same holds
+  for the install advisory call of `rsct_request_merge` and `_push` and for the forced dialog with its refusal in
+  `_merge`, `_push` and `_rebase`: the logic already is one function (`evaluateInstallAdvisory`, `gateRequest`), and
+  what repeats is each call's argument list, with texts per tool (rebase puts its advisory hints first).
 - Not worth it in this change: the other refusal literals of the issue's first group (`rsct_phase_code_start`,
   `phase-machine`, `rsct_phase_verification_complete`, `rsct_capture_issue`, `rsct_plan_authorize`,
-  `rsct_phase_abandon`, `lib/run-alone`); `TIER_VALUES` in three tools (the only shared list, `AUDITOR_TIERS`, means
-  the auditor's tiers); the installers' one-liner (about 5 lines, no test reaches its callers).
+  `rsct_phase_abandon`, `lib/run-alone`); `TIER_VALUES` in three tools and `TIER_RANK` in `phase-scope.ts` (the only
+  shared list, `AUDITOR_TIERS`, means the auditor's tiers; `TIER_RANK` is a rank map, not a list, in a file five hook
+  bundles read); the installers' one-liner and their flag loop (about 5 and 7 lines; no test reaches the one-liner's
+  callers).
 
 **Direction**: unchanged. No guard, gate, question, answer or audit line changes.
 
@@ -7238,7 +7256,7 @@ installer copies the `files` of `package.json` from the source tree).
 - Folding the refusal objects of the first group through `rejectWith` and its kin: their key order was not pinned by
   any test, and they sit at the commit gate; left out for extra care.
 - Leaving the `git.ts` fold out because six bundle sourcemaps carry the text of `git.ts`, so any edit changes them:
-  the maps are neither tracked nor shipped, so only the tracked `.js` count, and those did not change.
+  the maps are not tracked and nothing reads them, so only the tracked `.js` count, and those did not change.
 - Proving "no change" by reading the diff only: a key order, an extra field or a hint would pass unseen.
 - A comparison script outside the repository: it would not stay, and would run on one system, outside the test
   sandbox.
@@ -7246,8 +7264,11 @@ installer copies the `files` of `package.json` from the source tree).
 **Not measured, by name**: real WSL (the CI simulates it); the branch of the parser setup where a parse returns no
 tree (no test source produces it); Windows and macOS on a local machine (the CI runs them).
 
-**Consequences**: one new file in `src/lib`, one local function in `lib/git.ts` and four pin test files. zod and JSON
-Schema written twice stay (ADR-043).
+**Consequences**: one new file, `lib/project-block.ts` (`projectBlock`, `ProjectBlock`); one new export,
+`preMergeAckAuditPayload`; local `withParsedTree` and `ParseFailure` in `tree-engine.ts` and `mutationFailed` in
+`lib/git.ts`; six pin test files. `tree-engine-free-pin.test.ts` counts parsers through `Parser.prototype.initialize`,
+which web-tree-sitter 0.25.10 marks internal and calls from its constructor: an upgrade that renames it makes the spy
+throw, so the test fails instead of passing unseen. zod and JSON Schema written twice stay (ADR-043).
 
 ## Anti-decisions (tried, rejected, do not retry)
 
