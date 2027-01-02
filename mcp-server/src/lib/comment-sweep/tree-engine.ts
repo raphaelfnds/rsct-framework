@@ -830,7 +830,7 @@ function collectSymbols(root: Node): TreeSymbols {
 
 type ParseFailure = Extract<TreeScan, { ok: false }>
 
-async function withParsedTree<R>(
+async function withParsedTree<R extends { ok: true }>(
   language: TreeLanguage,
   source: string,
   grammarsDir: string | null,
@@ -861,7 +861,7 @@ export async function scanSymbols(
   source: string,
   grammarsDir: string | null = locateGrammarsDir(),
 ): Promise<TreeSymbolScan> {
-  return withParsedTree<TreeSymbolScan>(language, source, grammarsDir, (tree) => ({
+  return withParsedTree<Extract<TreeSymbolScan, { ok: true }>>(language, source, grammarsDir, (tree) => ({
     ok: true,
     symbols: collectSymbols(tree.rootNode),
   }))
@@ -872,7 +872,7 @@ export async function scanTree(
   source: string,
   grammarsDir: string | null = locateGrammarsDir(),
 ): Promise<TreeScan> {
-  return withParsedTree<TreeScan>(language, source, grammarsDir, (tree) => {
+  return withParsedTree<Extract<TreeScan, { ok: true }>>(language, source, grammarsDir, (tree) => {
     const comments: TreeComment[] = []
     const texts: TreeText[] = []
     const cursor = tree.walk()
