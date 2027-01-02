@@ -54,6 +54,7 @@ function gitState(branch: string | null): GitState {
     branch,
     head_sha: branch !== null ? 'aaaa111' : null,
     is_clean: false,
+    failure: null,
   }
 }
 

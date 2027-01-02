@@ -80,7 +80,7 @@ const okExec: GitExecutor = withEmptyPrograms((_root, args) => ({
 
 function internal(answer: DialogResult['response'], over: Partial<RequestCommitInternal>): RequestCommitInternal {
   return {
-    gitStateOverride: { available: true, branch: 'feat/x', head_sha: 'aaaa111', is_clean: false },
+    gitStateOverride: { available: true, branch: 'feat/x', head_sha: 'aaaa111', is_clean: false, failure: null },
     gitExecutor: okExec,
     stagedDiffOverride: '',
     stagedPathsOverride: [],

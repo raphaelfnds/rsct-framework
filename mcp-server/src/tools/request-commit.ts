@@ -361,7 +361,7 @@ function settingsBaseline(projectRoot: string, config: RsctConfig | undefined): 
 function settingsAtHead(projectRoot: string): HeadFile {
   const where = worktreeTopOf(projectRoot)
   if (where.state === 'unknown') return { state: 'failed', said: where.said }
-  return headFileReader(where.top)(relative(where.top, join(projectRoot, SETTINGS_REL_PATH)).replace(/\\/g, '/'))
+  return headFileReader(where)(relative(where.top, join(projectRoot, SETTINGS_REL_PATH)).replace(/\\/g, '/'))
 }
 
 export async function requestCommitHandler(

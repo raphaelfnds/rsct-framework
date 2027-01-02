@@ -577,9 +577,21 @@ changed and no dialog was shown. The reason quotes the first line git printed.
 - **"git answered in a form RSCT cannot read"**: an unusual git or a wrapper around it. Run
   `git rev-parse --is-inside-work-tree --git-dir --git-common-dir --show-toplevel` in the project and
   check that it prints four lines, the first `true`.
+- **"a .git at <folder> that git did not use"**: git passed over a `.git` on the way (ADR-071). It
+  cannot read it (its permissions, a broken link, something that is not a folder or a file), or it
+  is not a repository (an empty folder, a `.git` without `HEAD`), so git answered for a repository
+  around it, or for none. Check whether that folder should be a repository: if it should, repair its
+  `.git` so git can read it; if it should not, that `.git` is a leftover for you to decide on. RSCT
+  never removes it.
+- **"the repository this folder belongs to changed since the server started"**: git now answers
+  otherwise than when the server started — a `git init` in a folder above the project, a `.git`
+  moved away or put back, the project folder moved into another repository. RSCT keeps the
+  repository it found first for the whole session (ADR-071): put things back as they were, or
+  restart Claude Code to use the new answer. A `git init` in the project folder itself, when it was
+  in no repository, is taken with no restart.
 
-Once git answers, the next call works: RSCT keeps a failure only for the call that met it, so no
-restart is needed. Meanwhile the same cause shows elsewhere: `rsct_phase_code_start` with run alone
+Once git answers as it should, the next call works: RSCT keeps a failure only for the call that met
+it, so no restart is needed, except for a changed repository. Meanwhile the same cause shows elsewhere: `rsct_phase_code_start` with run alone
 and the REVIEW of pending phases refuse, `rsct_session_record` answers `anchor_unconfirmed`, the
 auditor reads as on, `rsct_audit` reports `audit_history_unknown`, and `/rsct-uninstall` stops in
 Phase 1.6. The entries written meanwhile sit in the project's own `.rsct/audit.log` (or its
@@ -1040,13 +1052,14 @@ fall is never silent.
   code's marker, which the server writes in the project folder itself (`.rsct/auditor/waiting/`) without
   asking git, so a git that answers for a repository around the project (a `.git` it cannot read, inside
   another repository) still finds the code waiting. If it lasts, the hook finds no record it reads as this
-  project's for that code. The usual cause: git answered for the outer repository in one RSCT process and
-  for the project in the other, the server or the hook, so the record was written, or is read, under another
-  identity of the project: repair the `.git`. When only the hook's answer was wrong, that is enough. When the
-  server's was, restart Claude Code, since the server keeps an answer git gave until it restarts; the code it
-  already wrote goes on being refused until 30 minutes after it was written. A project made a git repository
-  after the server started also needs a restart. While git fails outright in the hook, it gives the next
-  message instead.
+  project's for that code. The usual cause: the record was written, or is read, under another identity
+  of the project — the project folder moved, or the records file was moved, emptied or rebuilt. A `.git`
+  git passes over, which used to move the identity in one RSCT process and not in the other, is a
+  failure in both since #196 (ADR-071), and gives the next message instead. When the server's answer
+  changed after it started, it refuses with "the repository this folder belongs to changed" until git
+  answers as before or Claude Code restarts; the code it already wrote goes on being refused until 30
+  minutes after it was written. While git fails outright in the hook, it gives the next message
+  instead.
 - **"a message cannot be checked while an auditor code is waiting (markers in …): the auditor state cannot be
   located, because …"** — git could not confirm which repository the project belongs to in the hook (it
   failed, refused a folder of another owner, or answered in a form RSCT cannot read; its words follow

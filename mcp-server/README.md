@@ -2157,7 +2157,7 @@ commits actually go:
 | **monorepo package with its own `.rsct.json`** | the repository root |
 | **project nested inside an unrelated repository** | that repository's root |
 | not a git repository | unchanged; the binding reports `not-applicable` |
-| **git cannot confirm the repository** (it fails, refuses a folder of another owner, is missing, or answers in a form RSCT cannot read) | the project folder, for writing only: each entry carries `"anchor_unconfirmed":true`, no reader takes the log, `rsct_audit` reports `audit_history_unknown`, and commits, pushes, merges and rebases are refused until git answers; the next call asks git again (ADR-070) |
+| **git cannot confirm the repository** (it fails, refuses a folder of another owner, is missing, answers in a form RSCT cannot read, passes over a `.git` on the way, or answers otherwise than when the server started) | the project folder, for writing only: each entry carries `"anchor_unconfirmed":true`, no reader takes the log, `rsct_audit` reports `audit_history_unknown`, and commits, pushes, merges and rebases are refused until git answers; the next call asks git again (ADR-070), and a changed repository refuses until git answers as before or Claude Code restarts (ADR-071) |
 
 When it relocates, every §C dialog and the tool's `hints[]` say so — a relocation is
 never silent, and it is never a rejection. A configured `audit.path` that resolves

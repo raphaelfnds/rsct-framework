@@ -53,7 +53,7 @@ function approval(over: Record<string, unknown> = {}) {
 }
 
 function gitState(branch: string): GitState {
-  return { available: true, branch, head_sha: 'aaaa111', is_clean: true }
+  return { available: true, branch, head_sha: 'aaaa111', is_clean: true, failure: null }
 }
 
 const exec: GitExecutor = (_root, args) =>

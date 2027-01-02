@@ -45,8 +45,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   project reached through a link in the middle of its path now has the identity of its real folder, so auditor
   records and anchored refusals written before read as another project's; and the last commit is read from the
   top of the repository, which fixes the settings drift check of a project below the top. An answer git gives
-  for the wrong place (a `.git` it cannot read, a `git init` after the server started) still stays until a
-  restart; that is the second step of #196.
+  for the wrong place is the next entry.
+- **A `.git` git passes over, or a repository that changes during a session, is refused too** (#196, second step;
+  ADR-071). Git skips a `.git` it cannot use without a word: inside another repository it answers for the outer
+  one, and with none around it says the folder is not a repository. RSCT took both answers, so the audit log, the
+  approval store and the auditor records moved, and the project's own `.rsct.json` was not read: an unreadable
+  `.git` switched the auditor off from the terminal. Now RSCT checks git's answer against the first `.git` on the
+  way up, and outside a repository looks at a `.git` above with git from that folder alone, honouring
+  `GIT_CEILING_DIRECTORIES` and the mount point git names: a `.git` git passed over is a failure that names its
+  folder ("a .git at <folder> that git did not use"). The first answer git gave is kept for the session and
+  compared at every call; a change ("the repository this folder belongs to changed since the server started")
+  refuses until git answers as before or Claude Code restarts, except a `git init` in the project folder itself,
+  which is taken. `rsct_check_branch` and `rsct_check_secrets` name these failures instead of "Not inside a git
+  repository", and `rsct_status` reports the git failure in `git.failure`. `/rsct-uninstall` stops in Phase 1.6
+  with `UNUSED_GIT <folder>`, setup reads the auditor switch as `unknown`, and both blocks now run from a file on
+  Windows, where they are too long to send inline. Things you may notice: after a `git init` above the project, or
+  a `.git` moved during a session, every commit, push, merge and rebase is refused until you restart Claude Code;
+  a project under an unreadable or empty `.git` is refused where it used to go on in another repository; and each
+  tool call asks git for the layout once.
 
 ### Measured — does the project memory fill the agent's context? (#195)
 

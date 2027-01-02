@@ -100,7 +100,7 @@ const exec: GitExecutor = (_root, args) => {
 let headBranch = ''
 const state = (branch: string): GitState => {
   headBranch = branch
-  return { available: true, branch, head_sha: 'aaaa111', is_clean: true }
+  return { available: true, branch, head_sha: 'aaaa111', is_clean: true, failure: null }
 }
 
 describe('dialog text helpers', () => {

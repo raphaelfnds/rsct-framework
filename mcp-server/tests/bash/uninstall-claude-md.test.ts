@@ -7,6 +7,7 @@ import { extractBlockByAnchor, nodeAvailable } from './lib/block-harness.js'
 import { bashBin } from './lib/resolve-bash.js'
 import { chainDir, cleanChains, runBlockIn, runBlocks, type BlockStep, type ChainStep } from './lib/chain-harness.js'
 import { SHARED_STATE_IGNORE, anchorFor, canonicalPath, clearAnchorCache } from '../../src/lib/repo-anchor.js'
+import { PASSED_OVER_CASES } from './lib/passed-over-cases.js'
 
 const ROOT = repoRoot(__dirname)
 const BASH = bashAvailable()
@@ -893,6 +894,124 @@ describe.skipIf(!READY)('Phase 1.6 finds the shared state where the server puts 
     expect(linkedOut).toMatch(stopLine)
     const fromMain = bashAnchor(main, failing)
     expect(fromMain.status, 'mutation: the worktree count read as zero when git fails').toBe('unavailable')
+  })
+
+  const passedLine = /^\s*git passed over the \.git named above: check whether that folder should be a repository and whether git can read it\.$/m
+  function expectSameFolder(project: string, env: Record<string, string> = {}): { status: string; at: string | null; out: string } {
+    const server = withServerEnv(env, () => anchorFor(project))
+    const r = runBlockIn(ROOT, chainDir(), { ...block(A.shared, env), preamble: `cd '${posix(project)}' || exit 9` })
+    const out = r.out.replace(/\r/g, '')
+    expect(r.exit, out).toBe(0)
+    const status = out.match(/^SHARED_STATE=(\S+)/m)?.[1]
+    expect(status, out).toBe(server.status)
+    const at = out.match(/^\s*UNUSED_GIT (.+)$/m)?.[1] ?? null
+    if (server.status === 'unavailable' && server.cause === 'unused_git') {
+      expect(at, out).not.toBeNull()
+      expect(server.detail, 'mutation: another folder named than the one the server names').toContain(`a .git at ${at} that git did not use`)
+      expect(out, 'mutation: the folder named as words of git').not.toMatch(/GIT_SAID/)
+      expect(out, 'mutation: the uninstall told to go on').toMatch(stopLine)
+      expect(out, 'mutation: the hint for a .git git passed over left out').toMatch(passedLine)
+    } else {
+      expect(at, out).toBeNull()
+      expect(out).not.toMatch(passedLine)
+    }
+    return { status: status!, at, out }
+  }
+
+  it.each(PASSED_OVER_CASES.filter((c) => c.when).map((c) => [c.name, c] as const))('gives the server answer for %s, and names the same folder', (_name, c) => {
+    const fixture = c.build(chainDir())
+    try {
+      const shell = expectSameFolder(fixture.project, fixture.env)
+      if (fixture.gitRefused !== undefined) {
+        expect(shell.status, `mutation: the refusal of git for ${c.name} read as an answer`).toBe('unavailable')
+        expect(shell.out, 'mutation: the words of git left out of the failure').toContain(`GIT_SAID ${fixture.gitRefused}`)
+      }
+      expect(shell.at, `mutation: ${c.mutation}`).toBe(fixture.unusedAt)
+      if (fixture.unusedAt === null && fixture.gitRefused === undefined) expect(shell.status, `mutation: ${c.mutation}`).not.toBe('unavailable')
+    } finally {
+      fixture.restore?.()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('names a .git FIFO passed over by a git that answers for the repository around it', () => {
+    const box = chainDir()
+    const outer = join(box, 'outer')
+    repo(outer)
+    const fifo = join(outer, 'fifo')
+    mkdirSync(fifo)
+    execFileSync('mkfifo', [join(fifo, '.git')])
+    const around = `git() { GIT_DIR='${posix(outer)}/.git' GIT_WORK_TREE='${posix(outer)}' command git "$@"; }`
+    const out = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${around}\ncd '${posix(fifo)}' || exit 9` }).out.replace(/\r/g, '')
+    expect(out, 'mutation: a FIFO not counted as a .git on the way').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(out, 'mutation: a FIFO not counted as a .git on the way').toContain(`UNUSED_GIT ${posix(fifo)}`)
+  })
+
+  it('looks at a .git above with git from that folder, and reads a refusal about it as git stopping there', () => {
+    const box = chainDir()
+    const discovery = "git() { printf 'fatal: not a git repository (or any of the parent directories): .git\\n' >&2; return 128; }"
+    const valid = join(box, 'valid')
+    repo(valid)
+    commit(valid)
+    mkdirSync(join(valid, 'sub'))
+    expect(bashAnchor(join(valid, 'sub'), discovery).status, 'mutation: the answer of git from the folder above not compared with its .git').toBe('not-applicable')
+    const broken = join(box, 'broken')
+    put(broken, '.git', 'not a gitfile\n')
+    mkdirSync(join(broken, 'sub'))
+    expect(bashAnchor(join(broken, 'sub'), discovery).status, 'mutation: git refusing the .git above read as a failure').toBe('not-applicable')
+    const empty = join(box, 'empty')
+    mkdirSync(join(empty, '.git'), { recursive: true })
+    mkdirSync(join(empty, 'sub'))
+    const passed = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${discovery}\ncd '${posix(join(empty, 'sub'))}' || exit 9` }).out.replace(/\r/g, '')
+    expect(passed, 'mutation: git passing over the .git above read as git stopping there').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(passed).toContain(`UNUSED_GIT ${posix(empty)}`)
+  })
+
+  it('stops at the mount point git names, without looking at the folder it names', () => {
+    const box = chainDir()
+    const x = join(box, 'x')
+    mkdirSync(join(x, '.git'), { recursive: true })
+    const mount = join(x, 'mount')
+    const here = join(mount, 'p')
+    mkdirSync(here, { recursive: true })
+    const fake = `git() { printf 'fatal: not a git repository (or any parent up to mount point %s)\\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\\n' '${posix(x)}' >&2; return 128; }`
+    expect(bashAnchor(here, fake).status, 'mutation: the folder git names as the mount point looked at').toBe('not-applicable')
+    mkdirSync(join(mount, '.git'))
+    const below = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `${fake}\ncd '${posix(here)}' || exit 9` }).out.replace(/\r/g, '')
+    expect(below, 'mutation: the walk stops before the folders below the mount point').toContain(`UNUSED_GIT ${posix(mount)}`)
+  })
+
+  it.skipIf(process.platform === 'win32')('stops with the words of git when git cannot look at the .git above', () => {
+    const box = chainDir()
+    const bin = join(box, 'fake-bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *--show-toplevel*) printf 'fatal: not a git repository (or any of the parent directories): .git\\n' >&2; exit 128 ;;\n  *) printf 'fatal: something else\\n' >&2; exit 2 ;;\nesac\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const parent = join(box, 'parent')
+    mkdirSync(join(parent, '.git'), { recursive: true })
+    mkdirSync(join(parent, 'sub'))
+    const r = runBlockIn(ROOT, chainDir(), { ...block(A.shared, { PATH: `${bin}:${process.env.PATH ?? ''}` }), preamble: `cd '${posix(join(parent, 'sub'))}' || exit 9` })
+    const out = r.out.replace(/\r/g, '')
+    expect(out, 'mutation: a probe git could not run read as outside git').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(out, 'mutation: the words of git about the .git above left out').toContain(`GIT_SAID git could not look at the .git at ${posix(parent)}: git said "fatal: something else"`)
+    expect(out).toMatch(stopLine)
+    expect(out).not.toMatch(passedLine)
+  })
+
+  it('stops when node gives no answer it can read, and never keeps what the shell found', () => {
+    const dir = chainDir()
+    repo(dir)
+    commit(dir)
+    const missing = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `node() { return 127; }\ncd '${posix(dir)}' || exit 9` }).out.replace(/\r/g, '')
+    expect(missing, 'mutation: the answer of the shell kept without node').toMatch(/^SHARED_STATE=unavailable$/m)
+    expect(missing).toContain('GIT_SAID node could not look for a .git that git passed over')
+    expect(missing).toMatch(stopLine)
+    expect(bashAnchor(dir, 'node() { printf CLEARED; }').status, 'mutation: an answer that only starts like one accepted').toBe('unavailable')
+    expect(bashAnchor(dir, 'node() { printf CLEAR; return 1; }').status, 'mutation: the exit code of node not checked').toBe('unavailable')
+    for (const bare of ['FOUND ', 'FAILED ']) {
+      const out = runBlockIn(ROOT, chainDir(), { ...block(A.shared), preamble: `node() { printf '${bare}'; }\ncd '${posix(dir)}' || exit 9` }).out.replace(/\r/g, '')
+      expect(out, `mutation: "${bare}" with nothing after it read as an answer`).toContain('GIT_SAID node could not look for a .git that git passed over')
+    }
+    expect(bashAnchor(dir, 'node() { printf CLEAR; }').status, 'the fixture itself: a node that answers clear does not keep the shell answer').toBe('same')
   })
 
   it.skipIf(process.platform === 'win32')('gives the server answer under sh, line for line like bash, for a project reached through a link in the middle', () => {

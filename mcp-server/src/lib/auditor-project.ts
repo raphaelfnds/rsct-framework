@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { blobAt } from './contract-facts.js'
-import { headFileReader, type GitExecutor, type HeadFile } from './git.js'
+import { headFileReader, type GitExecutor, type HeadFile, type HeadPlace } from './git.js'
 import { parsePackage } from './package-scripts.js'
 import { canonicalPath, unconfirmedDetail, worktreeTopOf } from './repo-anchor.js'
 
@@ -78,11 +78,11 @@ function assumedOn(because: string): EffectiveAuditor {
   return { enabled: true, tiers: [...AUDITOR_TIERS], local_only: true, require_eval: true, warnings: [`the auditor is taken as on, for every tier and with local_only and require_eval, because ${because}`] }
 }
 
-export function effectiveAuditor(projectRoot: string, readHead: (top: string) => (relFromTop: string) => HeadFile = headFileReader): EffectiveAuditor {
+export function effectiveAuditor(projectRoot: string, readHead: (place: HeadPlace) => (relFromTop: string) => HeadFile = headFileReader): EffectiveAuditor {
   const place = worktreeTopOf(projectRoot)
   if (place.state === 'unknown') return assumedOn(unconfirmedDetail(place))
   const top = place.top
-  const atHead = readHead(top)
+  const atHead = readHead(place)
   const found: Array<{ block: AuditorBlock; label: string }> = []
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const file = join(dir, '.rsct.json')

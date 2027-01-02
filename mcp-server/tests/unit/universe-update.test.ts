@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { UniverseSyncEntry } from '../../src/tools/universe-sync.js'
+import { anchorFor, clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { BILLING, ORDERS, commitAll, contracts, dropLab, git, makeLab, marker, mateSends, projectConfig, put, ran, sync, type Lab } from './universe-fixture.js'
 
 let lab: Lab
@@ -176,6 +177,8 @@ describe('the local copy stays', () => {
     await stays("inside this project's folder")
     lab.project = main
     rmSync(join(main, '.git'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    expect(anchorFor(main).cause, 'mutation: a repository that went away adopted in the middle of the session').toBe('repository_changed')
+    clearAnchorCache()
     await sync(lab, true)
     await stays("inside this project's folder")
   })

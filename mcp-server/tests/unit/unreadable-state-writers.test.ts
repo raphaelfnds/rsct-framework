@@ -52,7 +52,7 @@ function approval(scope: string): Record<string, string> {
 }
 
 function branchState(branch: string): GitState {
-  return { available: true, branch, head_sha: 'aaaa111', is_clean: false }
+  return { available: true, branch, head_sha: 'aaaa111', is_clean: false, failure: null }
 }
 
 interface PromptSpy {

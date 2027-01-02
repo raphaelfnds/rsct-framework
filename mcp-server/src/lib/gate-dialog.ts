@@ -1,4 +1,4 @@
-import { anchorFor, repositoryDialogLine, trustHint } from './repo-anchor.js'
+import { anchorFor, failureHints, repositoryDialogLine } from './repo-anchor.js'
 import { decideAuditPath, type AuditPathUnusable } from './audit-log.js'
 import { DIALOG_UNCUT, specLabel } from './dialog-text.js'
 import {
@@ -29,7 +29,7 @@ export function anchorHints(
   const hints: string[] = []
   const anchor = anchorFor(projectRoot)
   if (anchor.detail !== null && anchor.status !== 'not-applicable') {
-    hints.push(`ℹ ${anchor.detail}`, ...trustHint(anchor.cause))
+    hints.push(`ℹ ${anchor.detail}`, ...failureHints(anchor.cause))
   }
   const decision = decideAuditPath(projectRoot, auditConfig)
   if (decision.escaped !== null) {

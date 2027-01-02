@@ -28,7 +28,7 @@ afterEach(() => {
 let headBranch: string | null = null
 function gitState(branch: string | null): GitState {
   headBranch = branch
-  return { available: branch !== null, branch, head_sha: branch ? 'aaaa111' : null, is_clean: false }
+  return { available: branch !== null, branch, head_sha: branch ? 'aaaa111' : null, is_clean: false, failure: null }
 }
 const PINNED = 'c'.repeat(40)
 const okExec: GitExecutor = withEmptyPrograms((_r, args) => ({

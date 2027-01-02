@@ -6,13 +6,20 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { effectiveAuditor } from '../../src/lib/auditor-project.js'
 import { anchorFor, clearAnchorCache } from '../../src/lib/repo-anchor.js'
 import { commitAll, initSweepRepo } from '../sweep-repo.js'
+import { PASSED_OVER_CASES } from './lib/passed-over-cases.js'
 
 const PROMPTS = resolve(__dirname, '..', '..', '..', 'prompts')
 const SWITCH = /^function auditorSwitch\(start\) \{\n[\s\S]*?\n\}\n/gm
+const PASSED_OVER = /^function gitPassedOver\(here, answer, git\) \{\n[\s\S]*?\n\}\n/gm
 
 export function switchCopies(file = '01-setup.md'): string[] {
   const text = readFileSync(join(PROMPTS, file), 'utf8').replace(/\r/g, '')
   return [...text.matchAll(SWITCH)].map((m) => m[0])
+}
+
+function passedOverCopies(file: string): string[] {
+  const text = readFileSync(join(PROMPTS, file), 'utf8').replace(/\r/g, '')
+  return [...text.matchAll(PASSED_OVER)].map((m) => m[0])
 }
 
 interface Switch {
@@ -21,7 +28,7 @@ interface Switch {
 }
 
 function mirror(dir: string, env: NodeJS.ProcessEnv = process.env): Switch {
-  const code = `${switchCopies()[0]}\nprocess.stdout.write(JSON.stringify(auditorSwitch(process.argv[1])))`
+  const code = `${passedOverCopies('01-setup.md')[0]}\n${switchCopies()[0]}\nprocess.stdout.write(JSON.stringify(auditorSwitch(process.argv[1])))`
   const r = spawnSync(process.execPath, ['-e', code, dir], { encoding: 'utf8', env, timeout: 30_000 })
   return JSON.parse(r.stdout) as Switch
 }
@@ -100,6 +107,14 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
     expect(splits.length, 'mutation: a copy of the switch read without its split').toBe(copies.length)
     for (const split of splits) expect(split, 'mutation: one split of the switch answer edited alone').toBe(splits[0])
     expect(splits[0]).toContain('AUDITOR_EFFECTIVE="${AUDITOR_SWITCH%% *}"\nAUDITOR_SOURCE="${AUDITOR_SWITCH#* }"')
+  })
+
+  it('every copy of the check for a .git git passed over is the same text, in the setup and in the uninstall', () => {
+    const setup = passedOverCopies('01-setup.md')
+    const uninstall = passedOverCopies('03-uninstall.md')
+    expect(setup.length, 'mutation: the check removed from a copy of the switch').toBe(switchCopies().length)
+    expect(uninstall.length, 'mutation: the check removed from the uninstall').toBe(1)
+    for (const copy of [...setup, ...uninstall]) expect(copy, 'mutation: one copy of the check edited alone').toBe(setup[0])
   })
 
   it.each(clean)('gives the server answer: %s', (name, fixture, expected) => {
@@ -207,6 +222,52 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
     expect(found.state, 'mutation: any "not a git repository" read as outside git').toBe('unknown')
   })
 
+  function withServerEnv<T>(env: Record<string, string>, run: () => T): T {
+    const saved: Record<string, string | undefined> = {}
+    for (const key of Object.keys(env)) {
+      saved[key] = process.env[key]
+      process.env[key] = env[key]
+    }
+    clearAnchorCache()
+    try {
+      return run()
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      clearAnchorCache()
+    }
+  }
+
+  it.each(PASSED_OVER_CASES.filter((c) => c.when).map((c) => [c.name, c] as const))('gives the server answer for %s, and names the same folder', (_name, c) => {
+    const fixture = c.build(base)
+    try {
+      const anchor = withServerEnv(fixture.env, () => anchorFor(fixture.project))
+      const auditor = withServerEnv(fixture.env, () => effectiveAuditor(fixture.project))
+      const found = mirror(fixture.project, { ...process.env, ...fixture.env })
+      if (fixture.gitRefused !== undefined) {
+        expect(anchor.status === 'unavailable' && anchor.cause, 'the fixture itself is refused by git').toBe('git_failed')
+        expect(anchor.status === 'unavailable' && anchor.detail, 'the fixture itself is refused by git').toContain(fixture.gitRefused)
+        expect(found.state, `mutation: the refusal of git for ${c.name} read as an answer`).toBe('unknown')
+        expect(found.detail, 'mutation: the words of git left out of the failure').toContain(fixture.gitRefused)
+        expect(found.detail, 'mutation: the refusal of git read as a .git passed over').not.toMatch(/^a \.git at /)
+      } else if (fixture.unusedAt === null) {
+        expect(anchor.status === 'unavailable' ? anchor.cause : anchor.status, 'the fixture itself is refused by the server').not.toBe('unused_git')
+        const assumed = auditor.warnings.some((w) => w.includes('is taken as on'))
+        expect(found.state, `mutation: ${c.mutation}`).toBe(assumed ? 'unknown' : auditor.enabled ? 'on' : 'off')
+        expect(found.detail, `mutation: ${c.mutation}`).not.toMatch(/^a \.git at /)
+      } else {
+        expect(anchor.status === 'unavailable' && anchor.cause, 'the fixture itself is not refused by the server').toBe('unused_git')
+        expect(found.state, `mutation: ${c.mutation}`).toBe('unknown')
+        expect(found.detail, `mutation: ${c.mutation}`).toBe(`a .git at ${fixture.unusedAt} that git did not use (git cannot read it, or it is not a repository)`)
+        expect(anchor.status === 'unavailable' && anchor.detail, 'mutation: another folder named than the one the server names').toContain(found.detail)
+      }
+    } finally {
+      fixture.restore?.()
+    }
+  }, 60_000)
+
   describe.skipIf(process.platform === 'win32')('with a git that prints the discovery message', () => {
     function fakeGit(script: string): NodeJS.ProcessEnv {
       const bin = join(base, 'fake-bin')
@@ -216,10 +277,63 @@ describe('the auditor switch of the setup reads what the server reads (#166)', (
       return { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }
     }
 
+    it('names a .git FIFO passed over by a git that answers for the repository around it', () => {
+      const outer = join(base, 'outer')
+      mkdirSync(outer)
+      initSweepRepo(outer)
+      const fifo = join(outer, 'fifo')
+      mkdirSync(fifo)
+      expect(spawnSync('mkfifo', [join(fifo, '.git')]).status, 'precondition: mkfifo made the FIFO').toBe(0)
+      const env = fakeGit(`export GIT_DIR='${outer}/.git' GIT_WORK_TREE='${outer}' PATH='${process.env.PATH ?? ''}'\nexec git "$@"`)
+      const found = mirror(fifo, env)
+      expect(found.state, 'mutation: a FIFO not counted as a .git on the way').toBe('unknown')
+      expect(found.detail, 'mutation: a FIFO not counted as a .git on the way').toBe(`a .git at ${realpathSync.native(fifo)} that git did not use (git cannot read it, or it is not a repository)`)
+    })
+
     it('reads outside git when the message comes on a later line', () => {
       const root = join(base, 'p')
       const env = fakeGit(`printf 'warning: a note first\\nfatal: not a git repository (or any of the parent directories): .git\\n' >&2; exit 128`)
       expect(mirror(root, env).state, 'mutation: only the first line of git read for the discovery message').toBe('off')
+    })
+
+    it('stops at the mount point git names, without looking at the folder it names', () => {
+      const x = join(base, 'x')
+      mkdirSync(join(x, '.git'), { recursive: true })
+      const mount = join(x, 'mount')
+      const here = join(mount, 'p')
+      mkdirSync(here, { recursive: true })
+      const env = fakeGit(`printf 'fatal: not a git repository (or any parent up to mount point %s)\\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\\n' '${x}' >&2; exit 128`)
+      expect(mirror(here, env).state, 'mutation: the folder git names as the mount point looked at').toBe('off')
+      mkdirSync(join(mount, '.git'))
+      const below = mirror(here, env)
+      expect(below.state, 'mutation: the walk stops before the folders below the mount point').toBe('unknown')
+      expect(below.detail).toBe(`a .git at ${mount} that git did not use (git cannot read it, or it is not a repository)`)
+    })
+
+    it('answers unknown when git cannot look at the .git in a folder above, with the words of git', () => {
+      const parent = join(base, 'parent')
+      mkdirSync(join(parent, '.git'), { recursive: true })
+      mkdirSync(join(parent, 'child'))
+      const env = fakeGit(`case "$*" in\n  *--is-inside-work-tree*) printf 'fatal: not a git repository (or any of the parent directories): .git\\n' >&2; exit 128 ;;\n  *) printf 'fatal: something else\\n' >&2; exit 2 ;;\nesac`)
+      const found = mirror(join(parent, 'child'), env)
+      expect(found.state, 'mutation: a probe git could not run read as off').toBe('unknown')
+      expect(found.detail, 'mutation: the words of git about the .git above left out').toBe(`git could not look at the .git at ${parent}: git said "fatal: something else"`)
+    })
+
+    it('answers unknown when git does not print one git folder and one top', () => {
+      const root = join(base, 'p')
+      initSweepRepo(root)
+      commitAll(root)
+      for (const [lines, mutation] of [
+        ["'%s\\n' .git", 'a missing top line accepted'],
+        [`'%s\\n%s\\n%s\\n' .git '${root}' more`, 'the number of lines git printed not checked'],
+        [`'\\n%s\\n' '${root}'`, 'an empty git folder line accepted'],
+      ] as const) {
+        const env = fakeGit(`case "$*" in\n  *--is-inside-work-tree*) echo true ;;\n  *--show-toplevel*) printf ${lines} ;;\n  *) exit 99 ;;\nesac`)
+        const found = mirror(root, env)
+        expect(found.state, `mutation: ${mutation}`).toBe('unknown')
+        expect(found.detail).toBe('git answered in a form RSCT cannot read')
+      }
     })
 
     it('answers unknown when git prints the message but does not exit 128', () => {

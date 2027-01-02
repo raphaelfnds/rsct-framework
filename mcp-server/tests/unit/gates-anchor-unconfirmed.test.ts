@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { inCallScope } from '../../src/lib/call-scope.js'
 import type { GitExecutor } from '../../src/lib/git.js'
 import type { DialogOptions, DialogResult } from '../../src/lib/os-dialog.js'
-import { anchorFor, clearAnchorCache, worktreeTopOf } from '../../src/lib/repo-anchor.js'
+import { anchorFor, clearAnchorCache, failureHints, worktreeTopOf } from '../../src/lib/repo-anchor.js'
+import { checkBranchHandler } from '../../src/tools/check-branch.js'
+import { checkSecretsHandler } from '../../src/tools/check-secrets.js'
 import { committedMemory } from '../../src/lib/memory-ask.js'
 import { phaseCodeStartHandler } from '../../src/tools/phase-code-start.js'
 import { phaseReviewCompleteHandler } from '../../src/tools/phase-review-complete.js'
@@ -111,6 +113,46 @@ describe('the four gates, while git cannot confirm the repository', () => {
       expect(out.hints, `mutation: the safe.directory line dropped from the ${gate.name} hints`).toContain(TRUST_LINE)
     })
   }
+})
+
+describe('a .git git passed over, and a repository that changed', () => {
+  it('refuses the four gates first, and check-branch and check-secrets say git could not confirm the repository', async () => {
+    const inner = join(root, 'inner')
+    mkdirSync(join(inner, '.git'), { recursive: true })
+    root = inner
+    expect(anchorFor(root).cause, 'precondition: git passed over the .git of the folder').toBe('unused_git')
+    const words = `git could not confirm which repository this folder belongs to: a .git at ${inner.replace(/\\/g, '/')} that git did not use`
+    for (const gate of GATES) {
+      launched.count = 0
+      const out = await inCallScope(() => gate.call())
+      expect(out.reject_kind, `mutation: the ${gate.name} gate goes on with the outer repository`).toBe('anchor_unconfirmed')
+      expect(launched.count, `mutation: the ${gate.name} gate reads git again before it refuses`).toBe(1)
+      expect(out.reason).toContain(words)
+      expect(out.hints, `mutation: the hint for a .git git passed over dropped from the ${gate.name} hints`).toContain(failureHints('unused_git')[0])
+    }
+    expect(shown).toEqual([])
+    expect(executed).toEqual([])
+    const branch = await checkBranchHandler({ project_root: root })
+    expect(branch.in_git_repo).toBe(false)
+    expect(branch.hints.join('\n'), 'mutation: check-branch says the folder is outside git').not.toContain('Not inside a git repository')
+    expect(branch.hints.join('\n')).toContain(words)
+    const secrets = await checkSecretsHandler({ project_root: root })
+    expect(secrets.read_error, 'mutation: a folder git passed over scanned as an empty diff').not.toBeNull()
+    expect(secrets.hints.join('\n'), 'mutation: check-secrets says the scan of a folder outside git came back empty').not.toContain('secrets scan returned empty')
+    expect(secrets.hints.join('\n'), 'mutation: the what-if way out left out of the failure').toContain(`${words} (git cannot read it, or it is not a repository) — nothing was scanned. Pass \`diff_override\` for what-if checks.`)
+  })
+
+  it('refuses the four gates once the repository of the start went away, and says to restart', async () => {
+    expect(anchorFor(root).status).toBe('same')
+    renameSync(join(root, '.git'), join(root, '.git-away'))
+    for (const gate of GATES) {
+      const out = await inCallScope(() => gate.call())
+      expect(out.reject_kind, `mutation: the ${gate.name} gate adopts the folder outside git`).toBe('anchor_unconfirmed')
+      expect(out.reason).toContain('restart Claude Code')
+      expect(out.hints).toContain(failureHints('repository_changed')[0])
+    }
+    expect(shown).toEqual([])
+  })
 })
 
 describe('the gates once git confirms the repository', () => {

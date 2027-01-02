@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, sep, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -10,14 +10,17 @@ import {
   canonicalPath,
   anchorFor,
   worktreeTopOf,
+  worktreeInfoFor,
   clearAnchorCache,
   repositoryDialogLine,
 } from '../../src/lib/repo-anchor.js'
 import { inCallScope } from '../../src/lib/call-scope.js'
+import { effectiveAuditor } from '../../src/lib/auditor-project.js'
+import { unconfirmedAnchorReason } from '../../src/lib/gate-dialog.js'
 import { phaseStatePath } from '../../src/lib/phase-scope.js'
 import type * as GitLaunch from '../../src/lib/git-launch.js'
 
-const launched = vi.hoisted(() => ({ count: 0 }))
+const launched = vi.hoisted(() => ({ count: 0, failWorktreeList: false }))
 
 vi.mock('../../src/lib/git-launch.js', async (original) => {
   const real = await original<typeof GitLaunch>()
@@ -25,6 +28,7 @@ vi.mock('../../src/lib/git-launch.js', async (original) => {
     ...real,
     runGitText: (...args: Parameters<typeof real.runGitText>) => {
       launched.count += 1
+      if (launched.failWorktreeList && args[0].includes('worktree')) throw Object.assign(new Error('git failed'), { status: 128, stderr: 'fatal: cannot list\n' })
       return real.runGitText(...args)
     },
   }
@@ -229,14 +233,17 @@ describe.runIf(GIT)('anchorFor — what is kept, and for how long', () => {
     clearAnchorCache()
   })
 
-  it('an answer without a failure is kept for the process, one answer for the anchor and the top', () => {
+  it('each call asks git once, and the anchor, the top and the worktree share that answer', () => {
     const repo = join(box, 'repo')
     initRepo(repo)
-    expect(anchorFor(repo).status).toBe('same')
-    const before = launched.count
-    expect(anchorFor(repo).status).toBe('same')
-    expect(worktreeTopOf(repo)).toEqual({ state: 'repo', top: top(repo) })
-    expect(launched.count, 'mutation: a success not kept, or the top read through a cache of its own').toBe(before)
+    inCallScope(() => expect(anchorFor(repo).status).toBe('same'))
+    inCallScope(() => {
+      const before = launched.count
+      expect(anchorFor(repo).status).toBe('same')
+      expect(worktreeTopOf(repo)).toEqual({ state: 'repo', top: top(repo) })
+      expect(worktreeInfoFor(repo).state).toBe('repo')
+      expect(launched.count - before, 'mutation: the reference taken without asking git, or the top read through a cache of its own').toBe(1)
+    })
   })
 
   it('a failure outside a tool call is not kept', () => {
@@ -293,9 +300,8 @@ describe.runIf(GIT)('anchorFor — what is kept, and for how long', () => {
       }),
     ])
     expect(seen, "mutation: the process cache read before the call's own answer").toEqual(['a1 unavailable', 'b same', 'a2 unavailable'])
-    const before = launched.count
-    expect(anchorFor(repo).status).toBe('same')
-    expect(launched.count, 'mutation: the success of the second call not kept').toBe(before)
+    renameSync(join(repo, '.git'), join(repo, '.git-away'))
+    expect(anchorFor(repo).cause, 'mutation: the success of the second call not kept as the reference').toBe('repository_changed')
   })
 
   it('worktreeTopOf answers in three states', () => {
@@ -320,6 +326,123 @@ describe.runIf(GIT)('anchorFor — what is kept, and for how long', () => {
     const line = repositoryDialogLine(repo)
     expect(line).toMatch(/^Folder: .+ \(git could not confirm the repository\)$/)
     expect(line, "mutation: git's words put in the OS dialog").not.toMatch(/dubious|fatal|git said/)
+  })
+})
+
+const AUDITOR_ON = JSON.stringify({ rsct_version: '1.0.0', app: { name: 'a', org: 'o' }, auditor: { enabled: true } })
+
+describe.runIf(GIT)('anchorFor — the first answer is the reference, and a change refuses', () => {
+  beforeEach(() => {
+    clearAnchorCache()
+  })
+  afterEach(() => {
+    clearAnchorCache()
+  })
+
+  it('git init in a package of a monorepo whose auditor is on refuses, with the auditor still on, until the .git goes', () => {
+    const mono = join(box, 'mono')
+    initRepo(mono)
+    writeFileSync(join(mono, '.rsct.json'), AUDITOR_ON)
+    const pkg = join(mono, 'packages', 'app')
+    mkdirSync(pkg, { recursive: true })
+    expect(anchorFor(pkg).status).toBe('relocated')
+    expect(effectiveAuditor(pkg).enabled).toBe(true)
+    git(pkg, ['init', '-q'])
+    expect(anchorFor(pkg), 'mutation: the new answer of git adopted, so the auditor reads the package alone').toMatchObject({ status: 'unavailable', cause: 'repository_changed' })
+    expect(anchorFor(pkg).detail).toContain('restart Claude Code')
+    expect(effectiveAuditor(pkg).enabled, 'mutation: the auditor switched off in the middle of the session').toBe(true)
+    expect(unconfirmedAnchorReason(pkg, 'commit'), 'mutation: the gates let a commit through on the new answer').not.toBeNull()
+    rmSync(join(pkg, '.git'), { recursive: true, force: true })
+    expect(anchorFor(pkg).status, 'mutation: a change remembered after git answers as it did at first').toBe('relocated')
+  })
+
+  it('a .git that goes away refuses, and counts again when it comes back', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    expect(anchorFor(repo).status).toBe('same')
+    renameSync(join(repo, '.git'), join(repo, '.git-away'))
+    expect(anchorFor(repo), 'mutation: "not a git repository" adopted after a repository').toMatchObject({ status: 'unavailable', cause: 'repository_changed' })
+    renameSync(join(repo, '.git-away'), join(repo, '.git'))
+    expect(anchorFor(repo).status).toBe('same')
+  })
+
+  it('git init in a folder that was in no repository is adopted; in the folder above it is a change', () => {
+    const plain = join(box, 'plain')
+    mkdirSync(plain)
+    expect(anchorFor(plain).status).toBe('not-applicable')
+    git(plain, ['init', '-q'])
+    expect(anchorFor(plain).status, 'mutation: a first repository in the folder itself refused').toBe('same')
+    renameSync(join(plain, '.git'), join(plain, '.git-away'))
+    expect(anchorFor(plain).cause, 'mutation: the adopted answer not kept as the new reference').toBe('repository_changed')
+
+    const loose = join(box, 'holder', 'loose')
+    mkdirSync(loose, { recursive: true })
+    expect(anchorFor(loose).status).toBe('not-applicable')
+    git(join(box, 'holder'), ['init', '-q'])
+    expect(anchorFor(loose), 'mutation: any repository adopted after "not a git repository"').toMatchObject({ status: 'unavailable', cause: 'repository_changed' })
+
+    const main = join(box, 'main')
+    initRepo(main)
+    const empty = join(box, 'empty')
+    mkdirSync(empty)
+    expect(anchorFor(empty).status).toBe('not-applicable')
+    git(main, ['worktree', 'add', '-q', '-b', 'feat/y', empty])
+    expect(anchorFor(empty), 'mutation: a worktree whose state lives in another folder adopted as a first repository').toMatchObject({ status: 'unavailable', cause: 'repository_changed' })
+  })
+
+  it('a top moved by core.worktree is a change', () => {
+    const top = join(box, 'top')
+    const holder = join(top, 'holder')
+    initRepo(holder)
+    expect(anchorFor(holder).status).toBe('same')
+    git(holder, ['config', 'core.worktree', top])
+    expect(anchorFor(holder), 'mutation: the top left out of the comparison').toMatchObject({ status: 'unavailable', cause: 'repository_changed' })
+  })
+
+  it('a failure in one call leaves the reference as it was', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    expect(anchorFor(repo).status).toBe('same')
+    vi.stubEnv(REFUSED, '1')
+    expect(anchorFor(repo).cause).toBe('not_trusted')
+    vi.unstubAllEnvs()
+    expect(anchorFor(repo).status, 'mutation: a failure taken as the new reference').toBe('same')
+  })
+
+  it('a linked worktree lists the worktrees for the reference only, then asks git once per call', () => {
+    const main = join(box, 'main')
+    initRepo(main)
+    const wt = join(box, 'wt')
+    git(main, ['worktree', 'add', '-q', '-b', 'feat/x', wt])
+    const first = launched.count
+    inCallScope(() => expect(anchorFor(wt).status).toBe('relocated'))
+    expect(launched.count - first).toBe(2)
+    const next = launched.count
+    inCallScope(() => expect(anchorFor(wt).status).toBe('relocated'))
+    expect(launched.count - next, 'mutation: the worktrees listed again when git answers as before').toBe(1)
+  })
+
+  it('a worktree list that fails in the first call is not kept as the reference', () => {
+    const main = join(box, 'main')
+    initRepo(main)
+    const wt = join(box, 'wt')
+    git(main, ['worktree', 'add', '-q', '-b', 'feat/x', wt])
+    launched.failWorktreeList = true
+    try {
+      expect(anchorFor(wt).status).toBe('unavailable')
+    } finally {
+      launched.failWorktreeList = false
+    }
+    expect(anchorFor(wt).status, 'mutation: a failing worktree list kept as the reference').toBe('relocated')
+  })
+
+  it('clearAnchorCache forgets the reference', () => {
+    const repo = join(box, 'repo')
+    initRepo(repo)
+    expect(anchorFor(repo).status).toBe('same')
+    renameSync(join(repo, '.git'), join(repo, '.git-away'))
+    clearAnchorCache()
+    expect(anchorFor(repo).status, 'mutation: the reference kept past clearAnchorCache').toBe('not-applicable')
   })
 })
 

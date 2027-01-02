@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'nod
 import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { UNIVERSE_DEFAULT_REF } from './contract-facts.js'
 import { spawnGitSyncBuffer } from './git-launch.js'
+import { hasGitEntry } from './git-discovery.js'
 import type { RsctConfig } from './project-root.js'
 import { canonicalNotionId, notionAnchors } from './notion-store.js'
 import { MAX_UNIVERSE_JSON_BYTES, getUniverse, type UniverseOptions, type UniverseResult } from './universe.js'
@@ -142,14 +143,6 @@ export function governanceGitResult(r: SpawnSyncReturns<Buffer>): GovernanceGitR
 }
 
 export const defaultGovernanceGit: GovernanceGit = (cwd, args, input, ceiling) => runGovernanceGit(cwd, args, input, ceiling)
-
-function hasGitEntry(dir: string): boolean {
-  try {
-    return lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
-  } catch {
-    return true
-  }
-}
 
 export function governanceCeiling(top: string | null): string | null {
   if (top === null) return null

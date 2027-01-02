@@ -330,7 +330,7 @@ describe.skipIf(!GIT)('the branch, the first commit and a commit a hook makes on
     writeFileSync(join(root, 'b.txt'), 'b\n')
     git('add', 'b.txt')
     const { out, dialogs } = await commit(approval(), () => {}, {
-      gitStateOverride: { available: true, branch: 'feat/x', head_sha: null, is_clean: false },
+      gitStateOverride: { available: true, branch: 'feat/x', head_sha: null, is_clean: false, failure: null },
     })
     expect(out.reject_kind).toBe('staged_changed')
     expect(dialogs).toEqual([])

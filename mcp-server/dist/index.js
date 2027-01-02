@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire, builtinModules } from 'module';
-import path, { resolve, join, dirname, isAbsolute, win32, posix, relative, sep, basename, parse, normalize } from 'path';
+import path, { resolve, join, dirname, isAbsolute, win32, posix, relative, sep, basename, delimiter, parse, normalize } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, statSync, lstatSync, openSync, constants, fstatSync, readSync, closeSync, writeFileSync, rmSync, readFileSync, readdirSync, realpathSync, mkdirSync, renameSync, chmodSync, accessSync, appendFileSync, copyFileSync, unlinkSync, fchmodSync, fsyncSync, mkdtempSync, utimesSync, statfsSync, linkSync, writeSync, rmdirSync, readlinkSync, truncateSync } from 'fs';
 import { spawnSync, execFileSync, spawn } from 'child_process';
@@ -137,8 +137,127 @@ var init_canonical_path = __esm({
     init_esm_shims();
   }
 });
+function hasGitEntry(dir) {
+  try {
+    return lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== void 0;
+  } catch {
+    return true;
+  }
+}
+function unused(dir) {
+  return { ok: false, failure: { cause: "unused_git", said: null, at: dir.replace(/\\/g, "/") } };
+}
+function gitfileTarget(file, base) {
+  let text3;
+  try {
+    text3 = readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  const line2 = text3.replace(/[\r\n]+$/, "");
+  if (!line2.startsWith("gitdir: ")) return null;
+  const named = line2.slice("gitdir: ".length);
+  if (named.length === 0) return null;
+  return isAbsolute(named) ? named : resolve(base, named);
+}
+function designated(dir) {
+  const entry = join(dir, ".git");
+  try {
+    const seen = lstatSync(entry);
+    if (seen.isDirectory()) return entry;
+    if (seen.isFile()) return gitfileTarget(entry, dir);
+    const real = (realpathSync.native ?? realpathSync)(entry);
+    const target = statSync(real);
+    if (target.isDirectory()) return real;
+    return target.isFile() ? gitfileTarget(real, dir) : null;
+  } catch {
+    return null;
+  }
+}
+function sameNode(a, b) {
+  try {
+    const x = statSync(a, { bigint: true });
+    const y = statSync(b, { bigint: true });
+    return x.ino !== 0n && x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+function sameFolder(a, b) {
+  return sameDirectory(a, b) || sameNode(a, b);
+}
+function designates(dir, gitDir) {
+  const target = designated(dir);
+  return target !== null && sameFolder(target, gitDir);
+}
+function checkRepoAnswer(real, toplevel, gitDir) {
+  for (let dir = real; ; ) {
+    if (hasGitEntry(dir)) return designates(dir, gitDir) ? CONFIRMED : unused(dir);
+    if (sameFolder(dir, toplevel)) return CONFIRMED;
+    const up = dirname(dir);
+    if (up === dir) return { ok: false, failure: { cause: "unexpected_answer", said: null } };
+    dir = up;
+  }
+}
+function mountPointOf(stderr) {
+  const line2 = stderr.split("\n").find((text3) => text3.startsWith("fatal: not a git repository (or any ") && text3.includes(MOUNT_POINT));
+  if (line2 === void 0) return null;
+  const start2 = line2.indexOf(MOUNT_POINT) + MOUNT_POINT.length;
+  const end = line2.lastIndexOf(")");
+  return end > start2 ? line2.slice(start2, end) : null;
+}
+function ceilingEntry(entry) {
+  if (entry.length === 0 || !isAbsolute(entry)) return null;
+  const trimmed = entry.replace(/[\\/]+$/, "");
+  return trimmed.length === 0 || /^[A-Za-z]:$/.test(trimmed) ? entry : trimmed;
+}
+function spelledAlike(a, b) {
+  const norm = (p) => {
+    const abs = resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" ? abs.toLowerCase() : abs;
+  };
+  return norm(a) === norm(b);
+}
+function ceilingStopsBefore(real, dir, ceilings) {
+  if (ceilings === void 0 || ceilings.length === 0) return false;
+  const between2 = [];
+  for (let d = dirname(real); ; d = dirname(d)) {
+    between2.push(d);
+    if (d === dir || dirname(d) === d) break;
+  }
+  return ceilings.split(delimiter).map(ceilingEntry).some((ceiling) => ceiling !== null && between2.some((d) => spelledAlike(d, ceiling) || sameDirectory(d, ceiling)));
+}
+function checkNotARepoAnswer(real, stderr, probe, ceilings) {
+  if (hasGitEntry(real)) return unused(real);
+  const mount = mountPointOf(stderr);
+  for (let dir = dirname(real); dir !== real; ) {
+    if (mount !== null && (spelledAlike(dir, mount) || sameDirectory(dir, mount))) return CONFIRMED;
+    if (hasGitEntry(dir)) {
+      const seen = probe(dir);
+      if (seen.kind === "failed") return { ok: false, failure: seen.failure };
+      if (seen.kind === "stopped") return CONFIRMED;
+      if (seen.kind === "answered" && designates(dir, seen.gitDir)) return CONFIRMED;
+      return ceilingStopsBefore(real, dir, ceilings) ? CONFIRMED : unused(dir);
+    }
+    const up = dirname(dir);
+    if (up === dir) return CONFIRMED;
+    dir = up;
+  }
+  return CONFIRMED;
+}
+var CONFIRMED, MOUNT_POINT;
+var init_git_discovery = __esm({
+  "src/lib/git-discovery.ts"() {
+    init_esm_shims();
+    init_canonical_path();
+    CONFIRMED = { ok: true };
+    MOUNT_POINT = "parent up to mount point ";
+  }
+});
 function readGitState(projectRoot) {
-  if (!isGitRepo(projectRoot)) return { ...NO_GIT_STATE };
+  const layout = readRepositoryLayout(projectRoot);
+  if (layout.state === "unknown") return { ...NO_GIT_STATE, failure: { cause: layout.cause, said: layout.said, ...layout.at !== void 0 && { at: layout.at } } };
+  if (layout.state !== "repo") return { ...NO_GIT_STATE };
   const symbolic = readHeadRef(projectRoot) ?? "";
   const branch = symbolic.startsWith(BRANCH_REF_PREFIX) ? symbolic.slice(BRANCH_REF_PREFIX.length) : null;
   const head_sha = safeGit(projectRoot, ["rev-parse", "--short", "HEAD"]);
@@ -147,7 +266,8 @@ function readGitState(projectRoot) {
     available: true,
     branch,
     head_sha,
-    is_clean: status !== null ? status.length === 0 : null
+    is_clean: status !== null ? status.length === 0 : null,
+    failure: null
   };
 }
 function branchRef(branch) {
@@ -206,14 +326,14 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
       resolvePromise({ ok: false, reason: `git did not finish reading within ${limit}` });
       return;
     }
-    let settled2 = false;
+    let settled = false;
     const parts3 = [];
     let stderr = "";
     let timer;
     const decoder = new StringDecoder("utf8");
     const finish = (result) => {
-      if (settled2) return;
-      settled2 = true;
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolvePromise(result);
     };
@@ -244,7 +364,7 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
     }
     let stopReason = null;
     const stopWith = (reason) => {
-      if (stopReason !== null || settled2) return;
+      if (stopReason !== null || settled) return;
       stopReason = reason;
       clearTimeout(timer);
       killTree(child);
@@ -252,7 +372,7 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
     };
     timer = setTimeout(() => stopWith(`git did not finish reading within ${limit}`), timeoutMs);
     child.stdout?.on("data", (chunk) => {
-      if (settled2 || stopReason !== null) return;
+      if (settled || stopReason !== null) return;
       try {
         feed(decoder.write(chunk));
       } catch (error2) {
@@ -264,7 +384,7 @@ function streamGitLines(cwd2, args2, onLine, timeoutMs = GIT_SCAN_TIMEOUT_MS, in
     });
     child.on("error", (error2) => finish({ ok: false, reason: stopReason ?? `git could not run: ${error2.message}` }));
     child.on("close", (code, signal) => {
-      if (settled2) return;
+      if (settled) return;
       if (stopReason !== null) {
         finish({ ok: false, reason: stopReason });
         return;
@@ -297,14 +417,14 @@ function killTree(child) {
   }
   child.kill("SIGKILL");
 }
-function gitReadC(cwd2, args2, input) {
+function gitReadC(cwd2, args2, input, env) {
   try {
     const stdout = runGitText(args2, {
       cwd: cwd2,
       input: input ?? "",
       stdio: ["pipe", "pipe", "pipe"],
       timeout: GIT_READ_TIMEOUT_MS,
-      env: { ...process.env, LC_ALL: "C" },
+      env: env ?? { ...process.env, LC_ALL: "C" },
       windowsHide: true,
       maxBuffer: GIT_READ_MAX_BUFFER
     });
@@ -318,9 +438,7 @@ function notARepository(res) {
   return res.status === 128 && NOT_A_REPOSITORY.test(res.stderr);
 }
 function gitRepoStatus(projectRoot) {
-  const res = gitReadC(projectRoot, ["rev-parse", "--is-inside-work-tree"]);
-  if (res.ok) return res.stdout.trim() === "true" ? "repo" : "unknown";
-  return notARepository(res) ? "not_a_repo" : "unknown";
+  return readRepositoryLayout(projectRoot).state;
 }
 function isDirectory(p) {
   try {
@@ -345,22 +463,47 @@ function failureOf(res) {
 function failedLayout(res) {
   return { state: "unknown", ...failureOf(res) };
 }
+function envWithCeiling(ceiling) {
+  const env = {};
+  for (const [name2, value] of Object.entries(process.env)) {
+    if (name2.toUpperCase() !== "GIT_CEILING_DIRECTORIES" && name2.toUpperCase() !== "LC_ALL") env[name2] = value;
+  }
+  return { ...env, LC_ALL: "C", ...ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: ceiling } };
+}
+function probeFolder(from, dir) {
+  const up = dirname(dir);
+  const res = gitReadC(from, ["-C", dir, "rev-parse", "--git-dir"], void 0, envWithCeiling(up === dir ? null : up));
+  if (res.ok) {
+    const lines3 = res.stdout.replace(/\r/g, "").replace(/\n$/, "").split("\n");
+    if (lines3.length !== 1 || lines3[0].length === 0) return { kind: "failed", failure: { cause: "unexpected_answer", said: null } };
+    return { kind: "answered", gitDir: resolve(dir, lines3[0]) };
+  }
+  if (notARepository(res)) return { kind: "skipped" };
+  if (res.status === 128 && STOPS_AT_THE_FOLDER.some((words) => words.test(res.stderr))) return { kind: "stopped" };
+  return { kind: "failed", failure: failureOf(res) };
+}
+function checkedLayout(check2, layout) {
+  return check2.ok ? layout : { state: "unknown", ...check2.failure };
+}
 function readRepositoryLayout(projectRoot) {
   if (!isDirectory(projectRoot)) return { state: "unknown", cause: "folder_missing", said: null };
   const res = gitReadC(projectRoot, LAYOUT_ARGS);
-  if (!res.ok) return notARepository(res) ? { state: "not_a_repo" } : failedLayout(res);
+  const real = canonicalPath(projectRoot);
+  if (!res.ok) {
+    if (!notARepository(res)) return failedLayout(res);
+    return checkedLayout(checkNotARepoAnswer(real, res.stderr, (dir) => probeFolder(projectRoot, dir), process.env.GIT_CEILING_DIRECTORIES), { state: "not_a_repo" });
+  }
   const unexpected = { state: "unknown", cause: "unexpected_answer", said: null };
   const lines3 = res.stdout.replace(/\r/g, "").replace(/\n$/, "").split("\n");
   if (lines3.length !== 4 || lines3.some((line2) => line2.length === 0)) return unexpected;
   if (lines3[0] === "false") return { state: "unknown", cause: "no_work_tree", said: null };
   if (lines3[0] !== "true") return unexpected;
-  const real = canonicalPath(projectRoot);
   const gitDir = resolve(real, lines3[1]);
   const commonDir = resolve(real, lines3[2]);
   const toplevel = lines3[3].replace(/\\/g, "/");
   if (!isDirectory(gitDir) || !isDirectory(commonDir) || !isDirectory(toplevel)) return unexpected;
   const isWorktree = !sameDirectory(gitDir, commonDir);
-  return { state: "repo", toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null };
+  return checkedLayout(checkRepoAnswer(real, toplevel, gitDir), { state: "repo", toplevel, gitDir, commonDir, isWorktree, name: isWorktree ? basename(gitDir) : null });
 }
 function readMainWorktree(cwd2) {
   const res = gitReadC(cwd2, ["worktree", "list", "--porcelain"]);
@@ -373,7 +516,8 @@ function readMainWorktree(cwd2) {
 function headUnreadable(said3) {
   return `git could not read the last commit${said3 === null ? "" : ` \u2014 git said: "${said3}"`}`;
 }
-function headFileReader(top) {
+function headFileReader(place) {
+  const top = place.top;
   let stop2 = null;
   let born = null;
   const fail = (said3) => {
@@ -385,7 +529,7 @@ function headFileReader(top) {
     if (born === null) {
       const inside = gitReadC(top, ["rev-parse", "--is-inside-work-tree"]);
       if (!inside.ok) {
-        if (notARepository(inside)) return stop2 = { state: "absent" };
+        if (notARepository(inside) && place.state === "not_a_repo") return stop2 = { state: "absent" };
         return fail(gitSaid(inside));
       }
       if (inside.stdout.trim() !== "true") return fail("git found no work tree here");
@@ -697,13 +841,14 @@ function gitSquash(projectRoot, sourceBranch, executor = defaultGitExecutor) {
   const sha_after = getHeadSha(projectRoot, executor);
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() };
 }
-var NO_GIT_STATE, BRANCH_REF_PREFIX, GATE_READ_CONFIG, CONTENT_DIFF_FLAGS, NAME_DIFF_FLAGS, STAGED_DIFF_ARGS, UNSTAGED_DIFF_ARGS, COMMIT_PATCH_ARGS, REMOTE_NAME, GIT_SCAN_TIMEOUT_MS, STAGED_PATHS_ARGS, GIT_READ_MAX_BUFFER, NOT_A_REPOSITORY, LAYOUT_ARGS, LS_TREE_ENTRY, OBJECT_ID, INDEX_LOCK_RETRIES, INDEX_LOCK_WAIT_MS, safeGitRead, GIT_READ_TIMEOUT_MS, CAPTURED_FAILURES_MAX, CAPTURED_MESSAGE_MAX, CAPTURED_ARGS_SHOWN, failuresOfThisCall, defaultGitExecutor;
+var NO_GIT_STATE, BRANCH_REF_PREFIX, GATE_READ_CONFIG, CONTENT_DIFF_FLAGS, NAME_DIFF_FLAGS, STAGED_DIFF_ARGS, UNSTAGED_DIFF_ARGS, COMMIT_PATCH_ARGS, REMOTE_NAME, GIT_SCAN_TIMEOUT_MS, STAGED_PATHS_ARGS, GIT_READ_MAX_BUFFER, NOT_A_REPOSITORY, LAYOUT_ARGS, STOPS_AT_THE_FOLDER, LS_TREE_ENTRY, OBJECT_ID, INDEX_LOCK_RETRIES, INDEX_LOCK_WAIT_MS, safeGitRead, GIT_READ_TIMEOUT_MS, CAPTURED_FAILURES_MAX, CAPTURED_MESSAGE_MAX, CAPTURED_ARGS_SHOWN, failuresOfThisCall, defaultGitExecutor;
 var init_git = __esm({
   "src/lib/git.ts"() {
     init_esm_shims();
     init_git_launch();
     init_canonical_path();
-    NO_GIT_STATE = { available: false, branch: null, head_sha: null, is_clean: null };
+    init_git_discovery();
+    NO_GIT_STATE = { available: false, branch: null, head_sha: null, is_clean: null, failure: null };
     BRANCH_REF_PREFIX = "refs/heads/";
     GATE_READ_CONFIG = [
       "-c",
@@ -733,6 +878,15 @@ var init_git = __esm({
     GIT_READ_MAX_BUFFER = 16 * 1024 * 1024;
     NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point)/m;
     LAYOUT_ARGS = ["rev-parse", "--is-inside-work-tree", "--git-dir", "--git-common-dir", "--show-toplevel"];
+    STOPS_AT_THE_FOLDER = [
+      /^fatal: detected dubious ownership in repository at /m,
+      /^fatal: invalid gitfile format: /m,
+      /^fatal: error opening '/m,
+      /^fatal: not a git repository: /m,
+      /^fatal: gitfile does not point to a valid repository: /m,
+      /^fatal: Expected git repo version /m,
+      /^fatal: unknown repository extension/m
+    ];
     LS_TREE_ENTRY = /^\d+ (\w+) ([0-9a-f]{40,64})\t/;
     OBJECT_ID = /^[0-9a-f]{40,64}$/;
     INDEX_LOCK_RETRIES = 5;
@@ -832,31 +986,50 @@ function protectRelocatedState(projectRoot) {
   } catch {
   }
 }
-function resolveRaw(projectRoot, deps) {
-  const layout = (deps.readLayout ?? readRepositoryLayout)(projectRoot);
+function withMain(projectRoot, layout, deps) {
   if (layout.state !== "repo") return layout;
   const identity = layout.commonDir.replace(/\\/g, "/");
   const main2 = layout.isWorktree ? (deps.readMainWorktree ?? readMainWorktree)(projectRoot) : { ok: true, root: layout.toplevel };
   return { state: "repo", layout, identity, main: main2 };
 }
-function settles(r) {
-  return r.state === "not_a_repo" || r.state === "repo" && r.main.ok;
+function sameLayout(a, b) {
+  return a.isWorktree === b.isWorktree && sameDirectory(a.toplevel, b.toplevel) && sameDirectory(a.gitDir, b.gitDir) && sameDirectory(a.commonDir, b.commonDir);
+}
+function initializedHere(projectRoot, fresh) {
+  return fresh.state === "repo" && fresh.main.ok && sameDirectory(fresh.main.root, projectRoot);
+}
+function compared(projectRoot, kept) {
+  const layout = readRepositoryLayout(projectRoot);
+  if (layout.state === "unknown") return { answer: layout, keep: false };
+  if (kept?.state === "not_a_repo" && layout.state === "not_a_repo") return { answer: kept, keep: false };
+  if (kept?.state === "repo" && layout.state === "repo" && sameLayout(kept.layout, layout)) return { answer: kept, keep: false };
+  const fresh = withMain(projectRoot, layout, {});
+  if (fresh.state === "repo" && !fresh.main.ok) return { answer: fresh, keep: false };
+  if (kept === void 0) return { answer: fresh, keep: true };
+  if (kept.state === "not_a_repo" && initializedHere(projectRoot, fresh)) return { answer: fresh, keep: true };
+  return { answer: CHANGED, keep: false };
 }
 function resolution(projectRoot) {
   const key = canonicalPath(projectRoot);
   const mine = thisCall.get(key);
   if (mine !== void 0) return mine;
-  const answer2 = settled.get(key) ?? resolveRaw(projectRoot, {});
+  const { answer: answer2, keep } = compared(projectRoot, reference.get(key));
+  if (keep) reference.set(key, answer2);
   thisCall.set(key, answer2);
-  if (settles(answer2)) settled.set(key, answer2);
   return answer2;
+}
+function failureWords(failure2) {
+  if (failure2.cause !== "unused_git") return FAILURE_WORDS[failure2.cause];
+  const at = failure2.at === void 0 ? "" : ` at ${failure2.at}`;
+  return `a .git${at} that git did not use (git cannot read it, or it is not a repository)`;
 }
 function unconfirmedDetail(failure2) {
   const said3 = failure2.said === null ? "" : ` \u2014 git said: "${failure2.said}"`;
-  return `git could not confirm which repository this folder belongs to: ${FAILURE_WORDS[failure2.cause]}${said3}`;
+  return `git could not confirm which repository this folder belongs to: ${failureWords(failure2)}${said3}`;
 }
-function trustHint(cause) {
-  return cause === "not_trusted" ? [SAFE_DIRECTORY_HINT] : [];
+function failureHints(cause) {
+  const hint = cause === null ? void 0 : FAILURE_HINTS[cause];
+  return hint === void 0 ? [] : [hint];
 }
 function unconfirmed(here, failure2) {
   return { status: "unavailable", root: here, identity: null, detail: unconfirmedDetail(failure2), cause: failure2.cause };
@@ -892,7 +1065,7 @@ function worktreeInfoFor(projectRoot) {
 function unconfirmedHints(projectRoot) {
   const anchor3 = anchorFor(projectRoot);
   if (anchor3.status !== "unavailable") return [];
-  return [`\u26A0 ${anchor3.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...trustHint(anchor3.cause)];
+  return [`\u26A0 ${anchor3.detail}. Until git answers, commits, pushes, merges and rebases are refused, and no approval can be checked against the ones already used.`, ...failureHints(anchor3.cause)];
 }
 function repositoryDialogLine(projectRoot) {
   const a = anchorFor(projectRoot);
@@ -905,7 +1078,7 @@ function repositoryDialogLine(projectRoot) {
   if (a.status === "unavailable") return `Folder: ${shown4} (git could not confirm the repository)`;
   return `Repository: ${shown4}`;
 }
-var SHARED_ANCHORS, SHARED_STATE_IGNORE, settled, thisCall, NOT_A_REPOSITORY_DETAIL, FAILURE_WORDS, SAFE_DIRECTORY_HINT;
+var SHARED_ANCHORS, SHARED_STATE_IGNORE, reference, thisCall, CHANGED, NOT_A_REPOSITORY_DETAIL, FAILURE_WORDS, FAILURE_HINTS;
 var init_repo_anchor = __esm({
   "src/lib/repo-anchor.ts"() {
     init_esm_shims();
@@ -916,10 +1089,12 @@ var init_repo_anchor = __esm({
     SHARED_ANCHORS = ["audit.log", "approvals-seen.json", "approvals-seen.json.tmp", "reports/"];
     SHARED_STATE_IGNORE = `${[...SHARED_ANCHORS, ".gitignore"].join("\n")}
 `;
-    settled = /* @__PURE__ */ new Map();
+    reference = /* @__PURE__ */ new Map();
     thisCall = callMemo();
+    CHANGED = { state: "unknown", cause: "repository_changed", said: null };
     NOT_A_REPOSITORY_DETAIL = "not a git repository \u2014 no repository identity exists, so the shared anchors stay at the project root";
     FAILURE_WORDS = {
+      repository_changed: "the repository this folder belongs to changed since the server started; restart Claude Code to use the new one",
       git_failed: "git failed",
       git_missing: "git could not be started (is it installed and on the PATH?)",
       folder_missing: "the folder does not exist",
@@ -927,7 +1102,11 @@ var init_repo_anchor = __esm({
       no_work_tree: "git found no work tree here (a bare repository, or a folder inside .git)",
       unexpected_answer: "git answered in a form RSCT cannot read"
     };
-    SAFE_DIRECTORY_HINT = "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner.";
+    FAILURE_HINTS = {
+      not_trusted: "git refuses a folder that another user owns: add the folder git names to git's safe.directory only if you trust its owner.",
+      unused_git: "git passed over the .git named above: check whether that folder should be a repository and whether git can read it.",
+      repository_changed: "RSCT keeps the repository it found first for the whole session: it refuses until git answers as it did then, or until Claude Code restarts."
+    };
   }
 });
 function auditFields(audit) {
@@ -3166,14 +3345,14 @@ var init_contract_facts = __esm({
 function governanceGitEnv(base, ceiling, platform = process.platform) {
   const windows = platform === "win32";
   const userCeiling = windows ? Object.entries(base).find(([name2]) => name2.toUpperCase() === "GIT_CEILING_DIRECTORIES")?.[1] : base.GIT_CEILING_DIRECTORIES;
-  const delimiter = (windows ? win32 : posix).delimiter;
+  const delimiter2 = (windows ? win32 : posix).delimiter;
   const pinned = {
     GIT_TERMINAL_PROMPT: "0",
     GCM_INTERACTIVE: "never",
     SSH_ASKPASS_REQUIRE: "never",
     GIT_NO_LAZY_FETCH: "1",
     LC_ALL: "C",
-    ...ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: userCeiling ? `${ceiling}${delimiter}${userCeiling}` : ceiling }
+    ...ceiling === null ? {} : { GIT_CEILING_DIRECTORIES: userCeiling ? `${ceiling}${delimiter2}${userCeiling}` : ceiling }
   };
   const env = { ...base };
   for (const name2 of Object.keys(env)) {
@@ -3208,13 +3387,6 @@ function governanceGitResult(r) {
   }
   const exitCode = typeof r.status === "number" ? r.status : -1;
   return { ok: exitCode === 0, stdout: r.stdout, stderr, exitCode, missingGit: false };
-}
-function hasGitEntry(dir) {
-  try {
-    return lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== void 0;
-  } catch {
-    return true;
-  }
 }
 function governanceCeiling(top) {
   if (top === null) return null;
@@ -3556,6 +3728,7 @@ var init_governance_source = __esm({
     init_esm_shims();
     init_contract_facts();
     init_git_launch();
+    init_git_discovery();
     init_notion_store();
     init_universe();
     init_universe_content();
@@ -3663,17 +3836,17 @@ function nodeTransport(target, plan) {
   if (target.protocol === "http:" && plan.kind === "proxy") throw new Error("a plain http target is never sent through a proxy");
   const client = target.protocol === "http:" ? http : https;
   let agent;
-  return (req) => new Promise((resolve22, reject2) => {
+  return (req) => new Promise((resolve23, reject2) => {
     agent ??= target.protocol === "http:" ? new http.Agent({ keepAlive: true }) : new https.Agent({
       keepAlive: true,
       rejectUnauthorized: true,
       ca: caBundle(),
       ...plan.kind === "proxy" ? { proxyEnv: { HTTPS_PROXY: plan.url } } : {}
     });
-    let settled2 = false;
+    let settled = false;
     const settle2 = (done) => {
-      if (settled2) return;
-      settled2 = true;
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       req.signal.removeEventListener("abort", onAbort);
       done();
@@ -3696,7 +3869,7 @@ function nodeTransport(target, plan) {
           }
           chunks.push(c);
         });
-        res.on("end", () => settle2(() => resolve22({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
+        res.on("end", () => settle2(() => resolve23({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })));
         res.on("error", (err2) => settle2(() => reject2(err2)));
       }
     );
@@ -3842,7 +4015,7 @@ var init_notion_api = __esm({
           this.active++;
           return;
         }
-        await new Promise((resolve22) => this.waiting.push(resolve22));
+        await new Promise((resolve23) => this.waiting.push(resolve23));
       }
       release() {
         const next = this.waiting.shift();
@@ -8818,9 +8991,9 @@ function readHidden(input, prompt, text3, allowed = /^[A-Za-z0-9_]$/) {
 async function askLine(io, text3) {
   const rl = createInterface({ input: io.stdin, output: io.stderr, terminal: false });
   try {
-    return await new Promise((resolve22) => {
-      rl.once("close", () => resolve22(null));
-      rl.question(text3).then(resolve22, () => resolve22(null));
+    return await new Promise((resolve23) => {
+      rl.once("close", () => resolve23(null));
+      rl.question(text3).then(resolve23, () => resolve23(null));
     });
   } finally {
     rl.close();
@@ -27153,7 +27326,7 @@ function isRef(value) {
 function cloneIssues(issues) {
   return issues.map((iss) => iss.path ? { ...iss, path: iss.path.slice() } : { ...iss });
 }
-function isRecursive(inst, stack, resolve22) {
+function isRecursive(inst, stack, resolve23) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -33012,7 +33185,7 @@ var init_protocol = __esm({
               return;
             }
             const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-            await new Promise((resolve22) => setTimeout(resolve22, pollInterval));
+            await new Promise((resolve23) => setTimeout(resolve23, pollInterval));
             options?.signal?.throwIfAborted();
           }
         } catch (error2) {
@@ -33029,7 +33202,7 @@ var init_protocol = __esm({
        */
       request(request, resultSchema, options) {
         const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-        return new Promise((resolve22, reject2) => {
+        return new Promise((resolve23, reject2) => {
           const earlyReject = (error2) => {
             reject2(error2);
           };
@@ -33107,7 +33280,7 @@ var init_protocol = __esm({
               if (!parseResult.success) {
                 reject2(parseResult.error);
               } else {
-                resolve22(parseResult.data);
+                resolve23(parseResult.data);
               }
             } catch (error2) {
               reject2(error2);
@@ -33369,12 +33542,12 @@ var init_protocol = __esm({
           }
         } catch {
         }
-        return new Promise((resolve22, reject2) => {
+        return new Promise((resolve23, reject2) => {
           if (signal.aborted) {
             reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
             return;
           }
-          const timeoutId = setTimeout(resolve22, interval);
+          const timeoutId = setTimeout(resolve23, interval);
           signal.addEventListener("abort", () => {
             clearTimeout(timeoutId);
             reject2(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -36400,7 +36573,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve22.call(this, root, ref);
+      let _sch = resolve23.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a4 = root.localRefs) === null || _a4 === void 0 ? void 0 : _a4[ref];
         const { schemaId } = this.opts;
@@ -36427,7 +36600,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve22(root, ref) {
+    function resolve23(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -37291,7 +37464,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve22(baseURI, relativeURI, options) {
+    function resolve23(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -37682,7 +37855,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize: normalize2,
-      resolve: resolve22,
+      resolve: resolve23,
       resolveComponent,
       equal,
       serialize: serialize2,
@@ -41478,12 +41651,12 @@ var init_stdio2 = __esm({
         this.onclose?.();
       }
       send(message) {
-        return new Promise((resolve22) => {
+        return new Promise((resolve23) => {
           const json = serializeMessage(message);
           if (this._stdout.write(json)) {
-            resolve22();
+            resolve23();
           } else {
-            this._stdout.once("drain", resolve22);
+            this._stdout.once("drain", resolve23);
           }
         });
       }
@@ -43483,7 +43656,7 @@ var require_thread_stream = __commonJS({
     var { version: version3 } = require_package();
     var { EventEmitter } = __require("events");
     var { Worker } = __require("worker_threads");
-    var { join: join64 } = __require("path");
+    var { join: join65 } = __require("path");
     var { pathToFileURL } = __require("url");
     var { wait } = require_wait();
     var {
@@ -43526,7 +43699,7 @@ var require_thread_stream = __commonJS({
     function createWorker(stream, opts) {
       const { filename, workerData } = opts;
       const bundlerOverrides = "__bundlerPathsOverrides" in globalThis ? globalThis.__bundlerPathsOverrides : {};
-      const toExecute = bundlerOverrides["thread-stream-worker"] || join64(__dirname$1, "lib", "worker.js");
+      const toExecute = bundlerOverrides["thread-stream-worker"] || join65(__dirname$1, "lib", "worker.js");
       const worker = new Worker(toExecute, {
         ...opts.workerOpts,
         trackUnmanagedFds: false,
@@ -43929,7 +44102,7 @@ var require_transport = __commonJS({
     init_esm_shims();
     var { createRequire } = __require("module");
     var getCallers = require_caller();
-    var { join: join64, isAbsolute: isAbsolute13, sep: sep6 } = __require("path");
+    var { join: join65, isAbsolute: isAbsolute14, sep: sep6 } = __require("path");
     var sleep = require_atomic_sleep();
     var onExit = require_on_exit_leak_free();
     var ThreadStream = require_thread_stream();
@@ -43992,7 +44165,7 @@ var require_transport = __commonJS({
         throw new Error("only one of target or targets can be specified");
       }
       if (targets) {
-        target = bundlerOverrides["pino-worker"] || join64(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join65(__dirname$1, "worker.js");
         options.targets = targets.filter((dest) => dest.target).map((dest) => {
           return {
             ...dest,
@@ -44010,7 +44183,7 @@ var require_transport = __commonJS({
           });
         });
       } else if (pipeline) {
-        target = bundlerOverrides["pino-worker"] || join64(__dirname$1, "worker.js");
+        target = bundlerOverrides["pino-worker"] || join65(__dirname$1, "worker.js");
         options.pipelines = [pipeline.map((dest) => {
           return {
             ...dest,
@@ -44028,11 +44201,11 @@ var require_transport = __commonJS({
       return buildStream(fixTarget(target), options, worker, sync);
       function fixTarget(origin) {
         origin = bundlerOverrides[origin] || origin;
-        if (isAbsolute13(origin) || origin.indexOf("file://") === 0) {
+        if (isAbsolute14(origin) || origin.indexOf("file://") === 0) {
           return origin;
         }
         if (origin === "pino/file") {
-          return join64(__dirname$1, "..", "file.js");
+          return join65(__dirname$1, "..", "file.js");
         }
         let fixTarget2;
         for (const filePath of callers) {
@@ -45022,7 +45195,7 @@ var require_safe_stable_stringify = __commonJS({
               return circularValue;
             }
             let res = "";
-            let join64 = ",";
+            let join65 = ",";
             const originalIndentation = indentation;
             if (Array.isArray(value)) {
               if (value.length === 0) {
@@ -45036,7 +45209,7 @@ var require_safe_stable_stringify = __commonJS({
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join64 = `,
+                join65 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -45044,13 +45217,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join64;
+                res += join65;
               }
               const tmp = stringifyFnReplacer(String(i2), value, stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join64}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join65}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -45071,7 +45244,7 @@ ${originalIndentation}`;
             let separator = "";
             if (spacer !== "") {
               indentation += spacer;
-              join64 = `,
+              join65 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -45085,13 +45258,13 @@ ${indentation}`;
               const tmp = stringifyFnReplacer(key2, value, stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join64;
+                separator = join65;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...":${whitespace}"${getItemCount(removedKeys)} not stringified"`;
-              separator = join64;
+              separator = join65;
             }
             if (spacer !== "" && separator.length > 1) {
               res = `
@@ -45132,7 +45305,7 @@ ${originalIndentation}`;
             }
             const originalIndentation = indentation;
             let res = "";
-            let join64 = ",";
+            let join65 = ",";
             if (Array.isArray(value)) {
               if (value.length === 0) {
                 return "[]";
@@ -45145,7 +45318,7 @@ ${originalIndentation}`;
                 indentation += spacer;
                 res += `
 ${indentation}`;
-                join64 = `,
+                join65 = `,
 ${indentation}`;
               }
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
@@ -45153,13 +45326,13 @@ ${indentation}`;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
                 res += tmp2 !== void 0 ? tmp2 : "null";
-                res += join64;
+                res += join65;
               }
               const tmp = stringifyArrayReplacer(String(i2), value[i2], stack, replacer, spacer, indentation);
               res += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res += `${join64}"... ${getItemCount(removedKeys)} not stringified"`;
+                res += `${join65}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               if (spacer !== "") {
                 res += `
@@ -45172,7 +45345,7 @@ ${originalIndentation}`;
             let whitespace = "";
             if (spacer !== "") {
               indentation += spacer;
-              join64 = `,
+              join65 = `,
 ${indentation}`;
               whitespace = " ";
             }
@@ -45181,7 +45354,7 @@ ${indentation}`;
               const tmp = stringifyArrayReplacer(key2, value[key2], stack, replacer, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}:${whitespace}${tmp}`;
-                separator = join64;
+                separator = join65;
               }
             }
             if (spacer !== "" && separator.length > 1) {
@@ -45239,20 +45412,20 @@ ${originalIndentation}`;
               indentation += spacer;
               let res2 = `
 ${indentation}`;
-              const join65 = `,
+              const join66 = `,
 ${indentation}`;
               const maximumValuesToStringify = Math.min(value.length, maximumBreadth);
               let i2 = 0;
               for (; i2 < maximumValuesToStringify - 1; i2++) {
                 const tmp2 = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
                 res2 += tmp2 !== void 0 ? tmp2 : "null";
-                res2 += join65;
+                res2 += join66;
               }
               const tmp = stringifyIndent(String(i2), value[i2], stack, spacer, indentation);
               res2 += tmp !== void 0 ? tmp : "null";
               if (value.length - 1 > maximumBreadth) {
                 const removedKeys = value.length - maximumBreadth - 1;
-                res2 += `${join65}"... ${getItemCount(removedKeys)} not stringified"`;
+                res2 += `${join66}"... ${getItemCount(removedKeys)} not stringified"`;
               }
               res2 += `
 ${originalIndentation}`;
@@ -45268,16 +45441,16 @@ ${originalIndentation}`;
               return '"[Object]"';
             }
             indentation += spacer;
-            const join64 = `,
+            const join65 = `,
 ${indentation}`;
             let res = "";
             let separator = "";
             let maximumPropertiesToStringify = Math.min(keyLength, maximumBreadth);
             if (isTypedArrayWithEntries(value)) {
-              res += stringifyTypedArray(value, join64, maximumBreadth);
+              res += stringifyTypedArray(value, join65, maximumBreadth);
               keys = keys.slice(value.length);
               maximumPropertiesToStringify -= value.length;
-              separator = join64;
+              separator = join65;
             }
             if (deterministic) {
               keys = sort(keys, comparator);
@@ -45288,13 +45461,13 @@ ${indentation}`;
               const tmp = stringifyIndent(key2, value[key2], stack, spacer, indentation);
               if (tmp !== void 0) {
                 res += `${separator}${strEscape(key2)}: ${tmp}`;
-                separator = join64;
+                separator = join65;
               }
             }
             if (keyLength > maximumBreadth) {
               const removedKeys = keyLength - maximumBreadth;
               res += `${separator}"...": "${getItemCount(removedKeys)} not stringified"`;
-              separator = join64;
+              separator = join65;
             }
             if (separator !== "") {
               res = `
@@ -46308,7 +46481,7 @@ function effectiveAuditor(projectRoot, readHead2 = headFileReader) {
   const place = worktreeTopOf(projectRoot);
   if (place.state === "unknown") return assumedOn(unconfirmedDetail(place));
   const top = place.top;
-  const atHead = readHead2(top);
+  const atHead = readHead2(place);
   const found = [];
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const file = join(dir, ".rsct.json");
@@ -51758,7 +51931,7 @@ function anchorHints(projectRoot, auditConfig) {
   const hints = [];
   const anchor3 = anchorFor(projectRoot);
   if (anchor3.detail !== null && anchor3.status !== "not-applicable") {
-    hints.push(`\u2139 ${anchor3.detail}`, ...trustHint(anchor3.cause));
+    hints.push(`\u2139 ${anchor3.detail}`, ...failureHints(anchor3.cause));
   }
   const decision = decideAuditPath(projectRoot, auditConfig);
   if (decision.escaped !== null) {
@@ -53313,6 +53486,7 @@ async function checkBranchHandler(rawInput) {
   const { list, source } = effectiveProtectedList(resolution2.config ?? void 0);
   const branch = input.branch ?? git2.branch;
   const in_git_repo = git2.available;
+  const unconfirmed2 = git2.failure;
   const is_protected = isProtectedBranch(branch, list);
   return {
     rsct_installed: resolution2.rsct_installed,
@@ -53326,7 +53500,8 @@ async function checkBranchHandler(rawInput) {
       in_git_repo,
       branch,
       is_protected,
-      explicitBranch: input.branch !== void 0
+      explicitBranch: input.branch !== void 0,
+      unconfirmed: unconfirmed2
     })
   };
 }
@@ -53338,6 +53513,10 @@ function buildHints6(input) {
     );
   }
   if (!input.in_git_repo && !input.explicitBranch) {
+    if (input.unconfirmed !== null) {
+      hints.push(`${unconfirmedDetail(input.unconfirmed)} \u2014 branch protection cannot be evaluated against a live HEAD. Pass \`branch\` explicitly for a what-if check.`, ...failureHints(input.unconfirmed.cause));
+      return hints;
+    }
     hints.push(
       "Not inside a git repository \u2014 branch protection cannot be evaluated against a live HEAD. Pass `branch` explicitly for a what-if check."
     );
@@ -53365,6 +53544,7 @@ var init_check_branch = __esm({
     init_v3();
     init_project_root();
     init_git();
+    init_repo_anchor();
     init_branch_protection();
     checkBranchInputSchema = external_exports.object({
       project_root: external_exports.string().optional().describe("Optional absolute path to override project root detection. The SHARED anchors (audit log, approval anti-reuse store) resolve at the GIT REPOSITORY this path sits in, not at the path itself \u2014 a subdirectory cannot present its own budget, lock or history for commits that land in the parent."),
@@ -53460,6 +53640,7 @@ async function checkSecretsHandler(rawInput) {
     hints: buildHints7({
       rsct_installed: resolution2.rsct_installed,
       in_git_repo: git2.available,
+      unconfirmed: git2.failure,
       diff_present: diffPresent,
       read_error: readError,
       findings_count: findings.length,
@@ -53479,7 +53660,9 @@ function buildHints7(input) {
       "No .rsct.json \u2014 running secrets scan with framework default patterns only."
     );
   }
-  if (!input.in_git_repo && !input.diff_present) {
+  if (!input.in_git_repo && !input.diff_present && input.unconfirmed !== null) {
+    hints.push(`${unconfirmedDetail(input.unconfirmed)} \u2014 nothing was scanned. Pass \`diff_override\` for what-if checks.`, ...failureHints(input.unconfirmed.cause));
+  } else if (!input.in_git_repo && !input.diff_present) {
     hints.push(
       "Not inside a git repository \u2014 secrets scan returned empty. Pass `diff_override` for what-if checks."
     );
@@ -53505,6 +53688,7 @@ var init_check_secrets = __esm({
     init_v3();
     init_project_root();
     init_git();
+    init_repo_anchor();
     init_secrets();
     init_staged_scan();
     checkSecretsInputSchema = external_exports.object({
@@ -64435,8 +64619,8 @@ ${JSON.stringify(symbolNames, null, 2)}`);
         var moduleRtn;
         var Module = moduleArg;
         var readyPromiseResolve, readyPromiseReject;
-        var readyPromise = new Promise((resolve22, reject2) => {
-          readyPromiseResolve = resolve22;
+        var readyPromise = new Promise((resolve23, reject2) => {
+          readyPromiseResolve = resolve23;
           readyPromiseReject = reject2;
         });
         var ENVIRONMENT_IS_WEB = typeof window == "object";
@@ -64518,13 +64702,13 @@ ${JSON.stringify(symbolNames, null, 2)}`);
             }
             readAsync = /* @__PURE__ */ __name(async (url) => {
               if (isFileURI(url)) {
-                return new Promise((resolve22, reject2) => {
+                return new Promise((resolve23, reject2) => {
                   var xhr = new XMLHttpRequest();
                   xhr.open("GET", url, true);
                   xhr.responseType = "arraybuffer";
                   xhr.onload = () => {
                     if (xhr.status == 200 || xhr.status == 0 && xhr.response) {
-                      resolve22(xhr.response);
+                      resolve23(xhr.response);
                       return;
                     }
                     reject2(xhr.status);
@@ -64747,10 +64931,10 @@ ${JSON.stringify(symbolNames, null, 2)}`);
           __name(receiveInstantiationResult, "receiveInstantiationResult");
           var info2 = getWasmImports();
           if (Module["instantiateWasm"]) {
-            return new Promise((resolve22, reject2) => {
+            return new Promise((resolve23, reject2) => {
               Module["instantiateWasm"](info2, (mod, inst) => {
                 receiveInstance(mod, inst);
-                resolve22(mod.exports);
+                resolve23(mod.exports);
               });
             });
           }
@@ -66699,7 +66883,7 @@ function collectSymbols(root) {
   const scopes = [];
   const shadowsValue = (name2) => scopes.some((scope2) => scope2.values.has(name2));
   const shadowsType = (name2) => scopes.some((scope2) => scope2.types.has(name2));
-  const reference = (name2, index) => {
+  const reference2 = (name2, index) => {
     if (COMMONJS_NAMES.has(name2)) flags2.commonJs = true;
     references.push({ name: name2, owner: ownerAt(owners, index) });
   };
@@ -66832,14 +67016,14 @@ function collectSymbols(root) {
       if (parentType === "member_expression" && field === "object" || parentType === "nested_type_identifier") return 0;
       const start2 = cursor2.startIndex;
       const name2 = cursor2.nodeText;
-      if (!nameSites.has(start2) && !shadowsValue(name2)) reference(name2, start2);
+      if (!nameSites.has(start2) && !shadowsValue(name2)) reference2(name2, start2);
       return 0;
     }
     if (type === "type_identifier") {
       if (parentType === "nested_type_identifier") return 0;
       const start2 = cursor2.startIndex;
       const name2 = cursor2.nodeText;
-      if (!nameSites.has(start2) && !shadowsType(name2)) reference(name2, start2);
+      if (!nameSites.has(start2) && !shadowsType(name2)) reference2(name2, start2);
       return 0;
     }
     let pushed = 0;
@@ -67865,8 +68049,8 @@ function createModuleResolver(args2) {
       if (typeof options.jsxImportSource === "string") settings.jsxImportSource = options.jsxImportSource;
     }
     if (Array.isArray(config2.references)) {
-      for (const reference of config2.references) {
-        const target = isRecord(reference) && typeof reference.path === "string" ? extendsTarget(rel, reference.path) : null;
+      for (const reference2 of config2.references) {
+        const target = isRecord(reference2) && typeof reference2.path === "string" ? extendsTarget(rel, reference2.path) : null;
         const referenced = target ? settingsOf(target, depth + 1) : null;
         if (!referenced) continue;
         if (settings.paths === null && referenced.paths) {
@@ -67967,7 +68151,7 @@ function createModuleResolver(args2) {
     }
     return [...files];
   };
-  const resolve22 = (fromRel, specifier) => {
+  const resolve23 = (fromRel, specifier) => {
     const { path: path2, query } = splitQuery(specifier);
     if (path2.startsWith(".")) {
       const files = filesAt(fromRel, path2);
@@ -68053,7 +68237,7 @@ function createModuleResolver(args2) {
     const source = settingsFor(fromRel)?.jsxImportSource;
     return source ? [`${source}/jsx-runtime`, `${source}/jsx-dev-runtime`] : [];
   };
-  return { resolve: resolve22, prefixFiles, jsxFactories, jsxRuntimes };
+  return { resolve: resolve23, prefixFiles, jsxFactories, jsxRuntimes };
 }
 var DEPENDENCY_FIELDS, ASSET_EXTENSIONS, RUNTIME_SUFFIX, PACKAGE_ENTRY_FIELDS, CONFIG_NAMES, MAX_EXTENDS_DEPTH, BUILTINS;
 var init_module_resolution = __esm({
@@ -68389,7 +68573,7 @@ function aliasesOf(path2, exposures, reexports) {
   return { aliases, nested };
 }
 function citeUses(citations, file, symbols, local) {
-  for (const reference of symbols.references) if (reference.name === local) citations.push({ file, owner: reference.owner });
+  for (const reference2 of symbols.references) if (reference2.name === local) citations.push({ file, owner: reference2.owner });
   for (const use of symbols.memberUses) if (use.object === local) citations.push({ file, owner: use.owner });
 }
 function citeMember(citations, file, symbols, local, member) {
@@ -71479,8 +71663,9 @@ function textOrNull2(path2) {
 function memoryUnreadable(because) {
   return { unreadable: `the project memory switch could not be read, because ${because}, so the memory files this commit carries cannot be listed \u2014 the commit is refused rather than let through unchecked; retry, or the developer commits this by hand in their own terminal` };
 }
-function memorySwitches(top) {
-  const readHead2 = headFileReader(top);
+function memorySwitches(place) {
+  const top = place.top;
+  const readHead2 = headFileReader(place);
   const known = /* @__PURE__ */ new Map();
   const on = (text3) => text3 !== null && remembers(text3) !== null;
   const read2 = (dir) => {
@@ -71502,7 +71687,7 @@ function committedMemory(projectRoot, paths) {
   if (listed3 !== null && documents.length === 0) return { files: [], offByHand: false };
   const where = worktreeTopOf(projectRoot);
   if (where.state === "unknown") return memoryUnreadable(unconfirmedDetail(where));
-  const switches = memorySwitches(where.top);
+  const switches = memorySwitches(where);
   const session = switches(projectRoot);
   if ("unreadable" in session) return session;
   if (listed3 === null) return session.copy || session.head ? null : { files: [], offByHand: false };
@@ -71586,7 +71771,7 @@ function settingsBaseline(projectRoot, config2) {
 function settingsAtHead(projectRoot) {
   const where = worktreeTopOf(projectRoot);
   if (where.state === "unknown") return { state: "failed", said: where.said };
-  return headFileReader(where.top)(relative(where.top, join(projectRoot, SETTINGS_REL_PATH)).replace(/\\/g, "/"));
+  return headFileReader(where)(relative(where.top, join(projectRoot, SETTINGS_REL_PATH)).replace(/\\/g, "/"));
 }
 async function requestCommitHandler(rawInput, internal = {}) {
   const input = requestCommitInputSchema.parse(rawInput ?? {});
@@ -73126,7 +73311,7 @@ function headLists(projectRoot) {
   const where = worktreeTopOf(projectRoot);
   if (where.state === "unknown") return { ok: false, reason: unconfirmedDetail(where) };
   const top = where.top;
-  const readHead2 = headFileReader(top);
+  const readHead2 = headFileReader(where);
   const lists = [];
   for (let dir = canonicalPath(projectRoot); ; dir = dirname(dir)) {
     const head = readHead2(relative(top, join(dir, ".rsct.json")).replace(/\\/g, "/"));
