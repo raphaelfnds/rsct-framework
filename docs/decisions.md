@@ -7167,6 +7167,88 @@ call in the server; the uninstall stops with `UNUSED_GIT`; the setup reads the s
 Phase 1.10 run from a file. One table of `.git` cases (`mcp-server/tests/bash/lib/passed-over-cases.ts`) runs on the
 server and on the prompt copies.
 
+### ADR-072 — Four duplicated blocks fold into one each; the rest of #173 stays as it is (#173)
+
+**Status**: active. Internal consolidation: no tool answer, audit line or hook bundle changes.
+**Tags**: duplication, refactor, audit, measurement
+
+**Context**: #173 listed code written in more than one place, measured on 2.27.2, and asked for a new measurement, a
+choice of the groups worth folding, one group per change, and no refusal that turns into a pass or loses its reason,
+hints or audit fields. The universe discovery lists it also named were fixed in #211; the probe of `06-universe.md`
+Phase 1 is another list and did not change. Two measurements, kept apart because they count different things:
+- By hand (the issue, 2.27.2): about 600 lines of real duplication, blocks with the same behaviour, in 40,507 lines
+  and 137 files.
+- By a detector, MEASURED 2027-01-01 on `a547bc4` (Linux): 1,853 of 42,697 counted lines (4.3%), in 198 files of
+  57,713 lines. Method, to run again: every `.ts` under `mcp-server/src`; each line trimmed and its inner whitespace
+  collapsed; lines that are empty or start with `import `, `export {`, `//`, `}`, `)` or `]` are not counted; a
+  counted line is duplicated when it falls in a run of 6 consecutive counted lines whose text appears at least twice
+  in `src`, in the same file or another. Most of it is the same shape with different behaviour, not duplication in
+  the issue's sense. After this change (MEASURED 2027-01-02): 1,730 of 42,667 (4.1%), in 199 files of 57,690 lines.
+- The outside sees two texts, and both show key order: a tool's answer (`JSON.stringify(result, null, 2)` in
+  `server.ts`) and an audit line (`JSON.stringify` in `audit-log.ts`). The tests before this change read field by
+  field: `toEqual` ignores key order, `AuditEntry` takes any key, and the repository has no snapshot.
+
+**Decision**: four groups fold, each in its own commit, after a commit that only adds tests pinning their text:
+- The `pre_merge_ack` refusal audit payload, identical in `rsct_request_merge`, `_push` and `_rebase`, is built by
+  `preMergeAckAuditPayload` in `lib/pre-merge-ack.ts`: the same keys in the same order, `failing` only when the
+  checklist is incomplete, `files_unswept` only when paths were left unswept.
+- The parser setup and teardown of `scanSymbols` and `scanTree` (`lib/comment-sweep/tree-engine.ts`) is one local
+  function that hands the tree to a synchronous reader: the same failure reasons in the same order, the tree freed
+  before the parser.
+- The `project` block of `rsct_status` and `rsct_load_context`, type and value, comes from `lib/project-block.ts`, in
+  the same place of both answers.
+- The failure result of `gitMerge`, `gitRebase` and `gitSquash` (`lib/git.ts`), identical in the three, is built by
+  the local `mutationFailed`: the same fields in the same order (`ok`, `sha_before`, `sha_after`, then `stderr`,
+  `stdout` and `error` when git gave them), `stderr` and `stdout` trimmed, `error` as it came, and no git call after
+  the failure.
+The pins (`tests/unit/pre-merge-ack-audit-pin.test.ts`, `tree-engine-lifecycle-pin.test.ts`,
+`project-block-pin.test.ts`, `git-mutation-failure-pin.test.ts`) compare `JSON.stringify` of what came out with an
+object literal written in the expected key order, the values that vary per run injected. The `git.ts` pin also reads
+the `mutation_failed` audit line and reason of `rsct_request_merge` and `rsct_request_rebase`, where `error` wins over
+`stderr`. Each pin names the mutation it catches and failed against it, before the fold and again after it; none
+changed after its commit. Three of the groups reach no hook bundle. `lib/git.ts` is read by six of the seven, but none
+of them uses the three functions, so the build drops them with the helper: the tracked `dist/scripts/*.js` are
+byte-identical to the base (compared with `cmp`), and the helper appears only in `dist/index.js`. The bundle
+sourcemaps, which carry the text of `git.ts`, are not tracked (`mcp-server/.gitignore`) nor shipped (ADR-026; the
+installer copies the `files` of `package.json` from the source tree).
+
+**Stays as it is**, by class:
+- Different behaviour, not the same code written twice: the audit log readers (`\r` handled three ways, `trim` in
+  some, the anti-reuse reader resolves its path with `decideAuditPath`, the failure values differ); the failure
+  results of `gitPush` (another field order, no SHAs) and `gitCommit` (no `stdout`); the preambles of the `request-*`
+  tools (commit puts the install advisory first; rebase evaluates it, which writes an audit entry, after the
+  checklist); the `reject` helper of each `request-*` tool (different answer shapes); their `Internal` types;
+  `bufferOrStringToString` (the `os-dialog` copy takes `null`); the word lists of `personas.ts` and `classify-task.ts`
+  (different purposes).
+- By the rule of this change (the code of a hook bundle or a key order would change): the `settings-write-guard`
+  preamble; `q()` and the constants of `cmd-reading` and `cmd-strict` (terminal guard, which needs the full cycle);
+  `plan_token_invalid` and the failed reservation in `rsct_request_commit` (they write another key order or other
+  fields).
+- Left out for extra care: the refusals of `rsct_request_commit` for the message check, a task run alone that is not
+  approved, the staged comment sweep, staged dead code and a refused dialog, and the 4 early exits of
+  `rsct_phase_verification_start`: the commit gate and the start of V are the most sensitive points.
+- Not worth it in this change: the other refusal literals of the issue's first group (`rsct_phase_code_start`,
+  `phase-machine`, `rsct_phase_verification_complete`, `rsct_capture_issue`, `rsct_plan_authorize`,
+  `rsct_phase_abandon`, `lib/run-alone`); `TIER_VALUES` in three tools (the only shared list, `AUDITOR_TIERS`, means
+  the auditor's tiers); the installers' one-liner (about 5 lines, no test reaches its callers).
+
+**Direction**: unchanged. No guard, gate, question, answer or audit line changes.
+
+**Alternatives considered**:
+- Folding the refusal objects of the first group through `rejectWith` and its kin: their key order was not pinned by
+  any test, and they sit at the commit gate; left out for extra care.
+- Leaving the `git.ts` fold out because six bundle sourcemaps carry the text of `git.ts`, so any edit changes them:
+  the maps are neither tracked nor shipped, so only the tracked `.js` count, and those did not change.
+- Proving "no change" by reading the diff only: a key order, an extra field or a hint would pass unseen.
+- A comparison script outside the repository: it would not stay, and would run on one system, outside the test
+  sandbox.
+
+**Not measured, by name**: real WSL (the CI simulates it); the branch of the parser setup where a parse returns no
+tree (no test source produces it); Windows and macOS on a local machine (the CI runs them).
+
+**Consequences**: one new file in `src/lib`, one local function in `lib/git.ts` and four pin test files. zod and JSON
+Schema written twice stay (ADR-043).
+
 ## Anti-decisions (tried, rejected, do not retry)
 
 ### AD-001 — Do not detect stale comments by diff heuristic
