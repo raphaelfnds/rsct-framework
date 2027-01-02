@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Language, Parser, type Node, type TreeCursor } from 'web-tree-sitter'
+import { Language, Parser, type Node, type Tree, type TreeCursor } from 'web-tree-sitter'
 
 export type TreeLanguage = 'javascript' | 'typescript' | 'tsx' | 'java' | 'python' | 'php' | 'css'
 
@@ -828,11 +828,14 @@ function collectSymbols(root: Node): TreeSymbols {
   }
 }
 
-export async function scanSymbols(
+type ParseFailure = Extract<TreeScan, { ok: false }>
+
+async function withParsedTree<R>(
   language: TreeLanguage,
   source: string,
-  grammarsDir: string | null = locateGrammarsDir(),
-): Promise<TreeSymbolScan> {
+  grammarsDir: string | null,
+  read: (tree: Tree) => R,
+): Promise<R | ParseFailure> {
   if (!grammarsDir) return { ok: false, reason: 'engine_unavailable' }
   if (!(await initRuntime(grammarsDir))) return { ok: false, reason: 'engine_unavailable' }
   const lang = await loadLanguage(grammarsDir, language)
@@ -844,7 +847,7 @@ export async function scanSymbols(
     if (!tree) return { ok: false, reason: 'engine_unavailable' }
     try {
       if (tree.rootNode.hasError) return { ok: false, reason: 'parse_error' }
-      return { ok: true, symbols: collectSymbols(tree.rootNode) }
+      return read(tree)
     } finally {
       tree.delete()
     }
@@ -853,48 +856,44 @@ export async function scanSymbols(
   }
 }
 
+export async function scanSymbols(
+  language: TreeLanguage,
+  source: string,
+  grammarsDir: string | null = locateGrammarsDir(),
+): Promise<TreeSymbolScan> {
+  return withParsedTree<TreeSymbolScan>(language, source, grammarsDir, (tree) => ({
+    ok: true,
+    symbols: collectSymbols(tree.rootNode),
+  }))
+}
+
 export async function scanTree(
   language: TreeLanguage,
   source: string,
   grammarsDir: string | null = locateGrammarsDir(),
 ): Promise<TreeScan> {
-  if (!grammarsDir) return { ok: false, reason: 'engine_unavailable' }
-  if (!(await initRuntime(grammarsDir))) return { ok: false, reason: 'engine_unavailable' }
-  const lang = await loadLanguage(grammarsDir, language)
-  if (!lang) return { ok: false, reason: 'engine_unavailable' }
-  const parser = new Parser()
-  try {
-    parser.setLanguage(lang)
-    const tree = parser.parse(source)
-    if (!tree) return { ok: false, reason: 'engine_unavailable' }
-    try {
-      if (tree.rootNode.hasError) return { ok: false, reason: 'parse_error' }
-      const comments: TreeComment[] = []
-      const texts: TreeText[] = []
-      const cursor = tree.walk()
-      let descend = true
-      for (;;) {
-        const type = cursor.nodeType
-        if (descend && type.includes('comment')) {
-          comments.push({ start: cursor.startIndex, end: cursor.endIndex })
-        } else if (descend && language === 'php' && type === 'text') {
-          texts.push({ start: cursor.startIndex, end: cursor.endIndex })
-        } else if (descend && cursor.gotoFirstChild()) {
-          continue
-        }
-        if (cursor.gotoNextSibling()) {
-          descend = true
-          continue
-        }
-        if (!cursor.gotoParent()) break
-        descend = false
+  return withParsedTree<TreeScan>(language, source, grammarsDir, (tree) => {
+    const comments: TreeComment[] = []
+    const texts: TreeText[] = []
+    const cursor = tree.walk()
+    let descend = true
+    for (;;) {
+      const type = cursor.nodeType
+      if (descend && type.includes('comment')) {
+        comments.push({ start: cursor.startIndex, end: cursor.endIndex })
+      } else if (descend && language === 'php' && type === 'text') {
+        texts.push({ start: cursor.startIndex, end: cursor.endIndex })
+      } else if (descend && cursor.gotoFirstChild()) {
+        continue
       }
-      cursor.delete()
-      return { ok: true, comments, texts }
-    } finally {
-      tree.delete()
+      if (cursor.gotoNextSibling()) {
+        descend = true
+        continue
+      }
+      if (!cursor.gotoParent()) break
+      descend = false
     }
-  } finally {
-    parser.delete()
-  }
+    cursor.delete()
+    return { ok: true, comments, texts }
+  })
 }
