@@ -29,7 +29,7 @@ import {
   preMergeAckHint,
   preMergeAckSchema,
   preMergeAckJsonSchema,
-  PRE_MERGE_ACK_ITEMS,
+  preMergeAckAuditPayload,
   describeCrossCheck,
   crossCheckBlockedReason,
 } from '../lib/pre-merge-ack.js'
@@ -238,14 +238,7 @@ export async function requestRebaseHandler(
   }
   if (!ackDecision.ok) {
     return reject(ackDecision.kind, preMergeAckHint(ackDecision), {
-      audit: {
-        pre_merge_ack: input.pre_merge_ack ?? null,
-        pre_merge_ack_self_attested: PRE_MERGE_ACK_ITEMS,
-        path_crosscheck: crossCheck,
-        ...(ackDecision.kind === 'pre_merge_ack_incomplete' && { failing: ackDecision.failing }),
-        ...(ackDecision.kind === 'pre_merge_ack_incomplete' &&
-          ackDecision.unswept !== undefined && { files_unswept: ackDecision.unswept }),
-      },
+      audit: preMergeAckAuditPayload(input.pre_merge_ack, ackDecision, crossCheck),
     })
   }
 

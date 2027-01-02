@@ -4,6 +4,7 @@ import { memoryEnabled, resolveProjectRoot } from '../lib/project-root.js'
 import { summarizeSessionMemory, type SessionMemorySummary } from '../lib/session-memory.js'
 import { readGitState, gitBranchMerged } from '../lib/git.js'
 import { effectiveProtectedList } from '../lib/branch-protection.js'
+import { projectBlock, type ProjectBlock } from '../lib/project-block.js'
 import { findActivePlan, type ActivePlan } from '../lib/plan.js'
 import { readDecisions, type DecisionEntry } from '../lib/decisions.js'
 import { corpusMiss } from '../lib/corpus-health.js'
@@ -92,14 +93,7 @@ export interface RoadmapSummary {
 export interface LoadContextOutput {
   mcp_server: { name: string; version: string }
   rsct_installed: boolean
-  project: {
-    root: string
-    app_name: string | null
-    org_slug: string | null
-    rsct_version: string | null
-    protected_branches: string[]
-    test_framework: string | null
-  }
+  project: ProjectBlock
   git: ReturnType<typeof readGitState>
   active_plan: ActivePlan | null
   active_phase: ActivePhaseInfo | null
@@ -375,16 +369,7 @@ export async function loadContextHandler(rawInput: unknown): Promise<LoadContext
   return {
     mcp_server: { name: 'rsct-mcp', version: MCP_VERSION },
     rsct_installed: resolution.rsct_installed,
-    project: {
-      root: resolution.root,
-      app_name: resolution.config?.app?.name ?? null,
-      org_slug: resolution.config?.app?.org ?? null,
-      rsct_version: resolution.config?.rsct_version ?? null,
-      protected_branches: resolution.rsct_installed
-        ? effectiveProtectedList(resolution.config ?? undefined).list
-        : [],
-      test_framework: resolution.config?.test_framework ?? null,
-    },
+    project: projectBlock(resolution),
     git,
     active_plan,
     active_phase,

@@ -898,6 +898,14 @@ export interface GitMergeResult {
   stdout?: string
 }
 
+function mutationFailed(exec: GitExecResult, sha_before: string | null): GitMergeResult {
+  const result: GitMergeResult = { ok: false, sha_before, sha_after: null }
+  if (exec.stderr) result.stderr = exec.stderr.trim()
+  if (exec.stdout) result.stdout = exec.stdout.trim()
+  if (exec.error) result.error = exec.error
+  return result
+}
+
 export function gitMerge(
   projectRoot: string,
   sourceBranch: string,
@@ -914,13 +922,7 @@ export function gitMerge(
 
   const sha_before = getHeadSha(projectRoot, executor)
   const exec = executor(projectRoot, args)
-  if (!exec.ok) {
-    const result: GitMergeResult = { ok: false, sha_before, sha_after: null }
-    if (exec.stderr) result.stderr = exec.stderr.trim()
-    if (exec.stdout) result.stdout = exec.stdout.trim()
-    if (exec.error) result.error = exec.error
-    return result
-  }
+  if (!exec.ok) return mutationFailed(exec, sha_before)
   const sha_after = getHeadSha(projectRoot, executor)
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() }
 }
@@ -934,13 +936,7 @@ export function gitRebase(
   if (bad) return { ok: false, sha_before: null, sha_after: null, error: bad }
   const sha_before = getHeadSha(projectRoot, executor)
   const exec = executor(projectRoot, ['rebase', '--', upstream])
-  if (!exec.ok) {
-    const result: GitMergeResult = { ok: false, sha_before, sha_after: null }
-    if (exec.stderr) result.stderr = exec.stderr.trim()
-    if (exec.stdout) result.stdout = exec.stdout.trim()
-    if (exec.error) result.error = exec.error
-    return result
-  }
+  if (!exec.ok) return mutationFailed(exec, sha_before)
   const sha_after = getHeadSha(projectRoot, executor)
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() }
 }
@@ -954,13 +950,7 @@ export function gitSquash(
   if (bad) return { ok: false, sha_before: null, sha_after: null, error: bad }
   const sha_before = getHeadSha(projectRoot, executor)
   const exec = executor(projectRoot, ['merge', '--squash', '--', sourceBranch])
-  if (!exec.ok) {
-    const result: GitMergeResult = { ok: false, sha_before, sha_after: null }
-    if (exec.stderr) result.stderr = exec.stderr.trim()
-    if (exec.stdout) result.stdout = exec.stdout.trim()
-    if (exec.error) result.error = exec.error
-    return result
-  }
+  if (!exec.ok) return mutationFailed(exec, sha_before)
   const sha_after = getHeadSha(projectRoot, executor)
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() }
 }

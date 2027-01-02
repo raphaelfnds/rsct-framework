@@ -137,6 +137,21 @@ export function describeCrossCheck(range: RangePathsResult): PathCrossCheck {
   return range.paths.length > 0 ? 'enforced' : 'empty_range'
 }
 
+export function preMergeAckAuditPayload(
+  ack: PreMergeAck | undefined,
+  decision: Extract<PreMergeAckDecision, { ok: false }>,
+  crossCheck: PathCrossCheck,
+): Record<string, unknown> {
+  return {
+    pre_merge_ack: ack ?? null,
+    pre_merge_ack_self_attested: PRE_MERGE_ACK_ITEMS,
+    path_crosscheck: crossCheck,
+    ...(decision.kind === 'pre_merge_ack_incomplete' && { failing: decision.failing }),
+    ...(decision.kind === 'pre_merge_ack_incomplete' &&
+      decision.unswept !== undefined && { files_unswept: decision.unswept }),
+  }
+}
+
 export function crossCheckBlockedReason(range: RangePathsResult, op: string): string {
   if (range.status === 'unsafe_revision') {
     return (

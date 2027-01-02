@@ -4,6 +4,7 @@ import { resolveProjectRoot } from '../lib/project-root.js'
 import { readGitState, type GitState, type WorktreeInfo } from '../lib/git.js'
 import { unconfirmedHints, worktreeInfoFor } from '../lib/repo-anchor.js'
 import { effectiveProtectedList } from '../lib/branch-protection.js'
+import { projectBlock, type ProjectBlock } from '../lib/project-block.js'
 import {
   BOOTSTRAP_STALE_MS,
   bootstrapWriteFailureHint,
@@ -43,14 +44,7 @@ export type StatusInput = z.infer<typeof statusInputSchema>
 export interface StatusOutput {
   mcp_server: { name: string; version: string }
   rsct_installed: boolean
-  project: {
-    root: string
-    app_name: string | null
-    org_slug: string | null
-    rsct_version: string | null
-    protected_branches: string[]
-    test_framework: string | null
-  }
+  project: ProjectBlock
   git: ReturnType<typeof readGitState>
   worktree: WorktreeInfo
   universe: UniverseBlock
@@ -144,16 +138,7 @@ export async function statusHandler(
   return {
     mcp_server: { name: 'rsct-mcp', version: MCP_VERSION },
     rsct_installed: resolution.rsct_installed,
-    project: {
-      root: resolution.root,
-      app_name: resolution.config?.app?.name ?? null,
-      org_slug: resolution.config?.app?.org ?? null,
-      rsct_version: resolution.config?.rsct_version ?? null,
-      protected_branches: resolution.rsct_installed
-        ? effectiveProtectedList(resolution.config ?? undefined).list
-        : [],
-      test_framework: resolution.config?.test_framework ?? null,
-    },
+    project: projectBlock(resolution),
     git,
     worktree,
     universe: universe.block,

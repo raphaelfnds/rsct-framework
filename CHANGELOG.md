@@ -12,6 +12,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Internal consolidation with no behaviour change** (#173; ADR-072). The `pre_merge_ack` refusal audit payload of
+  `rsct_request_merge`, `_push` and `_rebase` is built in one place, the symbol and comment scans share one parser
+  setup, `rsct_status` and `rsct_load_context` share one `project` block, and git merge, rebase and squash share one
+  failure result. Tool answers and audit lines keep the same fields in the same order, now pinned by tests, and the
+  hook bundles did not change. The other groups #173 listed stay as they are, each with its reason in ADR-072.
+
 ### Fixed
 
 - **The link step and setup look for a local universe where rsct-mcp does, in its order** (#173). The link step
