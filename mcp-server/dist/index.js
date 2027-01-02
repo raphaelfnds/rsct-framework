@@ -791,6 +791,13 @@ function gitPush(projectRoot, remote, refspec, executor, options) {
   }
   return { ok: true, stdout: exec.stdout.trim() };
 }
+function mutationFailed(exec, sha_before) {
+  const result = { ok: false, sha_before, sha_after: null };
+  if (exec.stderr) result.stderr = exec.stderr.trim();
+  if (exec.stdout) result.stdout = exec.stdout.trim();
+  if (exec.error) result.error = exec.error;
+  return result;
+}
 function gitMerge(projectRoot, sourceBranch, options, executor = defaultGitExecutor) {
   const bad = unsafeOperand({ sourceBranch });
   if (bad) return { ok: false, sha_before: null, sha_after: null, error: bad };
@@ -801,13 +808,7 @@ function gitMerge(projectRoot, sourceBranch, options, executor = defaultGitExecu
   args2.push("--", sourceBranch);
   const sha_before = getHeadSha(projectRoot, executor);
   const exec = executor(projectRoot, args2);
-  if (!exec.ok) {
-    const result = { ok: false, sha_before, sha_after: null };
-    if (exec.stderr) result.stderr = exec.stderr.trim();
-    if (exec.stdout) result.stdout = exec.stdout.trim();
-    if (exec.error) result.error = exec.error;
-    return result;
-  }
+  if (!exec.ok) return mutationFailed(exec, sha_before);
   const sha_after = getHeadSha(projectRoot, executor);
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() };
 }
@@ -816,13 +817,7 @@ function gitRebase(projectRoot, upstream, executor = defaultGitExecutor) {
   if (bad) return { ok: false, sha_before: null, sha_after: null, error: bad };
   const sha_before = getHeadSha(projectRoot, executor);
   const exec = executor(projectRoot, ["rebase", "--", upstream]);
-  if (!exec.ok) {
-    const result = { ok: false, sha_before, sha_after: null };
-    if (exec.stderr) result.stderr = exec.stderr.trim();
-    if (exec.stdout) result.stdout = exec.stdout.trim();
-    if (exec.error) result.error = exec.error;
-    return result;
-  }
+  if (!exec.ok) return mutationFailed(exec, sha_before);
   const sha_after = getHeadSha(projectRoot, executor);
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() };
 }
@@ -831,13 +826,7 @@ function gitSquash(projectRoot, sourceBranch, executor = defaultGitExecutor) {
   if (bad) return { ok: false, sha_before: null, sha_after: null, error: bad };
   const sha_before = getHeadSha(projectRoot, executor);
   const exec = executor(projectRoot, ["merge", "--squash", "--", sourceBranch]);
-  if (!exec.ok) {
-    const result = { ok: false, sha_before, sha_after: null };
-    if (exec.stderr) result.stderr = exec.stderr.trim();
-    if (exec.stdout) result.stdout = exec.stdout.trim();
-    if (exec.error) result.error = exec.error;
-    return result;
-  }
+  if (!exec.ok) return mutationFailed(exec, sha_before);
   const sha_after = getHeadSha(projectRoot, executor);
   return { ok: true, sha_before, sha_after, stdout: exec.stdout.trim() };
 }
@@ -46032,6 +46021,24 @@ var init_branch_protection = __esm({
   }
 });
 
+// src/lib/project-block.ts
+function projectBlock(resolution2) {
+  return {
+    root: resolution2.root,
+    app_name: resolution2.config?.app?.name ?? null,
+    org_slug: resolution2.config?.app?.org ?? null,
+    rsct_version: resolution2.config?.rsct_version ?? null,
+    protected_branches: resolution2.rsct_installed ? effectiveProtectedList(resolution2.config ?? void 0).list : [],
+    test_framework: resolution2.config?.test_framework ?? null
+  };
+}
+var init_project_block = __esm({
+  "src/lib/project-block.ts"() {
+    init_esm_shims();
+    init_branch_protection();
+  }
+});
+
 // src/lib/version.ts
 var RSCT_MCP_VERSION;
 var init_version = __esm({
@@ -47893,14 +47900,7 @@ async function statusHandler(rawInput, deps = {}) {
   return {
     mcp_server: { name: "rsct-mcp", version: MCP_VERSION },
     rsct_installed: resolution2.rsct_installed,
-    project: {
-      root: resolution2.root,
-      app_name: resolution2.config?.app?.name ?? null,
-      org_slug: resolution2.config?.app?.org ?? null,
-      rsct_version: resolution2.config?.rsct_version ?? null,
-      protected_branches: resolution2.rsct_installed ? effectiveProtectedList(resolution2.config ?? void 0).list : [],
-      test_framework: resolution2.config?.test_framework ?? null
-    },
+    project: projectBlock(resolution2),
     git: git2,
     worktree,
     universe: universe.block,
@@ -48021,6 +48021,7 @@ var init_status = __esm({
     init_git();
     init_repo_anchor();
     init_branch_protection();
+    init_project_block();
     init_phase_scope();
     init_version();
     init_governance_source();
@@ -49868,14 +49869,7 @@ async function loadContextHandler(rawInput) {
   return {
     mcp_server: { name: "rsct-mcp", version: MCP_VERSION2 },
     rsct_installed: resolution2.rsct_installed,
-    project: {
-      root: resolution2.root,
-      app_name: resolution2.config?.app?.name ?? null,
-      org_slug: resolution2.config?.app?.org ?? null,
-      rsct_version: resolution2.config?.rsct_version ?? null,
-      protected_branches: resolution2.rsct_installed ? effectiveProtectedList(resolution2.config ?? void 0).list : [],
-      test_framework: resolution2.config?.test_framework ?? null
-    },
+    project: projectBlock(resolution2),
     git: git2,
     active_plan,
     active_phase,
@@ -50023,6 +50017,7 @@ var init_load_context = __esm({
     init_session_memory();
     init_git();
     init_branch_protection();
+    init_project_block();
     init_plan();
     init_decisions();
     init_corpus_health();
@@ -67084,7 +67079,7 @@ function collectSymbols(root) {
     hasJsx: flags2.hasJsx
   };
 }
-async function scanSymbols(language, source, grammarsDir = locateGrammarsDir()) {
+async function withParsedTree(language, source, grammarsDir, read2) {
   if (!grammarsDir) return { ok: false, reason: "engine_unavailable" };
   if (!await initRuntime2(grammarsDir)) return { ok: false, reason: "engine_unavailable" };
   const lang = await loadLanguage(grammarsDir, language);
@@ -67096,7 +67091,7 @@ async function scanSymbols(language, source, grammarsDir = locateGrammarsDir()) 
     if (!tree) return { ok: false, reason: "engine_unavailable" };
     try {
       if (tree.rootNode.hasError) return { ok: false, reason: "parse_error" };
-      return { ok: true, symbols: collectSymbols(tree.rootNode) };
+      return read2(tree);
     } finally {
       tree.delete();
     }
@@ -67104,46 +67099,37 @@ async function scanSymbols(language, source, grammarsDir = locateGrammarsDir()) 
     parser.delete();
   }
 }
+async function scanSymbols(language, source, grammarsDir = locateGrammarsDir()) {
+  return withParsedTree(language, source, grammarsDir, (tree) => ({
+    ok: true,
+    symbols: collectSymbols(tree.rootNode)
+  }));
+}
 async function scanTree(language, source, grammarsDir = locateGrammarsDir()) {
-  if (!grammarsDir) return { ok: false, reason: "engine_unavailable" };
-  if (!await initRuntime2(grammarsDir)) return { ok: false, reason: "engine_unavailable" };
-  const lang = await loadLanguage(grammarsDir, language);
-  if (!lang) return { ok: false, reason: "engine_unavailable" };
-  const parser = new Parser2();
-  try {
-    parser.setLanguage(lang);
-    const tree = parser.parse(source);
-    if (!tree) return { ok: false, reason: "engine_unavailable" };
-    try {
-      if (tree.rootNode.hasError) return { ok: false, reason: "parse_error" };
-      const comments = [];
-      const texts = [];
-      const cursor = tree.walk();
-      let descend = true;
-      for (; ; ) {
-        const type = cursor.nodeType;
-        if (descend && type.includes("comment")) {
-          comments.push({ start: cursor.startIndex, end: cursor.endIndex });
-        } else if (descend && language === "php" && type === "text") {
-          texts.push({ start: cursor.startIndex, end: cursor.endIndex });
-        } else if (descend && cursor.gotoFirstChild()) {
-          continue;
-        }
-        if (cursor.gotoNextSibling()) {
-          descend = true;
-          continue;
-        }
-        if (!cursor.gotoParent()) break;
-        descend = false;
+  return withParsedTree(language, source, grammarsDir, (tree) => {
+    const comments = [];
+    const texts = [];
+    const cursor = tree.walk();
+    let descend = true;
+    for (; ; ) {
+      const type = cursor.nodeType;
+      if (descend && type.includes("comment")) {
+        comments.push({ start: cursor.startIndex, end: cursor.endIndex });
+      } else if (descend && language === "php" && type === "text") {
+        texts.push({ start: cursor.startIndex, end: cursor.endIndex });
+      } else if (descend && cursor.gotoFirstChild()) {
+        continue;
       }
-      cursor.delete();
-      return { ok: true, comments, texts };
-    } finally {
-      tree.delete();
+      if (cursor.gotoNextSibling()) {
+        descend = true;
+        continue;
+      }
+      if (!cursor.gotoParent()) break;
+      descend = false;
     }
-  } finally {
-    parser.delete();
-  }
+    cursor.delete();
+    return { ok: true, comments, texts };
+  });
 }
 var NAMESPACE_IMPORT, DEFAULT_IMPORT, JSX_PRAGMA_OWNER, GRAMMAR_FILES, RUNTIME_FILE, MANIFEST_FILE, wasm, runtime, languages, DECLARATION_KINDS, VARIABLE_CONTAINERS, VALUE_REFERENCES, BODY_SCOPES, FUNCTION_SCOPES, HOISTING_BOUNDARIES, NAMED_FUNCTION_EXPRESSIONS, LOOP_DECLARATION_KEYWORDS, EFFECT_NODES, CLASS_FIELDS, GLOB_METHODS, GLOB_META, JSX_PRAGMA, COMMONJS_NAMES, PLAIN_VALUES, DUAL_MODE_GUARDS, SKIP, NO_NAMES;
 var init_tree_engine = __esm({
@@ -72977,6 +72963,15 @@ function describeCrossCheck(range) {
   if (range.status === "unavailable") return "degraded";
   return range.paths.length > 0 ? "enforced" : "empty_range";
 }
+function preMergeAckAuditPayload(ack, decision, crossCheck) {
+  return {
+    pre_merge_ack: ack ?? null,
+    pre_merge_ack_self_attested: PRE_MERGE_ACK_ITEMS,
+    path_crosscheck: crossCheck,
+    ...decision.kind === "pre_merge_ack_incomplete" && { failing: decision.failing },
+    ...decision.kind === "pre_merge_ack_incomplete" && decision.unswept !== void 0 && { files_unswept: decision.unswept }
+  };
+}
 function crossCheckBlockedReason(range, op) {
   if (range.status === "unsafe_revision") {
     return `refusing to ${op}: ${JSON.stringify(range.revision)} is not a safe revision \u2014 a value starting with '-' is read by git as an OPTION, not a name. No OS dialog was shown.`;
@@ -73745,13 +73740,7 @@ async function requestPushHandler(rawInput, internal = {}) {
       const hint = preMergeAckHint(ackDecision);
       return reject2(ackDecision.kind, hint, {
         protected: true,
-        audit: {
-          pre_merge_ack: input.pre_merge_ack ?? null,
-          pre_merge_ack_self_attested: PRE_MERGE_ACK_ITEMS,
-          path_crosscheck: crossCheck,
-          ...ackDecision.kind === "pre_merge_ack_incomplete" && { failing: ackDecision.failing },
-          ...ackDecision.kind === "pre_merge_ack_incomplete" && ackDecision.unswept !== void 0 && { files_unswept: ackDecision.unswept }
-        }
+        audit: preMergeAckAuditPayload(input.pre_merge_ack, ackDecision, crossCheck)
       });
     }
   }
@@ -74279,13 +74268,7 @@ async function requestMergeHandler(rawInput, internal = {}) {
   }
   if (!ackDecision.ok) {
     return reject2(ackDecision.kind, preMergeAckHint(ackDecision), {
-      audit: {
-        pre_merge_ack: input.pre_merge_ack ?? null,
-        pre_merge_ack_self_attested: PRE_MERGE_ACK_ITEMS,
-        path_crosscheck: crossCheck,
-        ...ackDecision.kind === "pre_merge_ack_incomplete" && { failing: ackDecision.failing },
-        ...ackDecision.kind === "pre_merge_ack_incomplete" && ackDecision.unswept !== void 0 && { files_unswept: ackDecision.unswept }
-      }
+      audit: preMergeAckAuditPayload(input.pre_merge_ack, ackDecision, crossCheck)
     });
   }
   if (targetBranch === null || gitState.head_sha === null) {
@@ -75370,13 +75353,7 @@ async function requestRebaseHandler(rawInput, internal = {}) {
   }
   if (!ackDecision.ok) {
     return reject2(ackDecision.kind, preMergeAckHint(ackDecision), {
-      audit: {
-        pre_merge_ack: input.pre_merge_ack ?? null,
-        pre_merge_ack_self_attested: PRE_MERGE_ACK_ITEMS,
-        path_crosscheck: crossCheck,
-        ...ackDecision.kind === "pre_merge_ack_incomplete" && { failing: ackDecision.failing },
-        ...ackDecision.kind === "pre_merge_ack_incomplete" && ackDecision.unswept !== void 0 && { files_unswept: ackDecision.unswept }
-      }
+      audit: preMergeAckAuditPayload(input.pre_merge_ack, ackDecision, crossCheck)
     });
   }
   const installAdvisory = evaluateInstallAdvisory({
